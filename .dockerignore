@@ -1,0 +1,40 @@
+# Version control
+.git
+.gitignore
+.github
+
+# Python build artifacts
+__pycache__
+*.py[cod]
+*$py.class
+*.egg-info
+.eggs
+dist
+build
+
+# Virtual environments
+.venv
+venv
+ENV
+
+# Testing / coverage
+.pytest_cache
+.coverage
+htmlcov
+.tox
+
+# Database / runtime data
+instance/
+*.db
+*.sqlite3
+
+# IDE
+.idea
+.vscode
+*.swp
+
+# Docs / misc
+docs/
+README.md
+LICENSE
+docker-compose.yml
