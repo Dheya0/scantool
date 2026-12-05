@@ -1,10 +1,8 @@
-# /scanner/models.py
-
 from datetime import datetime, timezone
 import uuid
 from flask_login import UserMixin
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import String, Integer, Text, Boolean, ForeignKey, DateTime
+from sqlalchemy import String, Integer, Text, Boolean, Float, ForeignKey, DateTime
 from werkzeug.security import generate_password_hash, check_password_hash
 from typing import List, Optional
 
@@ -74,13 +72,19 @@ class Scan(db.Model):
         return f"<Scan id={self.id} target='{self.target_url}' status='{self.status}'>"
 
 
-# --- [نموذج جديد لدعم خارطة الطريق V2.0] ---
+# --- [نموذج لدعم خارطة الطريق V2.0] ---
 # Risk-based Vulnerability Management
 
 class Vulnerability(db.Model):
     """
     Represents a single, unique vulnerability finding.
     This allows tracking, managing, and auditing vulnerabilities over time.
+
+    [V8 — RBVM موصولة الآن]:
+      - cvss_score: قيمة CVSS تقريبية مشتقة من الخطورة (حتى يحل محلها
+        حاساب CVSS كامل في موجة لاحقة).
+      - confidence: يقين الكشف (0..1) — OOB/مؤكد = 0.95، محتمل = 0.55...
+        تُحفظ تلقائيًا من المحرك (add_vulnerability) دون تعديل أي وحدة.
     """
     __tablename__ = 'vulnerability'
 
@@ -93,6 +97,10 @@ class Vulnerability(db.Model):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     remediation: Mapped[str] = mapped_column(Text, nullable=False)
     evidence: Mapped[Optional[str]] = mapped_column(Text)  # Stored as a JSON string
+
+    # --- Quantification (V8) ---
+    cvss_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # --- Management & Tracking ---
     status: Mapped[str] = mapped_column(String(30), default='New', nullable=False, index=True)
