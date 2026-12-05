@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <div class="row justify-content-center align-items-center" style="min-height: 80vh;">
+        <div class="col-md-6 col-lg-5 col-xl-4">
+            <div class="card shadow-lg border-0 rounded-4 overflow-hidden animate-fade">
+                <div class="card-header bg-primary bg-gradient py-3 text-center">
+                    <h4 class="mb-0 text-white fw-bold">إعادة تعيين كلمة المرور</h4>
+                </div>
+                <div class="card-body p-4 p-md-5 text-center">
+                    <div class="mb-4">
+                        <div class="display-4 text-primary mb-3">
+                            <i class="bi bi-shield-lock"></i>
+                        </div>
+                        <p class="text-muted">أدخل بريدك الإلكتروني المسجل وسنرسل لك رابطاً آمناً لاستعادة الوصول إلى حسابك.</p>
+                    </div>
+
+                    <form method="POST" action="{{ url_for('main.request_reset_route') }}" novalidate>
+                        {{ form.hidden_tag() }}
+
+                        <div class="mb-4">
+                            <label class="form-label d-block text-start small fw-bold text-muted">البريد الإلكتروني</label>
+                            {{ form.email(class="form-control form-control-lg bg-dark border-secondary text-white text-center" + (" is-invalid" if form.email.errors else ""), placeholder="name@example.com") }}
+
+                            {% if form.email.errors %}
+                                {% for error in form.email.errors %}
+                                    <div class="invalid-feedback d-block mt-2">{{ error }}</div>
+                                {% endfor %}
+                            {% endif %}
+                        </div>
+
+                        <div class="d-grid gap-2">
+                            {{ form.submit(class="btn btn-primary btn-lg fw-bold shadow-sm") }}
+                            <a href="{{ url_for('main.login_route') }}" class="btn btn-link text-decoration-none text-muted small mt-2">
+                                <i class="bi bi-arrow-right me-1"></i> العودة لتسجيل الدخول
+                            </a>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}

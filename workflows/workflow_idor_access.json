@@ -1,0 +1,77 @@
+{
+  "__comment": "V1 - سير عمل عام لاكتشاف ثغرات IDOR الرقمية في الروابط.",
+  "name": "Numeric IDOR Discovery Workflow",
+  "description": "Iterates through discovered URLs, finds numeric identifiers, and attempts to access resources of other potential users.",
+
+  "variables": {
+    "ATTACKER_USERNAME": "attacker@example.com",
+    "ATTACKER_PASSWORD": "password123",
+    "VICTIM_USERNAME": "victim@example.com",
+    "VICTIM_PASSWORD": "password456"
+  },
+
+  "auth_flow": {
+    "__comment": "يحتاج هذا الاختبار إلى جلستين: المهاجم والضحية.",
+    "steps": [
+      {
+        "step_id": "login_attacker",
+        "request": { "method": "POST", "path": "/api/login", "json_body": { "email": "{{ATTACKER_USERNAME}}", "password": "{{ATTACKER_PASSWORD}}" }},
+        "extract": { "ATTACKER_JWT": { "from": "json_body", "path": "token" } }
+      },
+      {
+        "step_id": "login_victim",
+        "request": { "method": "POST", "path": "/api/login", "json_body": { "email": "{{VICTIM_USERNAME}}", "password": "{{VICTIM_PASSWORD}}" }},
+        "extract": { "VICTIM_JWT": { "from": "json_body", "path": "token" } }
+      }
+    ]
+  },
+
+  "steps": [
+    {
+      "step_id": "access_resource_as_attacker",
+      "description": "Target Step: Attacker tries to access a URL with a manipulated ID.",
+      "request": {
+        "method": "GET",
+        "path": "{{TARGET_URL}}",
+        "headers": { "Authorization": "Bearer {{ATTACKER_JWT}}" }
+      }
+    },
+    {
+        "step_id": "access_resource_as_victim",
+        "description": "Verification Step: Victim accesses the same URL to confirm it's a valid, protected resource.",
+        "request": {
+          "method": "GET",
+          "path": "{{TARGET_URL}}",
+          "headers": { "Authorization": "Bearer {{VICTIM_JWT}}" }
+        }
+      }
+  ],
+
+  "test_cases": [
+    {
+      "name": "Numeric IDOR in URL Parameter",
+      "description": "Finds numeric IDs in URLs and attempts to access adjacent resources (+1, -1).",
+      "target_step": "access_resource_as_attacker",
+      "severity": "High",
+      "cwe": "CWE-639",
+      "remediation": "Implement server-side authorization checks for every request. Before serving data, verify that the logged-in user has explicit permission to access the requested numeric object ID.",
+
+      "iterator": {
+        "type": "discovered_urls",
+        "filter_regex": "\\d+"
+      },
+
+      "mutations": {
+        "numeric_id": ["+1", "-1"]
+      },
+
+      "assertion": {
+        "type": "compare_responses",
+        "step1": "access_resource_as_attacker",
+        "step2": "access_resource_as_victim",
+        "check": "content_is_similar",
+        "threshold": 0.95
+      }
+    }
+  ]
+}

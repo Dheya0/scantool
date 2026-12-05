@@ -1,0 +1,227 @@
+/**
+ * Ethical Scanner - المظهر المتكامل والحديث
+ * تصميم يجمع بين قوة الأدوات الأمنية وسلاسة تجربة المستخدم (Discord-Inspired UI)
+ */
+
+/* ========================================================================
+   1. Design Tokens (المتغيرات الأساسية)
+   ======================================================================== */
+:root {
+  /* Brand Colors */
+  --brand-primary: #5865F2; /* Discord Purple */
+  --brand-success: #23a55a;
+  --brand-danger: #f23f43;
+  --brand-warning: #f0b232;
+  --brand-info: #00aff4;
+  --brand-gradient: linear-gradient(135deg, #5865F2, #7380f3);
+
+  /* Dark Theme (Default) */
+  --bg-dark: #0f111a;
+  --bg-card: #1a1d29;
+  --bg-sidebar: #11131e;
+  --bg-terminal: #090a0f;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --text-main: #dbdee1;
+  --text-muted: #949ba4;
+}
+
+[data-bs-theme="light"] {
+  --bg-dark: #f2f3f5;
+  --bg-card: #ffffff;
+  --bg-sidebar: #ebedef;
+  --bg-terminal: #2b2d31;
+  --border-color: rgba(0, 0, 0, 0.08);
+  --text-main: #313338;
+  --text-muted: #5c6067;
+}
+
+/* ========================================================================
+   2. Global Styles
+   ======================================================================== */
+body {
+  font-family: 'Poppins', 'Cairo', sans-serif; /* دعم العربية */
+  background-color: var(--bg-dark);
+  color: var(--text-main);
+  padding-top: 70px;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  transition: background-color 0.3s ease;
+}
+
+/* تحسين الخلفية بتأثير ضوئي خفيف */
+body::before {
+  content: "";
+  position: fixed;
+  top: 0; left: 0; width: 100%; height: 100%;
+  background: radial-gradient(circle at 0% 0%, rgba(88, 101, 242, 0.05) 0, transparent 40%),
+              radial-gradient(circle at 100% 100%, rgba(0, 175, 244, 0.05) 0, transparent 40%);
+  pointer-events: none;
+  z-index: -1;
+}
+
+/* ========================================================================
+   3. Core Components (Navbar, Buttons, Cards)
+   ======================================================================== */
+.navbar {
+  background-color: rgba(15, 17, 26, 0.8) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.btn-primary {
+  background: var(--brand-gradient);
+  border: none;
+  box-shadow: 0 4px 15px rgba(88, 101, 242, 0.3);
+  padding: 0.6rem 1.5rem;
+  font-weight: 600;
+}
+
+.btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(88, 101, 242, 0.5);
+}
+
+.card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+}
+
+/* ========================================================================
+   4. Scanner Dashboard (Index Page)
+   ======================================================================== */
+.scanner-card {
+  padding: 2.5rem;
+  border-radius: 20px;
+}
+
+.form-switch .form-check-input {
+  width: 3em;
+  height: 1.5em;
+  cursor: pointer;
+}
+
+.module-group {
+  background: rgba(255, 255, 255, 0.02);
+  padding: 1.5rem;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  height: 100%;
+}
+
+.target-url-input {
+  font-family: 'Fira Code', monospace;
+  letter-spacing: 0.5px;
+}
+
+/* ========================================================================
+   5. Scan Progress (The "Discord" Terminal)
+   ======================================================================== */
+.scan-progress-page {
+  background-color: var(--bg-terminal);
+}
+
+.log-terminal-container {
+  padding: 2rem;
+  background-color: var(--bg-terminal);
+}
+
+.log-terminal {
+  background-color: #000000;
+  border-radius: 8px;
+  padding: 20px;
+  height: 60vh;
+  overflow-y: auto;
+  font-family: 'Fira Code', monospace;
+  font-size: 0.85rem;
+  line-height: 1.7;
+  border: 1px solid rgba(255,255,255,0.05);
+}
+
+.log-line {
+  padding: 4px 8px;
+  border-radius: 4px;
+  transition: background 0.1s;
+}
+
+.log-line:hover { background: rgba(255, 255, 255, 0.03); }
+
+.timestamp { color: #5c6067; margin-right: 12px; }
+
+.status-sidebar {
+  background-color: var(--bg-sidebar);
+  border-left: 1px solid var(--border-color);
+  padding: 2rem;
+  height: calc(100vh - 70px);
+}
+
+.status-item .value {
+  font-family: 'Fira Code', monospace;
+  font-size: 1.8rem;
+  font-weight: 700;
+  display: block;
+}
+
+/* ========================================================================
+   6. Results Page (Reporting)
+   ======================================================================== */
+.stat-card {
+  background: var(--bg-card);
+  padding: 1.5rem;
+  border-radius: 15px;
+  border-bottom: 4px solid var(--brand-primary);
+}
+
+.evidence-box {
+  background: #050505;
+  padding: 1.2rem;
+  border-radius: 8px;
+  border: 1px dashed #333;
+  margin: 1rem 0;
+}
+
+/* Severity Labels */
+.severity-critical { color: var(--brand-danger); border-color: var(--brand-danger) !important; }
+.severity-high { color: var(--brand-warning); }
+.severity-medium { color: #f9d71c; }
+.severity-low { color: var(--brand-info); }
+
+/* ========================================================================
+   7. Animations & Utilities
+   ======================================================================== */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade {
+  animation: fadeIn 0.4s ease forwards;
+}
+
+/* تخصيص الـ Scrollbar ليكون نحيفاً وعصرياً */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.1); border-radius: 10px; }
+::-webkit-scrollbar-thumb:hover { background: var(--brand-primary); }
+
+/* ========================================================================
+   8. Responsive Design
+   ======================================================================== */
+@media (max-width: 991px) {
+  .status-sidebar {
+    height: auto;
+    border-left: none;
+    border-top: 1px solid var(--border-color);
+  }
+
+  .log-terminal { height: 40vh; }
+}
+
+@media print {
+  .print-hide { display: none !important; }
+  body { padding-top: 0; background: white; color: black; }
+  .card { border: 1px solid #ccc; box-shadow: none; }
+}

@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container my-5">
+    <div class="row justify-content-center">
+        <div class="col-md-11 col-lg-9 col-xl-8">
+            <div class="card shadow-lg" style="border-radius: 15px; border: none;">
+                <div class="card-body p-lg-5">
+
+                    <div class="text-center mb-4">
+                        <h2 class="fw-bold"><i class="bi bi-shield-lock-fill text-primary" aria-hidden="true"></i></h2>
+                        <h1 class="fw-bold mt-2">تفعيل المصادقة الثنائية (2FA)</h1>
+                        <p class="text-muted fs-5">أضف طبقة حماية إضافية لحسابك في ثلاث خطوات بسيطة.</p>
+                    </div>
+
+                    <hr class="my-4">
+
+                    <!-- Steps Layout -->
+                    <div class="row g-5 align-items-center mt-3">
+
+                        <!-- Step 1 & 2: Scan QR Code -->
+                        <div class="col-md-5 text-center">
+                            <h5 class="fw-bold mb-3"><span class="badge bg-primary me-2 rounded-pill">1</span> تحميل تطبيق مصادقة</h5>
+                            <p class="text-muted small">
+                                قم بتثبيت تطبيق مثل Google Authenticator, Authy, أو Microsoft Authenticator.
+                            </p>
+
+                            <h5 class="fw-bold mt-4 mb-3"><span class="badge bg-primary me-2 rounded-pill">2</span> مسح الرمز التالي</h5>
+
+                            <!-- [SECURITY] Ensure session is properly configured for SameSite, Secure, HttpOnly -->
+                            <img src="data:image/png;base64,{{ qr_code }}" alt="2FA QR Code for authenticator app" class="img-fluid p-2 bg-white border rounded shadow-sm" style="max-width: 190px;">
+
+                            <div class="accordion accordion-flush mt-3" id="manualSetupAccordion">
+                                <div class="accordion-item">
+                                    <h2 class="accordion-header">
+                                        <button class="accordion-button collapsed small p-2" type="button" data-bs-toggle="collapse" data-bs-target="#manualEntryPanel" aria-expanded="false" aria-controls="manualEntryPanel">
+                                            لا تستطيع مسح الرمز؟
+                                        </button>
+                                    </h2>
+                                    <div id="manualEntryPanel" class="accordion-collapse collapse" data-bs-parent="#manualSetupAccordion">
+                                        <div class="accordion-body text-start">
+                                            <p class="small text-muted mb-2">أدخل هذا المفتاح يدويًا في تطبيقك:</p>
+                                            <div class="input-group">
+                                                <input type="text" class="form-control" value="{{ session.get('2fa_secret', 'Error retrieving key') }}" readonly id="secret-key-input" aria-label="Secret Key for 2FA">
+                                                <button class="btn btn-outline-secondary" type="button" id="copy-secret-btn" title="Copy to clipboard" aria-label="Copy secret key to clipboard">
+                                                    <i class="bi bi-clipboard" aria-hidden="true"></i>
+                                                </button>
+                                            </div>
+                                             <p class="small text-danger mt-2"><strong>تنبيه:</strong> هذا المفتاح بمثابة كلمة مرور. لا تشاركه أبدًا.</p>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Step 3: Verification -->
+                        <div class="col-md-7 border-md-end-1 pe-md-5">
+                            <h5 class="fw-bold mb-3 text-center text-md-end"><span class="badge bg-primary me-2 rounded-pill">3</span> تأكيد التفعيل</h5>
+                            <p class="text-muted small text-center text-md-end">
+                                بعد مسح الرمز، أدخل الرمز المكون من 6 أرقام من تطبيقك لتأكيد ربط الحساب.
+                            </p>
+                             <form method="POST" action="" id="setup-2fa-form" novalidate class="mt-4">
+                                {{ form.hidden_tag() }} <!-- Renders CSRF token -->
+                                <div class="mb-3">
+                                    {{ form.otp.label(class="form-label visually-hidden") }} <!-- Label is good for accessibility, hidden visually -->
+                                    <div class="input-group has-validation input-group-lg">
+                                        <!-- [IMPROVEMENT] Added more descriptive attributes for better UX and accessibility -->
+                                        {{ form.otp(
+                                            class="form-control text-center fw-bold fs-3" + (" is-invalid" if form.otp.errors else ""),
+                                            id="otp-input",
+                                            autocomplete="one-time-code",
+                                            inputmode="numeric",
+                                            pattern="[0-9]{6}",
+                                            maxlength="6",
+                                            placeholder="••••••",
+                                            autofocus=true
+                                        ) }}
+                                    </div>
+                                    {% for error in form.otp.errors %}
+                                        <div class="invalid-feedback d-block">{{ error }}</div>
+                                    {% endfor %}
+                                </div>
+                                <div class="d-grid mt-4">
+                                     {{ form.submit(class="btn btn-primary btn-lg fw-bold", value="تفعيل وحماية الحساب") }}
+                                </div>
+                             </form>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}
+
+{% block scripts %}
+{{ super() }} <!-- Include base scripts -->
+<script src="{{ url_for('static', filename='js/setup_2fa.js') }}"></script>
+{% endblock scripts %}

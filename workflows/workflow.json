@@ -1,0 +1,144 @@
+{
+  "__comment": "[V2] نسخة محسنة من سير عمل اختبار منطق التحويل البنكي، مع فصل المصادقة ومعالجة الأخطاء.",
+  "name": "Advanced Bank Fund Transfer Logic Workflow",
+  "description": "Tests for critical logical flaws in a multi-step fund transfer process, including auth bypass, IDOR, and parameter tampering.",
+
+  "variables": {
+    "ATTACKER_USERNAME": "attacker@example.com",
+    "ATTACKER_PASSWORD": "password123",
+    "TARGET_ACCOUNT": "998877",
+    "VICTIM_ACCOUNT": "victim-account-id-123"
+  },
+
+  "auth_flow": {
+    "__comment": "قسم مخصص للمصادقة. يتم تشغيله أولاً للحصول على توكن.",
+    "steps": [
+      {
+        "step_id": "login_attacker",
+        "description": "Authenticate as the attacker to get a valid session token (JWT).",
+        "request": {
+          "method": "POST",
+          "path": "/api/v1/users/login",
+          "json_body": {
+            "email": "{{ATTACKER_USERNAME}}",
+            "password": "{{ATTACKER_PASSWORD}}"
+          }
+        },
+        "extract": {
+          "ATTACKER_JWT": {
+            "from": "json_body",
+            "path": "authentication.token"
+          }
+        }
+      }
+    ]
+  },
+
+  "steps": [
+    {
+      "step_id": "initiate_transfer",
+      "description": "Prerequisite: Initiate the transfer to get a unique transaction ID.",
+      "request": {
+        "method": "POST",
+        "path": "/api/v2/transfer/initiate",
+        "headers": {
+          "Authorization": "Bearer {{ATTACKER_JWT}}"
+        },
+        "json_body": {
+          "from_account": "user-abc-attacker",
+          "to_account": "{{TARGET_ACCOUNT}}",
+          "amount": 100.00
+        }
+      },
+      "extract": {
+        "TRANSACTION_ID": {
+          "from": "json_body",
+          "path": "transactionId"
+        }
+      }
+    },
+    {
+      "step_id": "confirm_transfer",
+      "description": "Target Step: Final confirmation using the transaction ID.",
+      "request": {
+        "method": "POST",
+        "path": "/api/v2/transfer/confirm",
+        "headers": {
+          "Authorization": "Bearer {{ATTACKER_JWT}}"
+        },
+        "json_body": {
+          "transaction_id": "{{TRANSACTION_ID}}",
+          "from_account": "user-abc-attacker",
+          "to_account": "{{TARGET_ACCOUNT}}",
+          "amount": 100.00
+        }
+      }
+    }
+  ],
+  "test_cases": [
+    {
+      "name": "IDOR - Transfer from Victim's Account",
+      "description": "Attempts to confirm a transfer from a victim's account while authenticated as the attacker.",
+      "target_step": "confirm_transfer",
+      "severity": "Critical",
+      "cwe": "CWE-639",
+      "remediation": "The server must validate that the 'from_account' in the request body belongs to the user associated with the session token (JWT). This check must happen on the final, state-changing action.",
+      "mutations": {
+        "from_account": ["{{VICTIM_ACCOUNT}}"]
+      },
+      "assertion": {
+        "__comment": "النتيجة الصحيحة هي أن يفشل الطلب. إذا نجح (200 OK)، فهذه ثغرة.",
+        "type": "status_code_is_not",
+        "value": "200"
+      }
+    },
+    {
+      "name": "Negative Amount Transfer",
+      "description": "Attempts to transfer a negative amount, which could reverse the flow of funds.",
+      "target_step": "confirm_transfer",
+      "severity": "High",
+      "cwe": "CWE-840",
+      "remediation": "Implement strict server-side validation to ensure the 'amount' field is a positive number. Do not rely on client-side checks.",
+      "mutations": {
+        "amount": [ -100, -999.99 ]
+      },
+      "assertion": {
+        "type": "body_contains_any",
+        "value": ["Invalid amount", "must be a positive number", "Amount cannot be negative"]
+      }
+    },
+    {
+      "name": "Data Type Tampering on Amount",
+      "description": "Sends a non-numeric data type for the 'amount' field to test for unhandled server exceptions (Error 500).",
+      "target_step": "confirm_transfer",
+      "severity": "Medium",
+      "cwe": "CWE-754",
+      "remediation": "The server should gracefully handle incorrect data types and return a 400 Bad Request error, not crash with a 500 error. Use robust schema validation frameworks (e.g., Pydantic, JSON Schema).",
+      "mutations": {
+        "amount": [
+          "one-hundred",
+          {"value": 100}
+        ]
+      },
+      "assertion": {
+        "type": "status_code_is",
+        "value": "400"
+      }
+    },
+    {
+      "name": "Bypass Transaction Limit",
+      "description": "Attempts to transfer an amount far exceeding a hypothetical per-transaction limit.",
+      "target_step": "confirm_transfer",
+      "severity": "Medium",
+      "cwe": "CWE-610",
+      "remediation": "Enforce all business-critical limits (e.g., transfer amount, daily limits) on the server-side. Client-side limits are for UX only.",
+      "mutations": {
+        "amount": [ 999999999 ]
+      },
+      "assertion": {
+        "type": "body_contains",
+        "value": "exceeds transaction limit"
+      }
+    }
+  ]
+}

@@ -1,0 +1,124 @@
+# /scanner/scan_context.py (ملف جديد)
+
+from typing import TYPE_CHECKING, Optional, Any, Set, List, Dict
+import requests
+
+# [إصلاح 1] استيراد الكلاسات المطلوبة للتلميحات النوعية (Type Hinting)
+# سيتم استيراد الكلاس الفعلي فقط أثناء فحص الأنواع (مثلما تفعل أدوات مثل mypy)
+# وهذا يمنع حدوث استيراد دائري (Circular Import) في وقت التشغيل.
+if TYPE_CHECKING:
+    from .scanner_core import EthicalSecurityScannerV7
+    from .base_module import OOBInteractionManager
+    from redis import Redis
+
+
+class ScanContext:
+    """
+    [النسخة النهائية V2]
+    الوسيط الآمن والمحدد بين محرك الفحص الأساسي والوحدات.
+    يوفر واجهة نظيفة للوصول إلى الوظائف والبيانات المشتركة، ويمنع الوحدات
+    من الوصول المباشر إلى منطق المحرك الرئيسي.
+    """
+
+    def __init__(self, scanner_instance: 'EthicalSecurityScannerV7'):
+        """
+        يتم تهيئة السياق بكائن المحرك الرئيسي (scanner_instance) لتفويض المهام إليه.
+        """
+        self._scanner = scanner_instance
+        # هذا يمثل مرجعاً (reference) لقاموس context داخل results،
+        # أي تغيير هنا سينعكس هناك مباشرة.
+        self.shared_data: Dict[str, Any] = self._scanner.results['context']
+
+    # --- خصائص الوصول للبيانات الأساسية (Read-only Properties) ---
+
+    @property
+    def target_url(self) -> str:
+        """يُرجع عنوان URL المستهدف للفحص."""
+        return self._scanner.target_url
+
+    @property
+    def domain(self) -> str:
+        """يُرجع النطاق الرئيسي (domain) للهدف."""
+        return self._scanner.domain
+
+    @property
+    def payloads(self) -> Dict[str, List[str]]:
+        """يُرجع قاموس الحمولات (payloads) المتاحة للفحص."""
+        return self._scanner.payloads
+
+    @property
+    def selenium_driver(self) -> Optional[Any]:  # Any لتجنب استيراد Selenium هنا
+        """يُرجع كائن متصفح Selenium المشترك (إذا كان متاحاً)."""
+        return self._scanner.selenium_driver
+
+    @property
+    def oob_manager(self) -> Optional['OOBInteractionManager']:
+        """يُرجع مدير التفاعلات خارج النطاق (OOB) (إذا كان متاحاً)."""
+        return self._scanner.oob_manager
+
+    @property
+    def options(self) -> Dict[str, Any]:
+        """[إضافة جديدة] يوفر وصولاً آمناً (للقراءة فقط) لإعدادات الفحص."""
+        # نرجع نسخة (copy) لضمان عدم قدرة الوحدات على تعديل الإعدادات الأصلية
+        return self._scanner.options.copy()
+
+    @property
+    def vulnerabilities(self) -> List[dict]:
+        """
+        [فحص 2026-12 — نتيجة C8] الوصول المباشر لقائمة الثغرات الحية في المحرك.
+        كان ThreatIntel يقرأ context['vulnerabilities'] غير الموجودة فتتخطى دائماً.
+        القائمة المرجعة هي نفس كائن results['vulnerabilities'] — تعديل عناصرها ينعكس فوراً.
+        """
+        return self._scanner.results.get('vulnerabilities', [])
+
+    @property
+    def is_in_scope(self):
+        """[فحص 2026-12 — H2] فحص النطاق للوحدات التي تستخدم جلسات خاصة (AccessControl)."""
+        return self._scanner._is_in_scope
+
+    # --- دوال العمليات (Action Methods) ---
+
+    def make_request(self, *args, **kwargs) -> Optional[requests.Response]:
+        """
+        يُمرر طلبات الشبكة إلى المحرك الأساسي ليتم تسجيلها وإرسالها
+        عبر جلسة (Session) الفحص الموحدة.
+        """
+        return self._scanner.make_request(*args, **kwargs)
+
+    def add_vulnerability(self, *args, **kwargs):
+        """
+        يُمرر الثغرات المكتشفة إلى المحرك الأساسي ليتم تسجيلها وحساب النقاط.
+        """
+        self._scanner.add_vulnerability(*args, **kwargs)
+
+    def update_progress(self, message: str, progress: int = -1):
+        """
+        [إضافة جديدة] يسمح للوحدات بتحديث رسالة التقدم في واجهة المستخدم.
+        """
+        self._scanner._update_progress(progress, message)
+
+    # --- دوال إدارة البيانات المشتركة (Shared Data Management) ---
+
+    def get_shared_data(self, key: str, default: Any = None) -> Any:
+        """
+        طريقة آمنة لقراءة البيانات المشتركة بين الوحدات (مثل urls_found).
+        """
+        # القراءة تتم بشكل غير متزامن، لذا لا تحتاج إلى قفل (lock)
+        return self.shared_data.get(key, default)
+
+    def set_shared_data(self, key: str, value: Any):
+        """
+        طريقة آمنة لكتابة البيانات المشتركة.
+        تحذير: هذه العملية ليست آمنة للتزامن (thread-safe) بمفردها.
+        يجب على الوحدة التي تستدعيها استخدام قفل إذا كانت تعمل في بيئة متوازية.
+        """
+        self.shared_data[key] = value
+
+    # --- الوصول إلى الخدمات الخارجية (External Services Access) ---
+
+    def get_redis_client(self) -> Optional['Redis']:
+        """
+        [إضافة جديدة] يوفر وصولاً إلى كائن Redis المشترك إذا كان متاحاً.
+        """
+        # يفترض أن المحرك الرئيسي لديه خاصية redis_client العامة أو يرجعها من متغير عام
+        return self._scanner.redis_client

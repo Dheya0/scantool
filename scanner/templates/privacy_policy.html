@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10 col-xl-8">
+             <div class="card p-4 p-lg-5">
+                <!-- Header with Icon -->
+                <div class="text-center mb-5">
+                    <h2 class="fw-bold"><i class="bi bi-shield-check text-primary"></i></h2>
+                    <h1 class="fw-bold mt-2">سياسة الخصوصية</h1>
+                    <p class="text-muted">نسخة {{ current_year }}</p>
+                </div>
+
+                <div class="page-content" style="line-height: 1.8;">
+                    <p class="lead">نشكرك على استخدام "الماسح الأمني الأخلاقي" (المشار إليه فيما بعد بـ "الخدمة"). نحن ملتزمون بحماية خصوصيتك وأمان بياناتك. تشرح سياسة الخصوصية هذه كيفية جمعنا واستخدامنا وحمايتنا لمعلوماتك.</p>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">1.</span> المعلومات التي نجمعها</h3>
+                    <p>نقوم بجمع أنواع مختلفة من المعلومات لتوفير وتحسين خدمتنا لك:</p>
+                    <ul>
+                        <li><strong>معلومات شخصية:</strong>
+                            <ul>
+                                <li><strong>معلومات الحساب:</strong> عند إنشاء حساب، نطلب منك تقديم معلومات مثل اسم المستخدم، عنوان البريد الإلكتروني، وكلمة المرور (مخزنة بشكل مشفر وغير قابلة للاسترجاع).</li>
+                                <li><strong>معلومات المصادقة الثنائية (2FA):</strong> إذا قمت بتفعيل هذه الميزة، نقوم بتخزين مفتاح سري مرتبط بحسابك لتأمين عملية تسجيل الدخول.</li>
+                            </ul>
+                        </li>
+                        <li class="mt-3"><strong>بيانات الاستخدام والفحص:</strong>
+                            <ul>
+                                <li><strong>عناوين الأهداف (Target URLs):</strong> نقوم بتخزين عناوين URL التي تقوم بتقديمها لبدء عمليات الفحص.</li>
+                                <li><strong>نتائج الفحص:</strong> نقوم بتخزين التقارير الناتجة عن عمليات الفحص التي تجريها.</li>
+                                <li><strong>بيانات الاتصال (Logs):</strong> قد نقوم بتخزين عنوان IP الخاص بك وتفاصيل المتصفح بشكل مؤقت لأغراض أمنية وتشخيصية.</li>
+                            </ul>
+                        </li>
+                         <li class="mt-3"><strong>ملفات تعريف الارتباط (Cookies):</strong>
+                            <ul>
+                                <li>نحن نستخدم ملفات تعريف الارتباط الأساسية والضرورية فقط لإدارة جلسة تسجيل الدخول الخاصة بك.</li>
+                            </ul>
+                        </li>
+                    </ul>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">2.</span> كيف نستخدم معلوماتك</h3>
+                    <p>نستخدم المعلومات التي نجمعها للأغراض التالية فقط:</p>
+                    <ul>
+                        <li>لتوفير وتشغيل وصيانة الخدمة.</li>
+                        <li>لإدارة حسابك، وتشغيل الفحوصات، وعرض النتائج لك.</li>
+                        <li>للتواصل معك بشأن تحديثات الخدمة أو الإشعارات الأمنية.</li>
+                    </ul>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">3.</span> مشاركة وكشف المعلومات</h3>
+                    <p class="fw-bold">نحن لا نبيع أو نؤجر أو نشارك معلوماتك الشخصية مع أطراف ثالثة لأغراض تسويقية على الإطلاق.</p>
+                    <p>قد نشارك معلوماتك فقط في الحالات المحدودة التالية: بموجب القانون، أو لحماية حقوقنا وأمان خدمتنا.</p>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">4.</span> أمن البيانات</h3>
+                    <p>نحن نأخذ أمن بياناتك على محمل الجد ونستخدم تدابير أمنية تقنية وتنظيمية معقولة لحمايتها. مع ذلك، لا توجد طريقة نقل عبر الإنترنت أو تخزين إلكتروني آمنة بنسبة 100%.</p>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">5.</span> حقوقك</h3>
+                    <!-- [CORRECTED] Use 'main.' prefix for blueprints -->
+                    <p>لديك الحق في الوصول إلى معلوماتك الشخصية أو تحديثها أو طلب حذفها. يمكنك إدارة معلومات حسابك مباشرة من خلال <a href="{{ url_for('main.profile_route') }}">صفحة "إدارة الحساب"</a>.</p>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">6.</span> التغييرات على هذه السياسة</h3>
+                    <p>قد نقوم بتحديث سياسة الخصوصية هذه من وقت لآخر. سنعلمك بأي تغييرات عن طريق نشر السياسة الجديدة على هذه الصفحة.</p>
+
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">7.</span> اتصل بنا</h3>
+                    <!-- [CORRECTED] Use 'main.' prefix for blueprints -->
+                    <p>إذا كانت لديك أي أسئلة حول سياسة الخصوصية هذه، يرجى التواصل معنا عبر <a href="{{ url_for('main.contact_route') }}">صفحة الدعم الخاصة بنا</a>.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

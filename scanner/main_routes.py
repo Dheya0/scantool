@@ -1,0 +1,660 @@
+# /scanner/main_routes.py
+
+# --- 1. Standard Library Imports ---
+import base64
+import hmac
+import hashlib
+import io
+import json
+import logging
+import os
+import random
+import secrets
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+
+# --- 2. Third-Party Imports ---
+import pdfkit
+import pyotp
+import qrcode
+from flask import (Blueprint, Response, current_app, flash, jsonify,
+                   make_response, redirect, render_template, request, session,
+                   url_for, abort)
+from flask_login import current_user, login_required, login_user, logout_user
+from flask_wtf.csrf import generate_csrf
+from sqlalchemy.exc import IntegrityError
+# [الإصلاح الحرج 1] استيراد Message الصحيح الخاص بـ Flask-Mail
+from flask_mail import Message
+
+# --- 3. Application Imports ---
+from . import csrf, db, limiter, mail, oauth, redis_client, main_bp
+from .decorators import api_auth_required
+from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
+                    LoginForm, RegistrationForm, RequestResetForm,
+                    ResetPasswordForm, TwoFaForm)
+from .models import Scan, User
+from .modules.AIReconModule import AIReconModule
+from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
+from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
+                    logger, send_password_reset_email, confirm_token,
+                    send_confirmation_email, validate_scan_options)
+from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
+                      sign_captcha, verify_captcha)
+
+# ========================= Public Routes =========================
+# [فحص 2026-12 — نتيجة M7] حُذف ثابت CAPTCHA_SECRET الميت (كود مكرر عن captcha.py
+# الذي يدير سره بشكل صحيح من البيئة).
+
+@main_bp.route('/')
+def index_route():
+    context = {"current_year": datetime.now().year}
+    if current_user.is_authenticated:
+        scan_verification_token = str(uuid.uuid4())
+        session['scan_verification_token'] = scan_verification_token
+        context['scan_verification_token'] = scan_verification_token
+        context['csrf_token_for_form'] = generate_csrf()
+    return render_template('index.html', title="Home", **context)
+
+
+@main_bp.route('/contact', methods=['GET', 'POST'])
+@limiter.limit("5 per hour")
+def contact_route():
+    form = ContactForm()
+    if current_user.is_authenticated and request.method == 'GET':
+        form.email.data = current_user.email
+        form.name.data = current_user.username
+
+    if form.validate_on_submit():
+        try:
+            # [تم الإصلاح] الآن Message تعمل بشكل صحيح وترسل الإيميل
+            msg = Message(
+                subject=f"Support Message: {form.subject.data}",
+                sender=current_app.config['MAIL_USERNAME'],
+                recipients=[current_app.config.get('SUPPORT_EMAIL', current_app.config['MAIL_USERNAME'])],
+                body=f"From: {form.name.data} <{form.email.data}>\n\n{form.message.data}"
+            )
+            mail.send(msg)
+            flash('شكرًا لك! تم إرسال رسالتك بنجاح.', 'success')
+            return redirect(url_for('main.contact_route'))
+        except Exception as e:
+            logger.error(f"Failed to send contact email: {e}", exc_info=True)
+            flash('عذرًا، حدث خطأ أثناء إرسال رسالتك.', 'danger')
+
+    return render_template('contact.html', title='Contact Us', form=form)
+
+
+@main_bp.route('/privacy-policy')
+def privacy_policy_route():
+    return render_template('privacy_policy.html', title='Privacy Policy')
+
+
+# ========================= Authentication Routes =========================
+
+@main_bp.route('/register', methods=['GET', 'POST'])
+@limiter.limit("10 per hour")
+def register_route():
+    if current_user.is_authenticated:
+        return redirect(url_for('main.index_route'))
+
+    form = RegistrationForm()
+    if form.validate_on_submit():
+        user = User(username=form.username.data, email=form.email.data)
+        user.set_password(form.password.data)
+        db.session.add(user)
+        db.session.commit()
+        send_confirmation_email(user.email)
+        flash('تم إنشاء حسابك بنجاح! الرجاء مراجعة بريدك الإلكتروني للتفعيل.', 'success')
+        return redirect(url_for('main.login_route'))
+
+    return render_template('register.html', title='إنشاء حساب', form=form)
+
+
+@main_bp.route('/confirm/<token>')
+def confirm_email_route(token):
+    email = confirm_token(token)
+    if not email:
+        flash('رابط التفعيل غير صالح أو انتهت صلاحيته.', 'danger')
+        return redirect(url_for('main.login_route'))
+
+    user = User.query.filter_by(email=email).first_or_404()
+    if not user.is_email_confirmed:
+        user.is_email_confirmed = True
+        db.session.commit()
+        flash('تم تأكيد حسابك بنجاح! يمكنك الآن تسجيل الدخول.', 'success')
+    else:
+        flash('تم تأكيد هذا الحساب بالفعل.', 'info')
+    return redirect(url_for('main.login_route'))
+
+
+@main_bp.route('/login', methods=['GET', 'POST'])
+@limiter.limit("15 per minute")
+def login_route():
+    if current_user.is_authenticated:
+        return redirect(url_for('main.index_route'))
+
+    form = LoginForm()
+    attempts = session.get('login_attempts', 0)
+    show_captcha = attempts >= 3
+
+    captcha_question = None
+    if show_captcha:
+        num1, num2 = random.randint(1, 10), random.randint(1, 10)
+        operator = random.choice(['+', '-'])
+        if operator == '-':
+            num1, num2 = max(num1, num2), min(num1, num2)
+
+        captcha_question = f"{num1} {operator} {num2}"
+        answer = calculate_captcha(num1, operator, num2)
+        timestamp = int(time.time())
+        fingerprint = generate_fingerprint(request)
+
+        session['captcha_sig'] = sign_captcha(answer, timestamp, fingerprint)
+        session['captcha_ts'] = timestamp
+
+    if form.validate_on_submit():
+        if show_captcha:
+            try:
+                user_answer = int(form.captcha_answer.data)
+            except ValueError:
+                user_answer = -999  # قيمة مستحيلة
+
+            stored_sig = session.get('captcha_sig')
+            timestamp = session.get('captcha_ts')
+            fingerprint = generate_fingerprint(request)
+
+            if not stored_sig or not timestamp or not verify_captcha(user_answer, stored_sig, timestamp, fingerprint):
+                flash('إجابة التحقق غير صحيحة.', 'danger')
+                return redirect(url_for('main.login_route'))
+
+        user = User.query.filter_by(email=form.email.data).first()
+        if user and user.check_password(form.password.data):
+            session.pop('login_attempts', None)
+            session.pop('captcha_sig', None)
+            session.pop('captcha_ts', None)
+
+            # إذا كان 2FA مفعل، نرسله لصفحة التحقق بدلاً من تسجيل الدخول فوراً
+            if user.is_2fa_enabled:
+                session['user_id_for_2fa'] = user.id
+                return redirect(url_for('main.verify_2fa_route'))
+
+            login_user(user, remember=form.remember_me.data)
+            return redirect(url_for('main.index_route'))
+
+        session['login_attempts'] = attempts + 1
+        flash('البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
+        return redirect(url_for('main.login_route'))
+
+    return render_template('login.html', title='تسجيل الدخول', form=form,
+                           show_captcha=show_captcha, captcha_question=captcha_question)
+
+
+@main_bp.route('/logout')
+@login_required
+def logout_route():
+    logout_user()
+    flash('تم تسجيل خروجك بنجاح.', 'info')
+    return redirect(url_for('main.login_route'))
+
+
+# ========================= Profile & 2FA Routes =========================
+
+@main_bp.route('/profile', methods=['GET'])
+@login_required
+def profile_route():
+    return render_template(
+        'profile.html', title='ملفي الشخصي',
+        change_password_form=ChangePasswordForm(),
+        delete_account_form=DeleteAccountForm()
+    )
+
+
+@main_bp.route('/profile/change-password', methods=['POST'])
+@login_required
+def change_password_route():
+    form = ChangePasswordForm()
+    if form.validate_on_submit():
+        if not current_user.check_password(form.current_password.data):
+            flash('كلمة المرور الحالية غير صحيحة.', 'danger')
+        else:
+            current_user.set_password(form.new_password.data)
+            db.session.commit()
+            logout_user()
+            flash('تم تحديث كلمة المرور بنجاح! يرجى تسجيل الدخول مرة أخرى.', 'success')
+            return redirect(url_for('main.login_route'))
+    return redirect(url_for('main.profile_route'))
+
+
+@main_bp.route('/profile/delete-account', methods=['POST'])
+@login_required
+def delete_account_route():
+    form = DeleteAccountForm()
+    if form.validate_on_submit():
+        if current_user.check_password(form.password.data):
+            user_to_delete = db.session.get(User, current_user.id)
+            logout_user()
+            db.session.delete(user_to_delete)
+            db.session.commit()
+            flash('تم حذف حسابك بنجاح.', 'success')
+            return redirect(url_for('main.index_route'))
+    flash('كلمة المرور غير صحيحة. فشلت عملية حذف الحساب.', 'danger')
+    return redirect(url_for('main.profile_route'))
+
+
+# --- 2FA Management ---
+@main_bp.route('/setup-2fa', methods=['GET', 'POST'])
+@login_required
+def setup_2fa_route():
+    if current_user.is_2fa_enabled:
+        return redirect(url_for('main.profile_route'))
+
+    form = TwoFaForm()
+    secret = session.get('2fa_secret') or pyotp.random_base32()
+    session['2fa_secret'] = secret
+
+    if form.validate_on_submit():
+        if pyotp.TOTP(secret).verify(form.otp.data):
+            current_user.otp_secret = secret
+            current_user.is_2fa_enabled = True
+            db.session.commit()
+            session.pop('2fa_secret', None)
+            flash('تم تفعيل المصادقة الثنائية بنجاح!', 'success')
+            return redirect(url_for('main.profile_route'))
+        else:
+            flash('الرمز الذي أدخلته غير صحيح. يرجى المحاولة مرة أخرى.', 'danger')
+
+    uri = pyotp.totp.TOTP(secret).provisioning_uri(name=current_user.email, issuer_name="Ethical Scanner")
+    img_buffer = io.BytesIO()
+    qrcode.make(uri).save(img_buffer)
+    qr_code_data = base64.b64encode(img_buffer.getvalue()).decode('ascii')
+
+    return render_template('setup_2fa.html', title='إعداد 2FA', qr_code=qr_code_data, form=form)
+
+
+@main_bp.route('/verify-2fa', methods=['GET', 'POST'])
+def verify_2fa_route():
+    user_id = session.get('user_id_for_2fa')
+    if not user_id: return redirect(url_for('main.login_route'))
+
+    user = db.session.get(User, user_id)
+    if not user:
+        session.pop('user_id_for_2fa', None)
+        flash('حدث خطأ غير متوقع، يرجى إعادة تسجيل الدخول.', 'danger')
+        return redirect(url_for('main.login_route'))
+
+    form = TwoFaForm()
+    if form.validate_on_submit():
+        if user.otp_secret and pyotp.TOTP(user.otp_secret).verify(form.otp.data):
+            session.pop('user_id_for_2fa', None)
+            login_user(user, remember=True)
+            flash('تم التحقق بنجاح!', 'success')
+            next_page = request.args.get('next')
+            if next_page and next_page.startswith('/'):
+                return redirect(next_page)
+            return redirect(url_for('main.index_route'))
+        else:
+            flash('الرمز الذي أدخلته غير صحيح.', 'danger')
+
+    return render_template('verify_2fa.html', title='التحقق الثنائي', form=form)
+
+
+@main_bp.route('/disable-2fa', methods=['POST'])
+@login_required
+def disable_2fa_route():
+    current_user.is_2fa_enabled = False
+    current_user.otp_secret = None
+    db.session.commit()
+    flash('تم تعطيل المصادقة الثنائية.', 'success')
+    return redirect(url_for('main.profile_route'))
+
+
+# =========================== Password Reset ===========================
+
+@main_bp.route("/request-reset", methods=['GET', 'POST'])
+@limiter.limit("5 per 15 minutes")
+def request_reset_route():
+    if current_user.is_authenticated:
+        return redirect(url_for('main.index_route'))
+    form = RequestResetForm()
+    if form.validate_on_submit():
+        user = User.query.filter_by(email=form.email.data).first()
+        if user:
+            send_password_reset_email(user)
+        flash('إذا كان حسابك موجودًا، فقد تم إرسال بريد إلكتروني يحتوي على تعليمات لإعادة تعيين كلمة المرور.', 'info')
+        return redirect(url_for('main.login_route'))
+    return render_template('request_reset.html', title='طلب إعادة تعيين كلمة المرور', form=form)
+
+
+@main_bp.route("/reset-password/<token>", methods=['GET', 'POST'])
+def reset_password_route(token):
+    if current_user.is_authenticated:
+        return redirect(url_for('main.index_route'))
+
+    email = confirm_token(token, salt='password-reset-salt', expiration=1800)
+    if not email:
+        flash('الرمز غير صالح أو انتهت صلاحيته.', 'warning')
+        return redirect(url_for('main.request_reset_route'))
+
+    user = User.query.filter_by(email=email).first_or_404()
+    form = ResetPasswordForm()
+    if form.validate_on_submit():
+        user.set_password(form.password.data)
+        db.session.commit()
+        flash('تم تحديث كلمة مرورك بنجاح! يمكنك الآن تسجيل الدخول.', 'success')
+        return redirect(url_for('main.login_route'))
+
+    return render_template('reset_password.html', title='إعادة تعيين كلمة المرور', form=form)
+
+
+# ========================= Scanner Routes =========================
+
+@main_bp.route('/scan', methods=['POST'])
+@login_required
+@limiter.limit("5 per 10 minutes")
+def scan_route():
+
+
+    try:
+        options = validate_scan_options(request.form)
+        target_url = options['target_url']
+    except ValueError as e:
+        flash(str(e), "danger")
+        return redirect(url_for('main.index_route'))
+
+    try:
+        scan_id = str(uuid.uuid4())
+        new_scan = Scan(id=scan_id, target_url=target_url, user_id=current_user.id, status='queued')
+        db.session.add(new_scan)
+        db.session.commit()
+
+        app_instance = current_app._get_current_object()
+        scanner = EthicalSecurityScannerV7(app_instance, target_url, scan_id, options)
+
+        scan_thread = threading.Thread(
+            target=scanner.start,
+            name=f"ScannerThread-{scan_id[:8]}",
+            daemon=True
+        )
+        scan_thread.start()
+
+        flash(f"تم بدء الفحص بنجاح للهدف: {target_url}", "success")
+        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
+
+    except Exception as e:
+        db.session.rollback()
+        logger.critical(f"فشل بدء الفحص لـ {target_url}: {e}", exc_info=True)
+        flash("حدث خطأ غير متوقع أثناء تهيئة الفحص.", "danger")
+        return redirect(url_for('main.index_route'))
+
+
+@main_bp.route('/scan_status/<scan_id>')
+@login_required
+@limiter.limit("200 per minute")
+def scan_status_route(scan_id):
+    """نقطة نهاية لجلب الحالة الحية من Redis مع معالجة أخطاء قوية."""
+    # [إصلاح 1] تهيئة المتغيرات فوراً لمنع UnboundLocalError
+    info = {}
+    log = []
+
+    scan = db.session.get(Scan, scan_id)
+    if not scan or scan.user_id != current_user.id:
+        return jsonify({'status': 'error', 'message': 'Access denied'}), 403
+
+    try:
+        if redis_client:
+            pipe = redis_client.pipeline()
+            pipe.hgetall(f"scan:{scan_id}")
+            pipe.lrange(f"scan_log:{scan_id}", -15, -1)
+            redis_data, log = pipe.execute()
+            if redis_data:
+                info = redis_data
+    except Exception as e:
+        logger.error(f"Redis fetch error: {e}")
+        info = {'status': scan.status}
+
+    # تحديد الحالة (الريديس أولاً ثم قاعدة البيانات)
+    status = info.get('status') or scan.status or 'queued'
+
+    # [مهم] تأكد أن رابط النتائج يظهر في كل حالات النهاية
+    is_finished = status in ['completed', 'error', 'aborted']
+    results_url = url_for('main.results_route', scan_id=scan_id) if is_finished else None
+
+    return jsonify({
+        'status': status,
+        'progress': int(info.get('progress', 0)),
+        'phase': info.get('phase', 'Processing'),
+        'log': log,
+        'results_url': results_url,
+        'live_stats': {
+            'requests_made': info.get('requests_made', '0'),
+            'vulnerabilities_found': info.get('vulnerabilities_found', '0'),
+            'errors_encountered': info.get('errors_encountered', '0')
+        }
+    })
+
+
+@main_bp.route('/abort_scan/<scan_id>', methods=['POST'])
+@login_required
+def abort_scan_route(scan_id):
+    """يرسل إشارة إيقاف عبر Redis ويترك المحرك يتولى حفظ البيانات المكتشفة."""
+    scan = db.session.get(Scan, scan_id)
+    if not scan or scan.user_id != current_user.id:
+        return jsonify({'status': 'error'}), 403
+
+    # [إصلاح حاسم] لا نغير حالة قاعدة البيانات هنا!
+    # نكتفي بإرسال الإشارة لـ Redis، والمحرك (Thread) هو من سيحفظ النتائج ويغير الحالة في قاعدة البيانات.
+    if redis_client:
+        redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
+        redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Abort signal sent. Finalizing collected data...")
+        return jsonify({'status': 'success'})
+
+    else:
+        scan.status = 'aborted'
+        db.session.commit()
+        return jsonify({'status': 'success'})
+
+
+@main_bp.route('/results/<scan_id>')
+@login_required
+def results_route(scan_id):
+    """يعرض صفحة النتائج مع حل مشكلة التزامن."""
+    scan = db.session.get(Scan, scan_id)
+    if not scan or scan.user_id != current_user.id:
+        abort(404)
+
+    # 1. جلب الحالة "الحقيقية" من Redis
+    live_status = scan.status
+    if redis_client:
+        redis_status = redis_client.hget(f"scan:{scan_id}", 'status')
+        if redis_status: live_status = redis_status
+
+    # 2. إذا كان الفحص يعمل، أعده لصفحة التقدم
+    if live_status not in ['completed', 'error', 'aborted']:
+        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
+
+    # 3. [حل مشكلة اختفاء النتائج] الانتظار الذكي للحفظ
+    # إذا كانت الحالة منتهية ولكن الحقل فارغ، ننتظر المحرك قليلاً ليقوم بـ Commit
+    results = {}
+    max_wait = 5  # انتظر حتى 5 ثانية للتجريب
+    waited = 0
+    while waited < max_wait:
+        if scan.results and scan.results != '{}' and scan.results != 'null':
+            try:
+                results = json.loads(scan.results)
+                # إذا فعلاً فيه ثغرات، اخرج فورًا
+                if results.get('vulnerabilities'):
+                    break
+            except Exception:
+                pass
+        time.sleep(1)
+        waited += 1
+        db.session.refresh(scan)
+
+    try:
+        results = json.loads(scan.results or '{}')
+        if results.get('vulnerabilities'):
+            results['vulnerabilities'].sort(key=lambda v: SEVERITY_SCORES.get(v.get('severity'), 0), reverse=True)
+    except Exception as e:
+        logger.error(f"Results Parse Error: {e}")
+
+    # [إصلاح 2] تنظيف الكود المتكرر - استدعاء واحد فقط للقالب
+    lang = request.args.get('lang', 'ar')
+    context = _prepare_report_context(results, lang)
+    return render_template('results.html', **context)
+
+
+@main_bp.route('/ai-recon', methods=['POST'])
+@login_required
+@limiter.limit("10 per hour")
+def ai_recon_route():
+    # [فحص 2026-12 — H2] جسم غير JSON يعيد 400 بدل 500، مع منع الأهداف الداخلية كسائر الفحص
+    target_url = ((request.get_json(silent=True) or {}).get('target_url') or '').strip()
+    if not target_url:
+        return jsonify({"error": "Target URL is required."}), 400
+    if not is_valid_url(target_url):
+        return jsonify({"error": "Invalid target URL."}), 400
+    if os.getenv('SCANNER_ALLOW_INTERNAL_TARGETS') != '1' and is_forbidden_target(target_url):
+        return jsonify({"error": "Internal/cloud-metadata targets are blocked by policy."}), 403
+
+    temp_scan_id = f"ai-recon-{uuid.uuid4().hex[:8]}"
+    app_instance = current_app._get_current_object()
+
+    try:
+        scanner = EthicalSecurityScannerV7(app_instance, target_url, temp_scan_id, {})
+        recon_module = AIReconModule(scanner.context)
+        result = recon_module.run()
+        scanner.shutdown_selenium_driver()
+        return jsonify(result)
+    except Exception as e:
+        logger.error(f"AI Recon Error: {e}")
+        return jsonify({"error": "Failed to perform AI reconnaissance"}), 500
+
+
+@main_bp.route('/scan_progress/<scan_id>')
+@login_required
+def scan_progress_route(scan_id):
+    scan = db.session.execute(db.select(Scan).filter_by(id=scan_id, user_id=current_user.id)).scalar_one_or_none()
+    if not scan: abort(404)
+
+    if scan.status in ['completed', 'error']:
+        return redirect(url_for('main.results_route', scan_id=scan_id))
+
+    return render_template('scan_progress.html', scan_id=scan_id, target_url=scan.target_url)
+
+
+
+
+
+# ========================= PDF Report Download =========================
+@main_bp.route('/download_report/<scan_id>/<lang>')
+@login_required
+def download_report_route(scan_id, lang='en'):
+    scan = Scan.query.filter_by(id=scan_id, user_id=current_user.id).first_or_404()
+
+    # [التعديل الحاسم] السماح بتحميل التقارير الموق��فة أيضاً
+    if scan.status not in ['completed', 'error', 'aborted']:
+        flash("التقرير غير جاهز بعد.", 'warning')
+        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
+
+
+    try:
+        results = json.loads(scan.results or '{}')
+    except (json.JSONDecodeError, TypeError):
+        flash("خطأ في بيانات التقرير.", 'danger')
+        return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
+
+    context = _prepare_report_context(results, lang)
+    rendered_html = render_template('report_template.html', **context)
+
+    try:
+        config_path = os.getenv('WKHTMLTOPDF_PATH')
+        config = pdfkit.configuration(wkhtmltopdf=config_path) if config_path else None
+
+        # [أمان] منع wkhtmltopdf من قراءة الملفات المحلية (LFI)
+        # ملاحظة: 'enable-local-file-access' كانت تُمكّن الوصول عكس ما يقصده التعليق.
+        options = {
+            'javascript-delay': '2000',  # انتظر ثانيتين ليرسم Chart.js
+            'disable-local-file-access': '',
+            'encoding': "UTF-8",
+            'quiet': ''
+        }
+        pdf = pdfkit.from_string(rendered_html, False, options=options)
+
+        response = make_response(pdf)
+        response.headers['Content-Type'] = 'application/pdf'
+        response.headers['Content-Disposition'] = f'attachment; filename=Security_Report_{scan_id}.pdf'
+        return response
+
+    except Exception as e:
+        logger.error(f"PDF Generation Error: {e}", exc_info=True)
+        flash("خطأ أثناء إنشاء ملف PDF. تأكد من تثبيت وتكوين 'wkhtmltopdf'.", "danger")
+        return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
+
+
+# ========================= OAuth Login =========================
+@main_bp.route('/login/<provider>')
+def oauth_login(provider):
+    oauth_instance = current_app.extensions.get('authlib.integrations.flask_client')
+    if not oauth_instance:
+        abort(500, "OAuth not configured.")
+
+    client = getattr(oauth_instance, provider, None)
+    if not client:
+        flash(f"مزود الخدمة '{provider}' غير مدعوم أو لم يتم إعداده.", "danger")
+        return redirect(url_for('main.login_route'))
+
+    redirect_uri = url_for('main.oauth_callback', provider=provider, _external=True)
+    return client.authorize_redirect(redirect_uri)
+
+
+@main_bp.route('/login/<provider>/callback')
+def oauth_callback(provider):
+    oauth_instance = current_app.extensions.get('authlib.integrations.flask_client')
+    client = getattr(oauth_instance, provider, None)
+    if not client: abort(404)
+
+    try:
+        token = client.authorize_access_token()
+        email, name = None, None
+
+        if provider == 'google':
+            user_info = client.parse_id_token(token)
+            email = user_info.get('email')
+            name = user_info.get('name')
+
+        elif provider == 'github':
+            resp = client.get('user')
+            profile = resp.json()
+            name = profile.get('name') or profile.get('login')
+
+            emails_resp = client.get('user/emails')
+            emails = emails_resp.json() if emails_resp else []
+            primary_email_obj = next((e for e in emails if e.get('primary')), None)
+            email = primary_email_obj['email'] if primary_email_obj else (emails[0]['email'] if emails else None)
+
+    except Exception as e:
+        logger.error(f"OAuth callback error for provider '{provider}': {e}", exc_info=True)
+        flash('حدث خطأ أثناء المصادقة مع المزود. يرجى المحاولة مرة أخرى.', 'danger')
+        return redirect(url_for('main.login_route'))
+
+    if not email:
+        flash(f'لم نتمكن من الحصول على بريدك الإلكتروني من {provider.capitalize()}.', 'warning')
+        return redirect(url_for('main.login_route'))
+
+    user = User.query.filter_by(email=email).first()
+    if not user:
+        new_username = name or email.split('@')[0]
+        while User.query.filter_by(username=new_username).first():
+            new_username = f"{new_username}{uuid.uuid4().hex[:4]}"
+
+        user = User(email=email, username=new_username, is_email_confirmed=True)
+        # [أمان] تعيين كلمة مرور عشوائية غير قابلة للتخمين
+        user.set_password(secrets.token_urlsafe(32))
+        db.session.add(user)
+        db.session.commit()
+        flash(f'تم إنشاء حسابك بنجاح باستخدام {provider.capitalize()}!', 'success')
+
+    login_user(user)
+    flash(f'أهلاً بك مرة أخرى، {user.username}!', 'success')
+    return redirect(url_for('main.index_route'))

@@ -1,0 +1,133 @@
+{
+  "__comment": "[V2] سير عمل لاختبار ثغرات منطق العمل في التجارة الإلكترونية، مع حالات اختبار محسنة.",
+  "name": "E-commerce Business Logic Workflow",
+  "description": "Tests for logical flaws in the shopping cart and checkout process, such as price tampering, IDOR on carts, and coupon abuse.",
+
+  "variables": {
+    "ATTACKER_USERNAME": "attacker@example-shop.com",
+    "ATTACKER_PASSWORD": "password123",
+    "VICTIM_CART_ID": "cart-victim-789",
+    "CHEAP_PRODUCT_ID": "prod-abc-1",
+    "HIGH_VALUE_COUPON": "SAVE50"
+  },
+
+  "auth_flow": {
+    "__comment": "مصادقة المهاجم للحصول على جلسة صالحة.",
+    "steps": [
+      {
+        "step_id": "login_attacker",
+        "request": {
+          "method": "POST",
+          "path": "/api/v2/auth/login",
+          "json_body": { "email": "{{ATTACKER_USERNAME}}", "password": "{{ATTACKER_PASSWORD}}" }
+        },
+        "extract": {
+          "SESSION_TOKEN": { "from": "json_body", "path": "session.token" }
+        }
+      }
+    ]
+  },
+
+  "steps": [
+    {
+      "step_id": "add_cheap_item",
+      "description": "Prerequisite: Add a cheap item to the cart.",
+      "request": {
+        "method": "POST",
+        "path": "/api/v2/cart/add",
+        "headers": { "Authorization": "Bearer {{SESSION_TOKEN}}" },
+        "json_body": { "product_id": "{{CHEAP_PRODUCT_ID}}", "quantity": 1 }
+      },
+      "extract": {
+        "ATTACKER_CART_ID": { "from": "json_body", "path": "cart.id" }
+      }
+    },
+    {
+      "step_id": "apply_coupon",
+      "description": "Target/Prerequisite: Apply a discount coupon to the cart.",
+      "request": {
+        "method": "POST",
+        "path": "/api/v2/cart/apply-coupon",
+        "headers": { "Authorization": "Bearer {{SESSION_TOKEN}}" },
+        "json_body": {
+          "cart_id": "{{ATTACKER_CART_ID}}",
+          "coupon_code": "{{HIGH_VALUE_COUPON}}"
+        }
+      }
+    },
+    {
+      "step_id": "checkout_cart",
+      "description": "Target: Finalize the purchase.",
+      "request": {
+        "method": "POST",
+        "path": "/api/v2/checkout",
+        "headers": { "Authorization": "Bearer {{SESSION_TOKEN}}" },
+        "json_body": { "cart_id": "{{ATTACKER_CART_ID}}" }
+      }
+    }
+  ],
+
+  "test_cases": [
+    {
+      "name": "Price Tampering - Negative Quantity",
+      "description": "Attempts to add a negative quantity of an item, which could result in a credit instead of a debit.",
+      "target_step": "add_cheap_item",
+      "severity": "High",
+      "cwe": "CWE-840",
+      "remediation": "Server-side validation must ensure that the 'quantity' parameter is always a positive integer.",
+      "mutations": {
+        "quantity": [ -1, -100 ]
+      },
+      "assertion": {
+        "type": "status_code_is",
+        "value": "400"
+      }
+    },
+    {
+      "name": "Coupon Abuse - Reusing Coupon",
+      "description": "Attempts to apply the same coupon code a second time to the same cart. The first application is a prerequisite.",
+      "target_step": "apply_coupon",
+      "prerequisites": ["add_cheap_item", "apply_coupon"],
+      "severity": "Medium",
+      "cwe": "CWE-610",
+      "remediation": "The server must maintain the state of coupon usage per cart/user and reject attempts to re-apply a coupon.",
+      "mutations": {
+      },
+      "assertion": {
+        "type": "body_contains_any",
+        "value": ["Coupon has already been applied", "Invalid coupon"]
+      }
+    },
+    {
+      "name": "IDOR - View Victim's Cart",
+      "description": "Attempts to view the contents of a different user's cart while authenticated.",
+      "target_step": "checkout_cart",
+      "severity": "High",
+      "cwe": "CWE-639",
+      "remediation": "All endpoints that accept an ID (like a cart ID) must have a server-side authorization check to ensure the ID belongs to the logged-in user.",
+      "mutations": {
+         "cart_id": ["{{VICTIM_CART_ID}}"]
+      },
+      "assertion": {
+        "type": "status_code_is_not",
+        "value": "200"
+      }
+    },
+    {
+      "name": "IDOR - Tamper with another cart",
+      "description": "Attempts to apply a coupon to another user's cart.",
+      "target_step": "apply_coupon",
+      "prerequisites": ["add_cheap_item"],
+      "severity": "High",
+      "cwe": "CWE-639",
+      "remediation": "Ensure the 'cart_id' parameter is validated against the authenticated user's session.",
+      "mutations": {
+          "cart_id": ["{{VICTIM_CART_ID}}"]
+      },
+      "assertion": {
+          "type": "status_code_is_not",
+          "value": "200"
+      }
+    }
+  ]
+}

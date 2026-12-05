@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+
+{% block head_extra %}
+<style>
+    /* تحسينات بصرية إضافية لصفحة التقدم */
+    .scan-progress-page { background-color: #0b0e14; overflow-x: hidden; }
+    .terminal-window {
+        background-color: #05070a;
+        border: 1px solid #1c1f26;
+        border-radius: 10px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        display: flex;
+        flex-direction: column;
+    }
+    .terminal-header {
+        background-color: #1c1f26;
+        padding: 8px 15px;
+        border-radius: 10px 10px 0 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .terminal-dot { width: 12px; height: 12px; border-radius: 50%; }
+    .dot-red { background: #ff5f56; } .dot-yellow { background: #ffbd2e; } .dot-green { background: #27c93f; }
+
+    .log-terminal {
+        height: 60vh;
+        overflow-y: auto;
+        padding: 20px;
+        font-family: 'Fira Code', 'Courier New', monospace;
+        font-size: 0.85rem;
+        color: #d1d1d1;
+        scroll-behavior: smooth;
+    }
+    .log-line { margin-bottom: 4px; display: flex; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.02); padding-bottom: 2px; }
+    .timestamp { color: #5c6370; font-weight: bold; min-width: 85px; }
+    .status-sidebar { background-color: #0f111a; border-left: 1px solid #1c1f26; min-height: 100vh; padding: 2rem; }
+    .stat-box { background: #161922; padding: 15px; border-radius: 12px; border: 1px solid #252836; text-align: center; }
+    .stat-box .label { color: #8e94a5; font-size: 0.7rem; text-transform: uppercase; font-weight: bold; }
+    .stat-box .value { font-size: 1.5rem; font-family: 'Fira Code', monospace; color: #fff; }
+
+    /* تأثير شريط التقدم المتوهج */
+    .progress { background-color: #1c202b; height: 10px; overflow: visible; }
+    .progress-bar {
+        box-shadow: 0 0 15px var(--brand-primary);
+        border-radius: 5px;
+        transition: width 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+</style>
+{% endblock %}
+
+{% block body_attrs %}class="scan-progress-page"{% endblock %}
+
+{% block content %}
+<div class="row g-0" id="scan-progress-page"
+     data-scan-id="{{ scan_id }}"
+     data-status-url="{{ url_for('main.scan_status_route', scan_id=scan_id) }}">
+
+    <!-- المنطقة الرئيسية (اليسرى) -->
+    <div class="col-lg-9 p-4 p-md-5">
+        <div class="animate-fade">
+            <header class="mb-5">
+                <div class="d-flex justify-content-between align-items-start mb-4">
+                    <div>
+                        <h2 class="fw-bold text-white mb-1">Scanning System...</h2>
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25">ID: {{ scan_id[:8] }}</span>
+                            <code class="text-muted">{{ target_url }}</code>
+                        </div>
+                    </div>
+                    <button id="btn-abort-scan" class="btn btn-outline-danger px-4 fw-bold shadow-sm">
+                        <i class="bi bi-stop-circle me-2"></i> إيقاف الفحص
+                    </button>
+                </div>
+
+                <div class="scan-progress-container mb-2">
+                    <div class="d-flex justify-content-between mb-2">
+                        <span id="scan-phase-top" class="text-primary fw-bold small">INITIALIZING ENGINE</span>
+                        <span id="progress-text" class="text-white fw-bold">0%</span>
+                    </div>
+                    <div class="progress">
+                        <div id="progress-bar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width: 0%"></div>
+                    </div>
+                </div>
+            </header>
+
+            <div class="terminal-window shadow-lg">
+                <div class="terminal-header">
+                    <div class="terminal-dot dot-red"></div>
+                    <div class="terminal-dot dot-yellow"></div>
+                    <div class="terminal-dot dot-green"></div>
+                    <small class="ms-2 text-muted fw-bold">SCANNER_LOGS</small>
+                </div>
+                <div id="log-terminal" class="log-terminal">
+                    <div class="log-line">
+                        <span class="timestamp">[{{ datetime.now().strftime('%H:%M:%S') }}]</span>
+                        <span class="text-info">System: Kernel ready. Awaiting data...</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- الشريط الجانبي (الأيمن) -->
+    <div class="col-lg-3">
+        <div class="status-sidebar shadow-lg">
+            <h5 class="text-white fw-bold mb-4 border-bottom border-secondary pb-3">
+                <i class="bi bi-cpu-fill me-2 text-primary"></i>Live Engine
+            </h5>
+
+            <div class="vstack gap-4">
+                <div class="status-item">
+                    <label class="text-muted small fw-bold d-block mb-1">CURRENT STATUS</label>
+                    <div id="scan-status" class="h5 fw-bold text-success">
+                        <span class="pulsing-indicator me-2"></span>RUNNING
+                    </div>
+                </div>
+
+                <div class="status-item">
+                    <label class="text-muted small fw-bold d-block mb-1">ELAPSED TIME</label>
+                    <div id="elapsed-time" class="h4 fw-bold text-white">0s</div>
+                </div>
+
+                <div class="row g-3 mt-2">
+                    <div class="col-12">
+                        <div class="stat-box">
+                            <div class="label">Requests Made</div>
+                            <div id="stat-requests" class="value">0</div>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="stat-box border-danger">
+                            <div class="label text-danger">Vulns</div>
+                            <div id="stat-vulns" class="value text-danger">0</div>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="stat-box">
+                            <div class="label">Errors</div>
+                            <div id="stat-errors" class="value">0</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-4 p-3 rounded bg-dark border border-secondary border-opacity-25">
+                    <small class="text-muted d-block mb-2 fw-bold">ENGINE INFO</small>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span>Concurrency</span>
+                        <span class="text-white">Active</span>
+                    </div>
+                    <div class="d-flex justify-content-between small">
+                        <span>OOB Service</span>
+                        <span class="text-success">Connected</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+    <script src="{{ url_for('static', filename='js/scan_progress.js') }}" nonce="{{ g.csp_nonce }}"></script>
+{% endblock %}

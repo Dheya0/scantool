@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<!-- [تحسين] التحكم الديناميكي الكامل في اللغة والاتجاه -->
+<html lang="{{ lang or 'ar' }}" dir="{{ 'rtl' if lang == 'ar' else 'ltr' }}" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Ethical Scanner - منصة متقدمة لفحص ثغرات الويب">
+
+    <!-- [أمان] ضروري جداً لعمليات الـ AJAX وطلب الإيقاف (Abort) -->
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+
+    <title>{% if title %}{{ title }} - {% endif %}Ethical Scanner</title>
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&family=Fira+Code:wght@400;500&family=Poppins:wght@400;600&display=swap" rel="stylesheet">
+
+    <!-- CSS (Bootstrap) - تحميل النسخة المناسبة بناءً على اللغة -->
+    {% if lang == 'ar' %}
+        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.rtl.min.css" rel="stylesheet">
+    {% else %}
+        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    {% endif %}
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+
+    {% block head_extra %}{% endblock %}
+
+    <style>
+        /* تحسينات الخطوط والسمات الأساسية */
+        :root { --accent-color: #5865F2; }
+        body {
+            font-family: {% if lang == 'ar' %}'Cairo'{% else %}'Poppins'{% endif %}, sans-serif;
+            background-color: #0f111a;
+            color: #e1e1e1;
+        }
+        .navbar { background-color: rgba(21, 23, 35, 0.95); backdrop-filter: blur(10px); border-bottom: 1px solid rgba(255,255,255,0.05); }
+        code, pre { font-family: 'Fira Code', monospace; }
+        .toast-container { z-index: 2000; }
+    </style>
+</head>
+<body class="d-flex flex-column min-vh-100">
+
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg sticky-top mb-4">
+        <div class="container">
+            <a class="navbar-brand d-flex align-items-center fw-bold" href="{{ url_for('main.index_route') }}">
+                <i class="bi bi-shield-lock-fill text-primary fs-3 me-2"></i> Ethical Scanner
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMain">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+
+            <div class="collapse navbar-collapse" id="navbarMain">
+                <ul class="navbar-nav me-auto mb-2 mb-lg-0">
+                    {% if current_user.is_authenticated %}
+                        <li class="nav-item">
+                            <a class="nav-link {{ 'active' if request.endpoint == 'main.index_route' }}" href="{{ url_for('main.index_route') }}">
+                                <i class="bi bi-grid-1x2-fill me-1"></i> لوحة التحكم
+                            </a>
+                        </li>
+                    {% endif %}
+                </ul>
+
+                <div class="d-flex align-items-center gap-3">
+                    {% if current_user.is_authenticated %}
+                        <div class="dropdown">
+                            <button class="btn btn-outline-light dropdown-toggle d-flex align-items-center gap-2" type="button" data-bs-toggle="dropdown">
+                                <img src="https://ui-avatars.com/api/?name={{ current_user.username }}&background=5865F2&color=fff" class="rounded-circle" width="24" height="24">
+                                {{ current_user.username }}
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-end shadow-lg border-secondary">
+                                <li><a class="dropdown-item" href="{{ url_for('main.profile_route') }}"><i class="bi bi-person-badge me-2"></i>ملفي الشخصي</a></li>
+                                <li><hr class="dropdown-divider border-secondary"></li>
+                                <li><a class="dropdown-item text-danger" href="{{ url_for('main.logout_route') }}"><i class="bi bi-box-arrow-right me-2"></i>تسجيل الخروج</a></li>
+                            </ul>
+                        </div>
+                    {% else %}
+                        <a href="{{ url_for('main.login_route') }}" class="btn btn-link text-white text-decoration-none">تسجيل الدخول</a>
+                        <a href="{{ url_for('main.register_route') }}" class="btn btn-primary px-4 shadow">ابدأ الآن</a>
+                    {% endif %}
+
+                    <button class="btn btn-dark border-secondary" id="theme-toggler" title="تبديل المظهر">
+                        <i class="bi bi-sun-fill" id="theme-icon"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Container -->
+    <main class="container mb-5 flex-grow-1">
+        <!-- Flash Messages (Toasts) -->
+        <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3">
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category, message in messages %}
+                        <div class="toast show align-items-center text-bg-{{ 'danger' if category == 'error' or category == 'danger' else 'primary' }} border-0 shadow-lg" role="alert">
+                            <div class="d-flex">
+                                <div class="toast-body d-flex align-items-center fw-bold">
+                                    <i class="bi bi-info-circle-fill me-2"></i> {{ message }}
+                                </div>
+                                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+                            </div>
+                        </div>
+                    {% endfor %}
+                {% endif %}
+            {% endwith %}
+        </div>
+
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer mt-auto py-4 bg-dark border-top border-secondary border-opacity-25">
+        <div class="container text-center">
+            <div class="mb-2">
+                <a href="#" class="text-muted text-decoration-none me-3">الشروط</a>
+                <a href="{{ url_for('main.privacy_policy_route') }}" class="text-muted text-decoration-none">الخصوصية</a>
+                <a href="{{ url_for('main.contact_route') }}" class="text-muted text-decoration-none ms-3">الدعم الفني</a>
+            </div>
+            <p class="text-muted small mb-0">&copy; {{ datetime.now().year }} Ethical Scanner. كافة الحقوق محفوظة.</p>
+        </div>
+    </footer>
+
+    <!-- Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" nonce="{{ g.csp_nonce }}"></script>
+
+    <script nonce="{{ g.csp_nonce }}">
+        // وظيفة تبديل المظهر (Dark/Light Mode) مع حفظ الاختيار
+        const themeToggler = document.getElementById('theme-toggler');
+        const themeIcon = document.getElementById('theme-icon');
+        const htmlEl = document.documentElement;
+
+        themeToggler.addEventListener('click', () => {
+            const currentTheme = htmlEl.getAttribute('data-bs-theme');
+            const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
+
+            htmlEl.setAttribute('data-bs-theme', newTheme);
+            themeIcon.className = newTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
+            localStorage.setItem('scanner_theme', newTheme);
+        });
+
+        // [تصحيح حاسم] استرجاع السمة المحفوظة عند تحميل الصفحة
+        const savedTheme = localStorage.getItem('scanner_theme');
+        if (savedTheme) {
+            htmlEl.setAttribute('data-bs-theme', savedTheme); // تم تصحيح data-bs-depth إلى data-bs-theme
+            themeIcon.className = savedTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
+        }
+
+        // إخفاء الـ Toasts تلقائياً بعد 6 ثوانٍ
+        document.querySelectorAll('.toast').forEach(toastEl => {
+            setTimeout(() => {
+                const toast = bootstrap.Toast.getOrCreateInstance(toastEl);
+                toast.hide();
+            }, 6000);
+        });
+    </script>
+
+    {% block page_scripts %}{% endblock %}
+</body>
+</html>

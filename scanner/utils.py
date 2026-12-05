@@ -1,0 +1,433 @@
+# /scanner/utils.py
+
+# --- 1. Standard Library Imports ---
+import json
+import logging
+import os
+import re
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+# --- 2. Third-Party Imports ---
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
+from flask import current_app, render_template, url_for
+from flask_mail import Message
+from itsdangerous import URLSafeTimedSerializer
+
+# [IMPROVEMENT] Handle optional import safely for the translation library
+try:
+    from google.cloud import translate_v2 as translate
+
+    GOOGLE_TRANSLATE_AVAILABLE = True
+except ImportError:
+    GOOGLE_TRANSLATE_AVAILABLE = False
+    translate = None
+
+# --- 3. Module-level Setup ---
+logger = logging.getLogger(__name__)
+
+# [COMPLETE] The full, centralized translation dictionary
+TRANSLATIONS = {
+    'ar': {
+        'security_assessment_report': 'تقرير تقييم أمني',
+        'executive_summary': 'الملخص التنفيذي',
+        'overall_risk_level': 'مستوى المخاطرة العام',
+        'total_vulnerabilities': 'إجمالي الثغرات',
+        'critical_findings': 'نتائج حرجة',
+        'high_findings': 'نتائج عالية',
+        'medium_findings': 'نتائج متوسطة',
+        'low_findings': 'نتائج منخفضة',
+        'info_findings': 'نتائج إعلامية',
+        'key_observations': 'الملاحظات الرئيسية',
+        'key_observations_text': 'كشف تقييم {} عن {} ثغرة، مما يشير إلى وضع مخاطرة بمستوى {}.',
+        'strategic_recommendation': 'التوصية الاستراتيجية',
+        'strategic_recommendation_text': 'يجب إعطاء أولوية قصوى لمعالجة كافة الثغرات ذات الخطورة الحرجة والعالية.',
+        'technical_findings': 'النتائج الفنية التفصيلية',
+        'description_impact': 'الوصف والأثر',
+        'remediation_steps': 'خطوات الإصلاح',
+        'technical_evidence': 'الأدلة الفنية',
+        'reference': 'مرجع',
+        'example_cve': 'مثال CVE',
+        'lang_switch': 'Switch to English',
+        'report_date': 'تاريخ التقرير',
+    },
+    'en': {
+        'security_assessment_report': 'Security Assessment Report',
+        'executive_summary': 'Executive Summary',
+        'overall_risk_level': 'Overall Risk Level',
+        'total_vulnerabilities': 'Total Vulnerabilities',
+        'critical_findings': 'Critical Findings',
+        'high_findings': 'High Findings',
+        'medium_findings': 'Medium Findings',
+        'low_findings': 'Low Findings',
+        'info_findings': 'Info Findings',
+        'key_observations': 'Key Observations',
+        'key_observations_text': 'The assessment of {} identified {} vulnerabilities, indicating a {} risk posture.',
+        'strategic_recommendation': 'Strategic Recommendation',
+        'strategic_recommendation_text': 'Prioritize remediation of all Critical and High severity vulnerabilities.',
+        'technical_findings': 'Detailed Technical Findings',
+        'description_impact': 'Description & Impact',
+        'remediation_steps': 'Remediation Steps',
+        'technical_evidence': 'Technical Evidence',
+        'reference': 'Reference',
+        'example_cve': 'Example CVE',
+        'lang_switch': 'التحويل إلى العربية',
+        'report_date': 'Report Date',
+    }
+}
+
+# Lazy-initialized Google Translate client
+translate_client = None
+
+
+def initialize_translator():
+    """Initializes the translation client if not already done."""
+    global translate_client
+    if GOOGLE_TRANSLATE_AVAILABLE and translate_client is None:
+        try:
+            # Assumes GOOGLE_APPLICATION_CREDENTIALS env var is set
+            translate_client = translate.Client()
+            logger.info("Google Cloud Translate client initialized successfully.")
+        except Exception as e:
+            logger.error(f"Failed to initialize Google Cloud Translate client: {e}")
+            translate_client = None
+
+
+# ========================================================================
+#                            Jinja2 Custom Filters
+# ========================================================================
+
+def format_datetime_filter(iso_string: str, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    """A custom Jinja2 filter to format an ISO datetime string beautifully."""
+    if not iso_string: return ""
+    try:
+        if iso_string.endswith('Z'):
+            iso_string = iso_string[:-1] + '+00:00'
+        dt_object = datetime.fromisoformat(iso_string)
+        return dt_object.strftime(fmt)
+    except (ValueError, TypeError):
+        return iso_string
+
+
+# ========================================================================
+#                            URL & Data Validation
+# ========================================================================
+
+def is_valid_url(url: str) -> bool:
+    """Validates if a string is a standard web URL (http or https)."""
+    if not isinstance(url, str) or len(url) > 2048: return False
+    url_pattern = re.compile(
+        r'^(https?://)'
+        r'(?:(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}|'
+        r'localhost|'
+        r'(?:\d{1,3}\.){3}\d{1,3})'
+        r'(?::\d{1,5})?'
+        r'(?:/?|[/?]\S+)?$', re.IGNORECASE)
+    return bool(url_pattern.match(url))
+
+
+def is_forbidden_target(url: str) -> bool:
+    """
+    [فحص 2026-12 — نتيجة H2] يمنع استهداف الأهداف الداخلية/السحابية عبر المنصة
+    (حماية الماسح نفسه من التحول لأداة SSRF): localhost، الشبكات الخاصة،
+    عناوين link-local/metadata السحابية (169.254.169.254)، والنطاقات الداخلية.
+    يُتجاهل الحجب كلياً فقط عند SCANNER_ALLOW_INTERNAL_TARGETS=1 (بيئات معملية معزولة).
+    """
+    host = (urlparse(url).hostname or '').lower()
+    if not host:
+        return True
+    if host == 'localhost' or host.endswith(('.localhost', '.local', '.internal')):
+        return True
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return False  # لا يمكن الحل محلياً — سيكتشف الفحص ذلك لاحقاً بشكل طبيعي
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
+                or ip.is_unspecified or ip.is_multicast:
+            return True
+    return False
+
+
+def clean_for_json(data: Any) -> Any:
+    """Recursively cleans data structures to ensure they are JSON serializable."""
+    if isinstance(data, (str, int, float, bool, type(None))): return data
+    if isinstance(data, dict): return {str(k): clean_for_json(v) for k, v in data.items()}
+    if isinstance(data, (list, set)): return [clean_for_json(item) for item in data]
+    if isinstance(data, datetime): return data.isoformat()
+    return f"[Unserializable Type: {type(data).__name__}]"
+
+
+def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
+    """Validates and sanitizes scanner options from a form-like object."""
+    options = {}
+
+    target_url = form_data.get('target_url', '').strip()
+    if not is_valid_url(target_url): raise ValueError("Invalid target URL provided.")
+    options['target_url'] = target_url
+
+    # [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص.
+    # (الواجهة: مربع إقرار إلزامي — الـ API: options.authorization = true)
+    auth = form_data.get('authorization_confirmed') or form_data.get('authorization')
+    if not auth or str(auth).lower() in ('false', '0', 'off', 'no'):
+        raise ValueError(
+            "Authorization confirmation is required: you must confirm you own this target "
+            "or hold a valid written permission. (يجب تأكيد تفويض فحص الهدف قبل البدء)")
+    options['authorization'] = True
+
+    # [فحص 2026-12 — نتيجة H2] منع الأهداف الداخلية/السحابية افتراضياً
+    if os.getenv('SCANNER_ALLOW_INTERNAL_TARGETS') != '1' and is_forbidden_target(target_url):
+        raise ValueError(
+            "Internal/cloud-metadata targets are blocked by policy. "
+            "(فحص الأهداف الداخلية أو عناوين metadata السحابية ممنوع افتراضياً)")
+
+    try:
+        options['thread_count'] = min(max(int(form_data.get('thread_count', 20)), 5), 100)
+        options['max_depth'] = min(max(int(form_data.get('max_depth', 5)), 1), 50)
+        options['timeout'] = min(max(int(form_data.get('timeout', 20)), 5), 60)
+        options['port_scan_timeout'] = min(max(float(form_data.get('port_scan_timeout', 1.5)), 0.5), 5.0)
+    except (ValueError, TypeError):
+        raise ValueError("Numeric settings (threads, depth, timeout) must be valid numbers.")
+
+    options['scope_domains'] = form_data.get('scope_domains', '').strip()
+    # [فحص 2026-12] OOB: من النموذج أو من OOB_URL في البيئة — عنوان خادم interactsh
+    options['oob_url'] = (form_data.get('oob_url') or os.getenv('OOB_URL') or '').strip()
+
+    # [فحص 2026-12 — نتيجة H7] بيانات تسجيل الدخول الاختيارية لفحص IDOR: كانت تُهمَل
+    # تماماً فلا يعمل الفحص أبداً. تُستخدم في الذاكرة أثناء الفحص فقط ولا تُحفظ.
+    for key in ('login_url', 'username_field', 'password_field', 'submit_button', 'username_value',
+                'password_value', 'username_value_2', 'password_value_2'):
+        val = (form_data.get(key) or '').strip()
+        if val:
+            options[key] = val
+
+    raw_modules = form_data.get('modules')
+    if isinstance(raw_modules, list):  # صيغة الـ JSON (API)
+        options['modules'] = [str(m) for m in raw_modules]
+    elif hasattr(form_data, 'getlist'):
+        options['modules'] = form_data.getlist('modules[]')
+    else:
+        options['modules'] = [v for k, v in form_data.items() if k == 'modules[]']
+    if not options['modules']:
+        # Set default modules if none selected
+        options['modules'] = ['FingerprintModule', 'SecurityHeadersModule', 'SQLInjectionModuleV5']
+
+    options['dynamic_analysis'] = 'on' if form_data.get('dynamic_analysis') else 'off'
+    options['ai_enhanced_scan'] = 'on' if form_data.get('ai_enhanced_scan') else 'off'
+
+    return options
+
+
+# ========================================================================
+#                            Email & Token Functions
+# ========================================================================
+
+def generate_token(data_to_sign: str, salt: str) -> str:
+    """Generic helper to generate a timed, salted token."""
+    serializer = URLSafeTimedSerializer(current_app.config['SECRET_KEY'])
+    return serializer.dumps(data_to_sign, salt=salt)
+
+
+def confirm_token(token: str, salt: str, expiration: int = 3600) -> Optional[str]:
+    """Generic helper to confirm a timed, salted token."""
+    serializer = URLSafeTimedSerializer(current_app.config['SECRET_KEY'])
+    try:
+        return serializer.loads(token, salt=salt, max_age=expiration)
+    except Exception:
+        return None
+
+
+def send_confirmation_email(user_email: str):
+    """Sends an account confirmation email."""
+    from . import mail  # Local import to prevent circular dependency
+    token = generate_token(user_email, salt='email-confirm-salt')
+    confirm_url = url_for('main.confirm_email_route', token=token, _external=True)
+    html = render_template('email/activate.html', confirm_url=confirm_url)
+    msg = Message('Confirm Your Account - Ethical Scanner',
+                  sender=current_app.config['MAIL_USERNAME'],
+                  recipients=[user_email],
+                  html=html)
+    try:
+        mail.send(msg)
+    except Exception as e:
+        logger.error(f"Failed to send confirmation email to {user_email}: {e}", exc_info=True)
+
+
+def send_password_reset_email(user_email: str):
+    """Sends a password reset email."""
+    from . import mail
+    from .models import User
+    user = User.query.filter_by(email=user_email).first()
+    if not user: return
+
+    token = generate_token(user_email, salt='password-reset-salt')
+    reset_url = url_for('main.reset_password_route', token=token, _external=True)
+    html = render_template('email/reset_password.html', reset_url=reset_url, user=user)
+    msg = Message('Password Reset Request - Ethical Scanner',
+                  sender=current_app.config['MAIL_USERNAME'],
+                  recipients=[user_email],
+                  html=html)
+    try:
+        mail.send(msg)
+    except Exception as e:
+        logger.error(f"Failed to send password reset email to {user.email}: {e}", exc_info=True)
+
+
+# ========================================================================
+#                           Translation & Reporting
+# ========================================================================
+
+def _translate_and_cache(text: str, dest_lang: str) -> str:
+    """Handles translation and caching using the configured translation client."""
+    from . import redis_client  # Local import
+    if not text or dest_lang == 'en': return text
+    initialize_translator()
+    if not translate_client: return f"[Translation Disabled] {text}"
+    cache_key = f"translation_cache:{dest_lang}"
+    if redis_client:
+        try:
+            cached = redis_client.hget(cache_key, text)
+            if cached: return cached
+        except Exception as e:
+            logger.error(f"Redis cache GET error for translation: {e}")
+
+    try:
+        result = translate_client.translate(text, source_language='en', target_language=dest_lang)
+        translated_text = result['translatedText']
+        if redis_client: redis_client.hset(cache_key, text, translated_text)
+        return translated_text
+    except Exception as e:
+        logger.error(f"Translation API call failed for '{text[:40]}...': {e}")
+        return f"[Translation Failed] {text}"
+
+
+def _prepare_report_context(results: dict, lang: str = 'ar', severity_map=None) -> dict:
+    """تضمن وجود جميع المفاتيح المطلوبة لمنع أخطاء UndefinedError في القالب."""
+
+    if severity_map is None:
+        severity_map = {
+            'critical': 'danger',
+            'high': 'warning',
+            'medium': 'info',
+            'low': 'secondary',
+            'info': 'secondary'
+        }
+
+    if not isinstance(results, dict):
+        results = {}
+
+    # --- ضمان وجود الهيكل الأساسي ---
+    results.setdefault('risk_score', 0)
+    results.setdefault('vulnerabilities', [])
+    results.setdefault('target', 'N/A')
+    results.setdefault('scan_time', datetime.now().isoformat())
+
+    # [تصحيح الخطأ] ضمان وجود مفتاح context ومفاتيح فرعية داخله
+    if 'context' not in results or not isinstance(results['context'], dict):
+        results['context'] = {
+            'technologies': {},
+            'urls_found': [],
+            'forms_found': [],
+            'interesting_paths': []
+        }
+    else:
+        # ضمان وجود الحقول الفرعية داخل context
+        results['context'].setdefault('technologies', {})
+        results['context'].setdefault('urls_found', [])
+        results['context'].setdefault('forms_found', [])
+        results['context'].setdefault('interesting_paths', [])
+
+    # حساب إحصائيات الرسوم البيانية
+    chart_data = {'critical': 0, 'high': 0, 'medium': 0, 'low': 0, 'info': 0}
+    for vuln in results.get('vulnerabilities', []):
+        sev = vuln.get('severity', 'info').lower()
+        if sev in chart_data:
+            chart_data[sev] += 1
+
+    # تنظيف بيانات الثغرات لمنع أخطاء UndefinedError
+    for vuln in results.get('vulnerabilities', []):
+        if not isinstance(vuln.get('evidence'), dict):
+            vuln['evidence'] = {}
+        vuln.setdefault('description_translated', None)
+        vuln.setdefault('remediation_translated', None)
+        vuln.setdefault('threat_intelligence', [])
+        vuln.setdefault('severity', 'info')
+        vuln['severity'] = str(vuln.get('severity', 'info')).lower()
+        vuln.setdefault('name', 'Unknown Vulnerability')
+        vuln.setdefault('description', 'No description available.')
+        vuln.setdefault('remediation', 'No remediation steps available.')
+        vuln.setdefault('cwe', None)
+        vuln.setdefault('detected_at', None)
+
+    # حساب مستوى المخاطرة
+    score = int(results.get('risk_score', 0))
+    if score >= 50 or chart_data['critical'] > 0:
+        risk_level = {'color': '#dc3545', 'text_en': 'Critical', 'text_ar': 'حرج جداً'}
+    elif score >= 20 or chart_data['high'] > 0:
+        risk_level = {'color': '#fd7e14', 'text_en': 'High', 'text_ar': 'مرتفع'}
+    elif score >= 5 or chart_data['medium'] > 0:
+        risk_level = {'color': '#ffc107', 'text_en': 'Medium', 'text_ar': 'متوسط'}
+    else:
+        risk_level = {'color': '#0dcaf0', 'text_en': 'Low', 'text_ar': 'منخفض'}
+
+   
+    translations = {
+        'ar': {
+            'security_assessment_report': 'تقرير التقييم الأمني',
+            'confidentiality_level': 'مستوى السرية: حساس',
+            'report_date': 'تاريخ التقرير',
+            'scan_id': 'معرف الفحص',
+            'executive_summary': 'الملخص التنفيذي',
+            'technical_findings': 'النتائج الفنية التفصيلية',
+            'overall_risk_level': 'مستوى المخاطرة العام',
+            'total_vulnerabilities': 'إجمالي الثغرات',
+            'critical_findings': 'ثغرات حرجة',
+            'high_findings': 'ثغرات عالية',
+            'medium_findings': 'ثغرات متوسطة',
+            'low_findings': 'ثغرات منخفضة',
+            'description_impact': 'الوصف والأثر المحتمل',
+            'remediation_steps': 'خطوات الإصلاح المقترحة',
+            'technical_evidence': 'الأدلة التقنية (PoC)',
+            'references': 'المراجع والمصادر',
+            'no_vulns_found': 'لم يتم العثور على ثغرات أمنية.'
+        },
+        'en': {
+            'security_assessment_report': 'Security Assessment Report',
+            'confidentiality_level': 'Classification: Confidential',
+            'report_date': 'Report Date',
+            'scan_id': 'Scan ID',
+            'executive_summary': 'Executive Summary',
+            'technical_findings': 'Technical Findings',
+            'overall_risk_level': 'Overall Risk Level',
+            'total_vulnerabilities': 'Total Vulnerabilities',
+            'critical_findings': 'Critical Findings',
+            'high_findings': 'High Findings',
+            'medium_findings': 'Medium Findings',
+            'low_findings': 'Low Findings',
+            'description_impact': 'Description & Impact',
+            'remediation_steps': 'Remediation Steps',
+            'technical_evidence': 'Technical Evidence (PoC)',
+            'references': 'References',
+            'no_vulns_found': 'No vulnerabilities were found.'
+        }
+    }
+
+    # اختر اللغة المناسبة
+    tr = translations.get(lang, translations['en'])
+
+    return {
+        'results': results,
+        'lang': lang,
+        'chart_data': chart_data,
+        'risk_level': risk_level,
+        'tr': tr,
+        'severity_map': severity_map
+    }
+

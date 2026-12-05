@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-5">
+    <div class="row justify-content-center">
+        <div class="col-lg-10 col-xl-8">
+            <div class="card p-4 p-lg-5">
+
+                <!-- Header with Icon -->
+                <div class="text-center mb-4">
+                    <h2 class="fw-bold"><i class="bi bi-headset text-primary"></i></h2>
+                    <h1 class="fw-bold mt-2">تواصل معنا</h1>
+                    <p class="text-muted fs-5">لديك سؤال أو تواجه مشكلة؟ فريق الدعم جاهز للمساعدة.</p>
+                </div>
+
+                <!-- Contact Form -->
+                <form method="POST" action="" novalidate>
+                    {{ form.hidden_tag() }}
+                    <div class="row g-4">
+
+                        <!-- Name Field -->
+                        <div class="col-md-6">
+                            {{ form.name.label(class="form-label") }}
+                            <div class="input-group">
+                                <span class="input-group-text"><i class="bi bi-person-fill"></i></span>
+                                {{ form.name(class="form-control" + (" is-invalid" if form.name.errors else "")) }}
+                            </div>
+                            {% for error in form.name.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
+                        </div>
+
+                        <!-- Email Field -->
+                        <div class="col-md-6">
+                             {{ form.email.label(class="form-label") }}
+                             <div class="input-group">
+                                <span class="input-group-text"><i class="bi bi-envelope-fill"></i></span>
+                                {{ form.email(class="form-control" + (" is-invalid" if form.email.errors else "")) }}
+                            </div>
+                            {% for error in form.email.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
+                        </div>
+
+                        <!-- Subject Field -->
+                        <div class="col-12">
+                             {{ form.subject.label(class="form-label") }}
+                             <div class="input-group">
+                                <span class="input-group-text"><i class="bi bi-chat-left-dots-fill"></i></span>
+                                {{ form.subject(class="form-control" + (" is-invalid" if form.subject.errors else "")) }}
+                            </div>
+                            {% for error in form.subject.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
+                        </div>
+
+                        <!-- Message Field -->
+                        <div class="col-12">
+                            <div class="d-flex justify-content-between">
+                                {{ form.message.label(class="form-label") }}
+                                <small id="char-counter" class="form-text text-muted">0 / 500</small>
+                            </div>
+                            {{ form.message(class="form-control" + (" is-invalid" if form.message.errors else ""), id="message-textarea") }}
+                             {% for error in form.message.errors %}
+                                <div class="invalid-feedback d-block">{{ error }}</div>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <!-- Submit Button -->
+                     <div class="d-grid mt-4">
+                        {{ form.submit(class="btn btn-primary btn-lg fw-bold") }}
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}
+
+{% block scripts %}
+<!-- تحميل السكربت المخصص لهذه الصفحة -->
+<script src="{{ url_for('static', filename='js/contact.js') }}"></script>
+
+{% endblock scripts %}

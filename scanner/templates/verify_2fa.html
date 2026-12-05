@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <div class="row justify-content-center align-items-center" style="min-height: 80vh;">
+        <div class="col-md-6 col-lg-5 col-xl-4">
+
+            <div class="card p-4 p-md-5 text-center shadow-sm">
+                <!-- Header -->
+                <div class="mb-4">
+                    <h2 class="fw-bold"><i class="bi bi-shield-check text-primary" aria-hidden="true"></i></h2>
+                    <h3 class="fw-bold mt-2">التحقق بخطوتين</h3>
+                    <p class="text-muted">
+                        لحماية حسابك، يرجى إدخال الرمز المكون من 6 أرقام من تطبيق المصادقة.
+                    </p>
+                </div>
+
+                <!-- 2FA Form -->
+                <form method="POST" action="" id="2fa-form" novalidate>
+                    {{ form.hidden_tag() }} <!-- Renders CSRF token -->
+
+                    <div class="mb-3">
+                        {{ form.otp.label(class="form-label visually-hidden") }} <!-- Essential for accessibility -->
+
+                        <!-- [IMPROVEMENT] OTP Input Group for better UX -->
+                        <div class="d-flex justify-content-center gap-2" dir="ltr">
+                            {% for i in range(6) %}
+                            <input type="text"
+                                   class="form-control form-control-lg text-center fw-bold fs-4 otp-digit"
+                                   inputmode="numeric"
+                                   pattern="[0-9]"
+                                   maxlength="1"
+                                   aria-label="Digit {{ i + 1 }} of 6"
+                                   data-index="{{ i }}">
+                            {% endfor %}
+                        </div>
+
+                        <!-- Hidden main OTP field that gets populated by JS -->
+                        {{ form.otp(class="d-none", id="otp-input", autocomplete="one-time-code") }}
+
+                        <!-- Display validation errors -->
+                        {% if form.otp.errors %}
+                        <div class="invalid-feedback d-block mt-2">
+                            {% for error in form.otp.errors %}<span>{{ error }}</span>{% endfor %}
+                        </div>
+                        {% endif %}
+                    </div>
+
+                    <!-- Hidden submit button (triggered by JS) -->
+                    {{ form.submit(class="d-none", id="submit-btn") }}
+                </form>
+
+                <!-- Support Link -->
+                <div class="text-center mt-4">
+                    <small class="text-muted">
+                        تواجه مشكلة؟ <a href="{{ url_for('main.contact_route') }}" class="text-decoration-none fw-bold">اتصل بالدعم</a>
+                    </small>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}
+
+{% block scripts %}
+{{ super() }} <!-- Include base scripts -->
+<script src="{{ url_for('static', filename='js/verfiy_2fa.js') }}"></script>
+{% endblock scripts %}

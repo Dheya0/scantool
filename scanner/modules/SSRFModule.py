@@ -1,0 +1,197 @@
+# /scanner/modules/SSRFModule.py
+
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlparse, parse_qs
+from typing import Dict, Any, List
+
+from ..base_module import ScannerModule, got_response
+from ..scan_context import ScanContext
+
+
+class SSRFModule(ScannerModule):
+    """
+    [V5 — بعد فحص 2026-12]
+    - [نتيجة الفحص C5] توحيد أنواع الحمولات: كانت أنواع payloads.json (oob-http،
+      blind-interaction، metadata-service) لا تطابق ما تعالجه الوحدة (oob/inband/...)
+      فلم تُرسل أي حزمة SSRF إطلاقاً. الآن: تطبيع الأسماء المستعارة + ملف حمولات موحد.
+    - دعم حقول JSON وPOST وGET، وكشف In-Band وTime-Based وOOB (interactsh حقيقي).
+    """
+    PHASE = 4
+
+    # [فحص C5] أسماء مستعارة: أي نوع في payloads.json يُطبع إلى أحد الأنواع المعالجة
+    TYPE_ALIASES = {
+        'oob-http': 'oob',
+        'oob-dns': 'oob',
+        'blind-interaction': 'inband',
+        'metadata-service': 'inband',
+        'inband': 'inband',
+        'oob': 'oob',
+        'time-based': 'time-based',
+    }
+
+    def __init__(self, context: ScanContext):
+        super().__init__(context)
+        self.max_workers = int(self.context.options.get('thread_count', 10))
+
+        # كلمات مفتاحية في أسماء البارامترات تشير غالباً لاستقبال رابط
+        self.url_like_params = re.compile(
+            r'url|uri|link|href|src|endpoint|redirect|domain|host|path|site|return|next|webhook|callback', re.I)
+
+        self.inband_signatures = {
+            'localhost_ssh': re.compile(r'SSH-\d\.\d-OpenSSH', re.I),
+            'etc_passwd': re.compile(r'root:x:0:0:'),
+            'aws_metadata': re.compile(r'ami-id|instance-id|local-hostname', re.I),
+            'gcp_metadata': re.compile(r'metadata-flavor: google', re.I)
+        }
+
+    def run(self):
+        self.logger.info("Starting Server-Side Request Forgery (SSRF) module...")
+
+        all_ssrf_payloads = self.context.payloads.get('ssrf', [])
+        if not all_ssrf_payloads:
+            self.logger.warning("No SSRF payloads found. Skipping.")
+            return
+
+        injection_points = self._collect_ssrf_points()
+        if not injection_points:
+            self.logger.info("No parameters matching URL/Path keywords found. Skipping SSRF.")
+            return
+
+        self.logger.info(f"Testing {len(injection_points)} highly suspicious points for SSRF...")
+
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            future_to_point = {executor.submit(self._test_ssrf_on_point, point, all_ssrf_payloads): point for point in
+                               injection_points}
+
+            for future in as_completed(future_to_point):
+                try:
+                    future.result()
+                except Exception as e:
+                    self.logger.error(f"Error testing SSRF point: {e}")
+
+        self.logger.info("SSRF module finished.")
+
+    def _collect_ssrf_points(self) -> List[Dict[str, Any]]:
+        """يجمع البارامترات التي غالباً ما تستخدم في SSRF (GET, POST-Data, POST-JSON)."""
+        points = []
+
+        # 1. جمع من بارامترات الـ URL (GET)
+        urls_found = self.context.get_shared_data('urls_found', set())
+        for url in urls_found:
+            if '?' in url:
+                parsed = urlparse(url)
+                params = parse_qs(parsed.query, keep_blank_values=True)
+                for param_name in params:
+                    if self.url_like_params.search(param_name):
+                        points.append({
+                            'url': url,
+                            'method': 'get',
+                            'param': param_name,
+                            'context': {'params': params}
+                        })
+
+        # 2. جمع من النماذج (POST Forms) و (JSON Bodies)
+        forms_found = self.context.get_shared_data('forms_found', [])
+        for form in forms_found:
+            is_json = form.get('content_type', '').lower() == 'json' or 'json' in form.get('source', '').lower()
+
+            for field in form.get('inputs', []):
+                param_name = field.get('name')
+                if param_name and self.url_like_params.search(param_name):
+                    points.append({
+                        'url': form['url'],
+                        'method': form['method'].lower(),
+                        'param': param_name,
+                        'context': {'inputs': form['inputs']},
+                        'is_json': is_json
+                    })
+
+        return points
+
+    def _test_ssrf_on_point(self, point: Dict[str, Any], payloads: List[Dict]):
+        baseline_latency = None
+        base_resp, _ = self._send_payload(point, self._baseline_value(point))  # خط أساس للمقارنة
+        baseline_text = base_resp.text if got_response(base_resp) else ''
+
+        for p_data in payloads:
+            # [فحص C5] تطبيع النوع — الحمولات غير المعروفة تُسجل وتُتخطى بأمانة
+            raw_type = p_data.get('type', 'inband')
+            payload_type = self.TYPE_ALIASES.get(raw_type)
+            if payload_type is None:
+                self.logger.debug(f"SSRF payload type '{raw_type}' not recognized; skipping.")
+                continue
+            payload_value = p_data.get('value', '')
+
+            # --- 1. الكشف خارج النطاق (OOB عبر interactsh) ---
+            if payload_type == 'oob':
+                if not self.context.oob_manager:
+                    continue
+
+                interaction_id, final_payload = self.context.oob_manager.generate_payload_url(
+                    prefix="ssrf", param=point['param'], base_payload=payload_value
+                )
+
+                self._send_payload(point, final_payload)
+                time.sleep(3)
+
+                if self.context.oob_manager.check_interaction(interaction_id):
+                    self._report_vulnerability(
+                        name="Server-Side Request Forgery (OOB/Blind Confirmed)",
+                        severity="Critical",
+                        description=f"The parameter '{point['param']}' allows arbitrary external requests.",
+                        point=point, payload=final_payload,
+                        proof=f"Received interaction for unique ID: {interaction_id}"
+                    )
+                    return
+
+            # --- 2. الكشف الداخلي (In-Band) ---
+            elif payload_type == 'inband':
+                response, test_url = self._send_payload(point, payload_value)
+
+                if got_response(response) and response.text:
+                    for sig_name, regex in self.inband_signatures.items():
+                        if regex.search(response.text) and not regex.search(baseline_text):
+                            self._report_vulnerability(
+                                name="Server-Side Request Forgery (In-Band Confirmed)",
+                                severity="Critical",
+                                description=f"The parameter '{point['param']}' successfully retrieved the internal resource '{payload_value}'.",
+                                point=point, payload=payload_value,
+                                proof=f"Response matched signature for internal data ({sig_name})."
+                            )
+                            return
+
+            # --- 3. الكشف المعتمد على الوقت ---
+            elif payload_type == 'time-based':
+                if baseline_latency is None:
+                    start_time = time.time()
+                    resp, _ = self._send_payload(point, "http://localhost:65535")
+                    baseline_latency = time.time() - start_time if got_response(resp) else 0.5
+
+                start_time = time.time()
+                response, test_url = self._send_payload(point, payload_value)
+                duration = time.time() - start_time
+
+                if duration > (baseline_latency + 2):
+                    self._report_vulnerability(
+                        name="Potential SSRF (Time-Based Port Discovery)",
+                        severity="High",
+                        description=f"The response time varied significantly when targeting internal port {payload_value}.",
+                        point=point, payload=payload_value,
+                        proof=f"Request took {duration:.2f}s (Baseline was {baseline_latency:.2f}s)."
+                    )
+                    return
+
+    def _report_vulnerability(self, name: str, severity: str, description: str, point: dict, payload: str, proof: str):
+        self.context.add_vulnerability(
+            name=name, severity=severity, description=description, cwe="CWE-918",
+            remediation="Implement a strict allowlist for URLs/Domains. Disable unused URI schemas. Never trust user input to construct network requests.",
+            evidence={
+                'url': point['url'],
+                'method': point['method'].upper(),
+                'vulnerable_parameter': point['param'],
+                'payload_sent': payload,
+                'proof_of_concept': proof
+            }
+        )

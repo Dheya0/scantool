@@ -1,0 +1,319 @@
+# /scanner/modules/BusinessLogicModule.py
+
+import json
+import os
+import re
+import time
+from copy import deepcopy
+from difflib import SequenceMatcher
+from typing import Any, Optional, Dict
+from urllib.parse import urljoin
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import requests
+from ..base_module import ScannerModule, got_response
+from ..scan_context import ScanContext
+
+
+class BusinessLogicModule(ScannerModule):
+    """
+    [V4 - The Ultimate Edition]
+    - دعم الاستخراج من رؤوس الاستجابة (Headers).
+    - تأخير آمن (Polite Delay) للتنفيذ المتوازي.
+    - دعم مقارنة الاستجابات الأصلية والمعدلة.
+    - تجهيز مبدئي لدعم Multipart/Form-Data.
+    """
+    PHASE = 4
+
+    def __init__(self, context: ScanContext):
+        super().__init__(context)
+        # [إصلاح 1] احترام إعدادات التأخير وتخفيض عدد العمال الافتراضي للتكرار
+        self.polite_delay = float(self.context.options.get('polite_delay', 0.1))
+        self.max_workers = int(self.context.options.get('thread_count', 5))  # خفضناه لمنع الـ DoS أثناء الـ Iteration
+
+    def run(self):
+        self.logger.info("Starting Business Logic Analysis module...")
+
+        # [فحص 2026-12 — نتيجة C7] المسار الصحيح: جذر المشروع (options['project_root']
+        # يضبطه المحرك) — كان يحسب scanner/workflows غير الموجود فيتخطى كل الاختبارات.
+        workflow_dir = self.context.options.get('workflow_dir') \
+            or os.path.join(self.context.options.get('project_root', os.getcwd()), 'workflows')
+
+        if not os.path.isdir(workflow_dir):
+            self.logger.info(f"Workflows directory not found at '{workflow_dir}'. Skipping Business Logic tests.")
+            return
+
+        for filename in os.listdir(workflow_dir):
+            if filename.endswith('.json'):
+                filepath = os.path.join(workflow_dir, filename)
+                self.logger.info(f"Executing workflow: {filename}")
+                self._execute_workflow(filepath)
+
+        self.logger.info("Business Logic Analysis module finished.")
+
+    def _execute_workflow(self, filepath: str):
+        try:
+            with open(filepath, 'r', encoding='utf-8') as f:
+                workflow = json.load(f)
+        except (json.JSONDecodeError, FileNotFoundError) as e:
+            self.logger.error(f"Failed to parse workflow {filepath}: {e}")
+            return
+
+        for test_case in workflow.get('test_cases', []):
+            if not isinstance(test_case, dict): continue
+            self.logger.info(f"  - Running Test Case: {test_case.get('name', 'Unnamed')}")
+            try:
+                self._run_test_case_orchestrator(workflow, test_case)
+            except Exception as e:
+                self.logger.error(f"  - Unhandled exception in test case '{test_case.get('name')}': {e}")
+
+    def _run_test_case_orchestrator(self, workflow: dict, test_case: dict):
+        context_vars = workflow.get('variables', {}).copy()
+
+        if 'auth_flow' in workflow:
+            self.logger.info("  - Running authentication flow...")
+            for step in workflow['auth_flow'].get('steps', []):
+                response = self._execute_single_step(step, context_vars)
+                # [فحص 2026-12 — C4] فشل حقيقي = لا استجابة أو 4xx/5xx (كان `if not response` يخلط بينهما)
+                if not got_response(response) or response.status_code >= 400:
+                    self.logger.error(f"  - Auth step '{step.get('step_id')}' failed. Aborting workflow.")
+                    return
+                self._extract_context(step, response, context_vars)
+
+        iterator_config = test_case.get('iterator')
+        if iterator_config:
+            self._run_iterated_test_case(workflow, test_case, context_vars, iterator_config)
+        else:
+            self._run_single_test_case(workflow, test_case, context_vars)
+
+    def _run_iterated_test_case(self, workflow: dict, test_case: dict, context_vars: dict, iterator_config: dict):
+        source_type = iterator_config.get('type')
+        source_data = []
+
+        if source_type == 'discovered_urls':
+            source_data = list(self.context.get_shared_data('urls_found', set()))
+        elif source_type == 'discovered_forms':
+            source_data = [f['url'] for f in self.context.get_shared_data('forms_found', [])]
+
+        if not source_data:
+            self.logger.info(f"  - Iterator source '{source_type}' is empty. Skipping.")
+            return
+
+        self.logger.info(f"  - Iterating '{test_case.get('name')}' over {len(source_data)} items.")
+
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            futures = []
+            for item in source_data:
+                if iterator_config.get('filter_regex') and not re.search(iterator_config['filter_regex'], item):
+                    continue
+
+                iter_context = context_vars.copy()
+                iter_context['ITERATOR_ITEM'] = item
+
+                # [إصلاح 1] إضافة تأخير بسيط قبل رمي المهمة للـ ThreadPool
+                if self.polite_delay > 0:
+                    time.sleep(self.polite_delay)
+
+                futures.append(executor.submit(self._run_single_test_case, workflow, test_case, iter_context))
+
+            for future in as_completed(futures):
+                pass
+
+    def _run_single_test_case(self, workflow: dict, test_case: dict, context_vars: dict):
+        if not self._run_prerequisite_steps(workflow, test_case, context_vars):
+            return
+
+        target_step_id = test_case.get('target_step')
+        target_step = next((s for s in workflow.get('steps', []) if s.get('step_id') == target_step_id), None)
+
+        if not target_step:
+            self.logger.error(f"  - Target step '{target_step_id}' not found. Aborting.")
+            return
+
+        mutations = test_case.get('mutations', {})
+
+        # [إصلاح 3] جلب الاستجابة الأصلية (response2) قبل تطبيق الطفرات للمقارنة
+        original_response = None
+        if mutations:
+            original_response = self._execute_single_step(target_step, context_vars)
+
+        if not mutations:
+            response = self._execute_single_step(target_step, context_vars)
+            if got_response(response) and self._check_assertion(response, None, test_case.get('assertion')):
+                self._report_vulnerability(workflow, test_case, "N/A", "N/A")
+            return
+
+        for param, values in mutations.items():
+            for value in values:
+                # [إصلاح 3] تمرير الاستجابة الأصلية للـ assertion
+                response = self._execute_mutated_step(target_step, param, value, context_vars)
+                if got_response(response) and self._check_assertion(response, original_response, test_case.get('assertion')):
+                    self._report_vulnerability(workflow, test_case, param, value)
+                    return
+
+    def _run_prerequisite_steps(self, workflow: dict, test_case: dict, context_vars: dict) -> bool:
+        prereq_ids = test_case.get("prerequisites", [])
+        steps_to_run = [s for sid in prereq_ids for s in workflow.get('steps', []) if s.get('step_id') == sid]
+
+        for step in steps_to_run:
+            response = self._execute_single_step(step, context_vars)
+            if not got_response(response) or response.status_code >= 400:
+                self.logger.debug(f"  - Prerequisite step '{step.get('step_id')}' failed.")
+                return False
+            self._extract_context(step, response, context_vars)
+        return True
+
+    def _execute_mutated_step(self, step: dict, param: str, value: Any, context_vars: dict):
+        mutated_request = self._mutate_request(step.get('request', {}), param, value, context_vars)
+        return self._execute_request(mutated_request, context_vars)
+
+    def _execute_single_step(self, step: dict, context_vars: dict):
+        return self._execute_request(step.get('request', {}), context_vars)
+
+    def _execute_request(self, req: dict, context_vars: dict):
+        req = self._substitute_context_variables(req, context_vars)
+        target_url = urljoin(self.context.target_url, req.get('path', '/'))
+
+        # [إصلاح 4] دعم مبدئي للـ files (multipart/form-data) إذا تم تعريفه في الـ JSON
+        # نتوقع أن يكون req['files'] قاموساً { 'fieldname': 'filepath' }
+        files_to_upload = None
+        if 'files' in req:
+            files_to_upload = {}
+            for field, path in req['files'].items():
+                if os.path.exists(path):
+                    # نفتح الملف كـ Binary ونتركه مفتوحاً أثناء الطلب
+                    # تحذير: في بيئة الإنتاج، يجب إدارة إغلاق الملفات (with open) بشكل أفضل
+                    files_to_upload[field] = open(path, 'rb')
+
+        response = self.context.make_request(
+            req.get('method', 'GET'),
+            target_url,
+            headers=req.get('headers'),
+            json=req.get('json_body'),
+            data=req.get('data'),
+            params=req.get('params'),
+            files=files_to_upload
+        )
+
+        # إغلاق الملفات بعد الطلب
+        if files_to_upload:
+            for f in files_to_upload.values(): f.close()
+
+        return response
+
+    def _mutate_request(self, original_req: dict, param: str, value: Any, context_vars: dict) -> dict:
+        mutated = self._substitute_context_variables(deepcopy(original_req), context_vars)
+
+        if param == 'path':
+            mutated['path'] = value
+        elif 'params' in mutated and param in mutated['params']:
+            mutated['params'][param] = value
+        elif 'json_body' in mutated and param in mutated.get('json_body', {}):
+            mutated['json_body'][param] = value
+        elif 'data' in mutated and param in mutated.get('data', {}):
+            mutated['data'][param] = value
+
+        self.logger.debug(f"  - Mutated '{param}' to: '{str(value)[:20]}'")
+        return mutated
+
+    def _substitute_context_variables(self, data: dict, context_vars: dict) -> dict:
+        data_str = json.dumps(data)
+        for key, val in context_vars.items():
+            if isinstance(val, str):
+                data_str = data_str.replace(f"{{{{{key}}}}}", val)
+            else:
+                data_str = data_str.replace(f"\"{{{{{key}}}}}\"", str(val))
+                data_str = data_str.replace(f"{{{{{key}}}}}", str(val))
+
+        return json.loads(data_str)
+
+    def _extract_context(self, step: dict, response: requests.Response, context_vars: dict):
+        extractors = step.get('extractors', [])
+        if not extractors or not response: return
+
+        try:
+            resp_json = response.json()
+        except ValueError:
+            resp_json = None
+
+        for ext in extractors:
+            var_name = ext.get('name')
+            source = ext.get('source')  # 'json', 'regex', or 'header'
+            query = ext.get('query')
+
+            if not var_name or not query: continue
+
+            if source == 'json' and resp_json:
+                keys = query.split('.')
+                val = resp_json
+                for k in keys:
+                    if isinstance(val, dict):
+                        val = val.get(k)
+                    else:
+                        val = None; break
+                if val: context_vars[var_name] = val
+
+            elif source == 'regex':
+                match = re.search(query, response.text)
+                if match:
+                    context_vars[var_name] = match.group(1) if len(match.groups()) > 0 else match.group(0)
+
+            # [إصلاح 2] دعم استخراج المتغيرات من الرؤوس (Headers)
+            elif source == 'header':
+                header_val = response.headers.get(query)  # query هنا هو اسم الهيدر مثل 'Authorization'
+                if header_val:
+                    # بعض الهيدرز مثل Set-Cookie تحتاج معالجة، لكننا نأخذ القيمة كما هي للتبسيط
+                    context_vars[var_name] = header_val
+
+    def _check_assertion(self, response1: Optional[requests.Response], response2: Optional[requests.Response],
+                         assertion: dict) -> bool:
+        if not assertion or not response1: return False
+
+        a_type = assertion.get('type')
+        a_value = assertion.get('value')
+        is_vulnerable = False
+
+        try:
+            if a_type == 'status_code_is':
+                is_vulnerable = response1.status_code == int(a_value)
+            elif a_type == 'status_code_is_not':
+                is_vulnerable = response1.status_code != int(a_value)
+            elif a_type == 'body_contains':
+                is_vulnerable = str(a_value) in response1.text
+            elif a_type == 'body_contains_any':
+                is_vulnerable = isinstance(a_value, list) and any(str(v) in response1.text for v in a_value)
+
+            # [إصلاح 3] المقارنة تعمل الآن بشكل صحيح بفضل تمرير original_response (response2)
+            elif a_type == 'compare_responses' and response2:
+                check = assertion.get('check')
+                threshold = float(assertion.get('threshold', 0.95))
+                if check == 'content_is_similar':
+                    is_vulnerable = SequenceMatcher(None, response1.text, response2.text).ratio() >= threshold
+                elif check == 'content_is_different':
+                    is_vulnerable = SequenceMatcher(None, response1.text, response2.text).ratio() < threshold
+
+        except Exception as e:
+            self.logger.debug(f"  - Assertion check failed: {e}")
+            return False
+
+        log_msg = f"  - Assertion {'PASSED (Vuln Found)' if is_vulnerable else 'FAILED (Safe)'}: {a_type}"
+        self.logger.warning(log_msg) if is_vulnerable else self.logger.debug(log_msg)
+        return is_vulnerable
+
+    def _report_vulnerability(self, workflow: dict, test_case: dict, param: str, value: Any):
+        assertion = test_case.get('assertion', {})
+        self.context.add_vulnerability(
+            name=f"Business Logic Flaw: {test_case.get('name')}",
+            severity=test_case.get('severity', "High"),
+            description=test_case.get('description',
+                                      'A business logic flaw was detected through automated workflow execution.'),
+            cwe=test_case.get('cwe', "CWE-840"),
+            remediation=test_case.get('remediation', 'Review business logic and implement proper state verification.'),
+            evidence={
+                'workflow_file': workflow.get('name', 'Unknown Workflow'),
+                'test_case': test_case.get('name'),
+                'mutated_parameter': param,
+                'mutated_value': str(value),
+                'assertion_passed': f"{assertion.get('type')}"
+            }
+        )

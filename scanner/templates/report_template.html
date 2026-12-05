@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" dir="{{ 'rtl' if lang == 'ar' else 'ltr' }}">
+<head>
+    <meta charset="UTF-8">
+    <title>{{ tr.security_assessment_report }}</title>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Tajawal:wght@400;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --font-main: {% if lang == 'ar' %}'Tajawal', sans-serif{% else %}'Inter', sans-serif{% endif %};
+            --font-code: 'JetBrains Mono', monospace;
+            --color-primary: #0A2E5C;
+            --color-secondary: #00A3A1;
+            --color-text: #344054;
+            --color-border: #eaecf0;
+            --sev-critical: #D92D20; --sev-critical-bg: #FEF3F2;
+            --sev-high: #F79009;     --sev-high-bg: #FEFBEB;
+            --sev-medium: #3b82f6;   --sev-medium-bg: #eff6ff;
+            --sev-low: #027a48;      --sev-low-bg: #ecfdf3;
+        }
+
+        body { font-family: var(--font-main); color: var(--color-text); margin: 0; padding: 0; }
+        .page-break { page-break-after: always; }
+
+        /* Cover Page */
+        .cover-page {
+            height: 1000px; background-color: var(--color-primary); color: white;
+            text-align: center; padding-top: 200px;
+        }
+        .cover-page h1 { color: white; font-size: 36pt; margin-bottom: 20px; }
+        .cover-page .target-name { font-size: 20pt; opacity: 0.9; }
+        .cover-meta { margin-top: 300px; border-top: 1px solid rgba(255,255,255,0.2); padding-top: 40px; }
+
+        /* Sections */
+        .section-title { color: var(--color-primary); border-bottom: 2px solid var(--color-border); padding-bottom: 10px; margin: 30px 0 20px; }
+
+        .summary-grid { display: block; width: 100%; margin-bottom: 30px; }
+        .summary-card {
+            display: inline-block; width: 22%; margin: 1%; padding: 15px;
+            border: 1px solid var(--color-border); border-radius: 8px; text-align: center;
+        }
+        .summary-card .value { font-size: 20pt; font-weight: bold; }
+        .summary-card .label { font-size: 8pt; color: #666; text-transform: uppercase; }
+
+        /* Vulnerabilities */
+        .vuln-card { border: 1px solid var(--color-border); border-radius: 8px; margin-bottom: 20px; page-break-inside: avoid; }
+        .vuln-header {
+            padding: 15px; font-weight: bold; font-size: 14pt;
+            border-bottom: 1px solid var(--color-border);
+            {% if lang == 'ar' %} border-right: 6px solid var(--color-primary); {% else %} border-left: 6px solid var(--color-primary); {% endif %}
+        }
+        .vuln-header.critical { border-color: var(--sev-critical); background: var(--sev-critical-bg); color: var(--sev-critical); }
+        .vuln-header.high { border-color: var(--sev-high); background: var(--sev-high-bg); color: var(--sev-high); }
+
+        .vuln-body { padding: 20px; }
+        .vuln-body h3 { font-size: 12pt; margin: 15px 0 5px; color: #111; }
+        .evidence-box {
+            background: #f9fafb; padding: 10px; border-radius: 5px;
+            font-family: var(--font-code); font-size: 9pt; border: 1px solid #ddd;
+            word-break: break-all;
+        }
+
+        .chart-container { width: 400px; margin: 0 auto; }
+    </style>
+</head>
+<body>
+
+    <!-- Cover Page -->
+    <div class="cover-page">
+        <h1>{{ tr.security_assessment_report }}</h1>
+        <div class="target-name">{{ results.target }}</div>
+        <div class="cover-meta">
+            <p>{{ tr.report_date }}: {{ results.scan_time[:10] }}</p>
+            <p>{{ tr.scan_id }}: {{ results.scan_id }}</p>
+        </div>
+    </div>
+
+    <div class="page-break"></div>
+
+    <!-- Summary Section -->
+    <div id="summary">
+        <h2 class="section-title">1.0 {{ tr.executive_summary }}</h2>
+        <div class="summary-grid">
+            <div class="summary-card">
+                <div class="value" style="color: {{ risk_level.color }};">{{ risk_level.text_ar if lang == 'ar' else risk_level.text_en }}</div>
+                <div class="label">{{ tr.overall_risk_level }}</div>
+            </div>
+            <div class="summary-card">
+                <div class="value">{{ results.vulnerabilities|length }}</div>
+                <div class="label">{{ tr.total_vulnerabilities }}</div>
+            </div>
+            <div class="summary-card">
+                <div class="value text-danger">{{ chart_data.critical }}</div>
+                <div class="label">{{ tr.critical_findings }}</div>
+            </div>
+            <div class="summary-card">
+                <div class="value text-warning">{{ chart_data.high }}</div>
+                <div class="label">{{ tr.high_findings }}</div>
+            </div>
+        </div>
+
+        <div class="chart-container">
+            <canvas id="severityChart"></canvas>
+        </div>
+    </div>
+
+    <div class="page-break"></div>
+
+    <!-- Detailed Findings -->
+    <div id="findings">
+        <h2 class="section-title">2.0 {{ tr.technical_findings }}</h2>
+        {% if results.vulnerabilities %}
+            {% for vuln in results.vulnerabilities %}
+            <div class="vuln-card">
+                <div class="vuln-header {{ vuln.severity|lower }}">
+                    {{ loop.index }}. {{ vuln.name }} [{{ vuln.severity }}]
+                </div>
+                <div class="vuln-body">
+                    <h3>{{ tr.description_impact }}</h3>
+                    <p>{{ vuln.description_translated or vuln.description }}</p>
+
+                    <h3>{{ tr.remediation_steps }}</h3>
+                    <p>{{ vuln.remediation_translated or vuln.remediation }}</p>
+
+                    <h3>{{ tr.technical_evidence }}</h3>
+                    <div class="evidence-box">
+                        {% for key, value in vuln.evidence.items() %}
+                            <div><b>{{ key }}:</b> {{ value|string }}</div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        {% else %}
+            <p>{{ tr.no_vulns_found }}</p>
+        {% endif %}
+    </div>
+
+    <!-- Chart Scripts (Inline for PDF) -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        // إعداد الرسم البياني ليكون متوافقاً مع الـ PDF
+        const ctx = document.getElementById('severityChart').getContext('2d');
+        new Chart(ctx, {
+            type: 'doughnut',
+            data: {
+                labels: ['Critical', 'High', 'Medium', 'Low'],
+                datasets: [{
+                    data: [{{ chart_data.critical }}, {{ chart_data.high }}, {{ chart_data.medium }}, {{ chart_data.low }}],
+                    backgroundColor: ['#D92D20', '#F79009', '#3b82f6', '#027a48']
+                }]
+            },
+            options: {
+                animation: false, // مهم جداً للـ PDF
+                responsive: false, // لضمان ثبات الحجم
+                devicePixelRatio: 2, // لزيادة الجودة عند الطباعة
+                plugins: {
+                    legend: { position: 'bottom' }
+                }
+            }
+        });
+    </script>
+</body>
+</html>

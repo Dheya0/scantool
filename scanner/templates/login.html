@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container">
+    <div class="row justify-content-center align-items-center" style="min-height: 80vh;">
+        <div class="col-md-7 col-lg-5 col-xl-4">
+            <div class="card p-4 p-md-5">
+
+                <!-- Header -->
+                <div class="text-center mb-4">
+                    <h2 class="fw-bold">مرحباً بعودتك!</h2>
+                    <p class="text-muted">سجل الدخول للمتابعة إلى Ethical Scanner</p>
+                </div>
+
+                <!-- Login Form -->
+                <form method="POST" action="{{ url_for('main.login_route') }}" novalidate>
+                    {{ form.hidden_tag() }}
+
+                    <!-- Email Field -->
+                    <div class="mb-3">
+                        {{ form.email.label(class="form-label") }}
+                        <div class="input-group">
+                            <span class="input-group-text"><i class="bi bi-envelope-fill"></i></span>
+                            {{ form.email(class="form-control" + (" is-invalid" if form.email.errors else ""), autocomplete="email", placeholder="you@example.com") }}
+                        </div>
+                        {% for error in form.email.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                    </div>
+
+                    <!--  Password Field - Re-added the missing input field -->
+                    <div class="mb-3">
+                        {{ form.password.label(class="form-label") }}
+                        <div class="input-group">
+                            <span class="input-group-text"><i class="bi bi-key-fill"></i></span>
+                            {{ form.password(class="form-control" + (" is-invalid" if form.password.errors else ""), autocomplete="current-password", placeholder="••••••••") }}
+                        </div>
+                         {% for error in form.password.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                    </div>
+
+                    <!--  Remember Me & Forgot Password - Moved to the correct logical position -->
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <div class="form-check">
+                           {{ form.remember_me(class="form-check-input") }}
+                           {{ form.remember_me.label(class="form-check-label") }}
+                        </div>
+                        <a href="{{ url_for('main.request_reset_route') }}" class="small text-decoration-none">نسيت كلمة المرور؟</a>
+                    </div>
+
+                    <!-- CAPTCHA Section (if needed) -->
+
+{% if show_captcha %}
+    <div class="mb-3">
+         <label class="form-label" for="captcha_answer">
+             للتحقق، يرجى حل العملية التالية:
+             <!-- [الإصلاح] استخدام المتغير مباشرة -->
+             <strong class="fs-5 ms-2" style="font-family: 'Fira Code', monospace;">{{ captcha_question }} = ?</strong>
+         </label>
+         <div class="input-group">
+             <span class="input-group-text"><i class="bi bi-calculator-fill"></i></span>
+             {{ form.captcha_answer(class="form-control" + (" is-invalid" if form.captcha_answer.errors else "")) }}
+         </div>
+         {% for error in form.captcha_answer.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+    </div>
+{% endif %}
+                    <!-- Submit Button -->
+                    <div class="d-grid mt-4">
+                        {{ form.submit(class="btn btn-primary btn-lg fw-bold") }}
+                    </div>
+                </form>
+
+                <!-- Divider and Social Login -->
+                <div class="d-flex align-items-center my-4">
+                    <hr class="flex-grow-1">
+                    <span class="mx-3 text-muted small">أو</span>
+                    <hr class="flex-grow-1">
+                </div>
+
+                <div class="d-grid gap-2">
+                     <a href="{{ url_for('main.oauth_login', provider='google') }}" class="btn btn-outline-secondary d-flex align-items-center justify-content-center">
+                        <i class="bi bi-google me-2"></i> متابعة باستخدام Google
+                    </a>
+                    <a href="{{ url_for('main.oauth_login', provider='github') }}" class="btn btn-outline-secondary d-flex align-items-center justify-content-center">
+                         <i class="bi bi-github me-2"></i> متابعة باستخدام GitHub
+                    </a>
+                </div>
+
+                <!-- Link to Register Page -->
+                <div class="text-center mt-4">
+                    <small class="text-muted">
+                        ليس لديك حساب؟ <a href="{{ url_for('main.register_route') }}" class="text-decoration-none fw-bold">أنشئ حسابًا الآن</a>
+                    </small>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}

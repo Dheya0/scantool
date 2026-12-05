@@ -1,0 +1,241 @@
+{% extends "base.html" %}
+
+{% block head_extra %}
+<style>
+    /* تحسينات بصرية لصفحة النتائج */
+    .stat-card { background: #1a1d29; border-radius: 15px; padding: 20px; border: 1px solid #2d2f3f; transition: transform 0.2s; }
+    .stat-card:hover { transform: translateY(-5px); }
+    .stat-value { font-size: 2rem; font-weight: 700; line-height: 1.2; }
+    .stat-label { color: #8e94a5; text-transform: uppercase; font-size: 0.8rem; letter-spacing: 1px; }
+    .recon-card { background: #161922; border: 1px solid #2d2f3f; }
+    .recon-card .card-header { background: rgba(255,255,255,0.03); border-bottom: 1px solid #2d2f3f; font-weight: bold; }
+    .evidence-box { background: #0a0c12; border-radius: 8px; padding: 15px; font-family: 'Fira Code', monospace; font-size: 0.85rem; border: 1px dashed #3a3d50; overflow-x: auto; color: #57F287; }
+
+    /* ألوان مستويات الخطورة */
+    .severity-critical { border-right: 5px solid #ff4d4d !important; }
+    .severity-high { border-right: 5px solid #ff8c00 !important; }
+    .severity-medium { border-right: 5px solid #ffcc00 !important; }
+    .severity-low { border-right: 5px solid #00ccff !important; }
+    .severity-info { border-right: 5px solid #999999 !important; }
+    .badge-tech { background: rgba(13, 110, 253, 0.1); color: #0d6efd; border: 1px solid rgba(13, 110, 253, 0.2); }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container py-4" id="report-container">
+
+    <!-- ======================= رأس التقرير والتحكم ======================= -->
+    <div class="row align-items-center mb-5 print-hide">
+        <div class="col-md-7 text-start">
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb">
+                    <li class="breadcrumb-item"><a href="{{ url_for('main.index_route') }}">لوحة التحكم</a></li>
+                    <li class="breadcrumb-item active">نتائج الفحص</li>
+                </ol>
+            </nav>
+            <h1 class="fw-bold"><i class="bi bi-file-earmark-bar-graph text-primary me-2"></i>تقرير الفحص الأمني</h1>
+            <p class="text-muted">الهدف: <span class="text-white fw-bold">{{ results.target }}</span> | التاريخ: {{ results.scan_time|datetime }}</p>
+        </div>
+        <div class="col-md-5 text-md-end d-flex gap-2 justify-content-md-end">
+            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-plus-lg me-1"></i>فحص جديد</a>
+            <div class="dropdown">
+                <button class="btn btn-primary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                    <i class="bi bi-download me-1"></i> تحميل التقرير
+                </button>
+                <ul class="dropdown-menu dropdown-menu-end shadow-lg">
+                    <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='ar') }}">نسخة العربية (PDF)</a></li>
+                    <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='en') }}">English Version (PDF)</a></li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======================= ملخص تنفيذي ======================= -->
+    <div class="row g-4 mb-4">
+        <!-- مستوى المخاطرة العام -->
+        <div class="col-lg-4">
+            <div class="stat-card h-100 text-center d-flex flex-column justify-content-center" style="border-top: 5px solid {{ risk_level.color }};">
+                <div class="stat-label">مستوى المخاطرة العام</div>
+                <div class="stat-value my-2" style="color: {{ risk_level.color }}; font-size: 2.5rem;">
+                    {{ risk_level.text_ar if lang == 'ar' else risk_level.text_en }}
+                </div>
+                <div class="progress mt-3" style="height: 10px;">
+                    <!-- [الإصلاح النهائي] استخدام منطق بسيط للنسبة المئوية -->
+                    {% set score = results.risk_score|default(0)|float %}
+                    <div class="progress-bar" role="progressbar"
+                         style="width: {{ score if score < 100 else 100 }}%; background-color: {{ risk_level.color }};">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- إحصائيات سريعة -->
+        <div class="col-lg-8">
+            <div class="row g-3 text-start">
+                <div class="col-sm-6 col-md-3">
+                    <div class="stat-card text-center border-bottom border-danger border-4">
+                        <div class="stat-label text-danger">Critical</div>
+                        <div class="stat-value text-white">{{ chart_data.critical }}</div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-md-3">
+                    <div class="stat-card text-center border-bottom border-warning border-4">
+                        <div class="stat-label text-warning">High</div>
+                        <div class="stat-value text-white">{{ chart_data.high }}</div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-md-3">
+                    <div class="stat-card text-center border-bottom border-info border-4">
+                        <div class="stat-label text-info">Medium</div>
+                        <div class="stat-value text-white">{{ chart_data.medium }}</div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-md-3">
+                    <div class="stat-card text-center border-bottom border-secondary border-4">
+                        <div class="stat-label text-secondary">Low/Info</div>
+                        <div class="stat-value text-white">{{ chart_data.low + chart_data.info }}</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- رسم بياني -->
+            <div class="stat-card mt-3 py-3" style="height: 200px;">
+                <canvas id="vulnChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======================= قسم الاستطلاع (آمن) ======================= -->
+    <div class="row g-4 mb-5 text-start">
+        <div class="col-lg-6">
+            <div class="card recon-card h-100 shadow-sm">
+                <div class="card-header text-primary"><i class="bi bi-cpu me-2"></i>بصمة التقنيات</div>
+                <div class="card-body">
+                    {# الوصول الآمن باستخدام get #}
+                    {% set techs = results.get('context', {}).get('technologies', {}) %}
+                    {% if techs %}
+                        <div class="d-flex flex-wrap gap-2">
+                        {% for tech, version in techs.items() %}
+                            <span class="badge badge-tech p-2">
+                                <span class="text-white-50 text-uppercase small">{{ tech }}:</span> {{ version }}
+                            </span>
+                        {% endfor %}
+                        </div>
+                    {% else %}
+                        <p class="text-muted text-center py-4">لا توجد بيانات تقنية متوفرة.</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="card recon-card h-100 shadow-sm">
+                <div class="card-header text-success"><i class="bi bi-folder-check me-2"></i>ملخص النطاق</div>
+                <div class="card-body">
+                    {% set ctx = results.get('context', {}) %}
+                    <div class="row text-center">
+                        <div class="col-4 border-end border-secondary">
+                            <div class="small text-muted uppercase">روابط</div>
+                            <div class="h4 fw-bold mb-0 text-white">{{ ctx.get('urls_found', [])|length }}</div>
+                        </div>
+                        <div class="col-4 border-end border-secondary">
+                            <div class="small text-muted uppercase">نماذج</div>
+                            <div class="h4 fw-bold mb-0 text-white">{{ ctx.get('forms_found', [])|length }}</div>
+                        </div>
+                        <div class="col-4">
+                            <div class="small text-muted uppercase">مسارات</div>
+                            <div class="h4 fw-bold mb-0 text-white">{{ ctx.get('interesting_paths', [])|length }}</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ======================= قائمة الثغرات التفصيلية ======================= -->
+    <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>النتائج الفنية التفصيلية</h3>
+
+    <div class="accordion vulnerability-accordion border-0 shadow-sm" id="findingsAccordion">
+        {% if results.vulnerabilities %}
+            {% for vuln in results.vulnerabilities %}
+            {% set sev_class = (severity_map or {}).get(vuln.severity|lower, 'secondary') %}
+            <div class="accordion-item mb-3 rounded-3 overflow-hidden border-0 shadow-sm">
+                <h2 class="accordion-header">
+                    <button class="accordion-button collapsed py-3 severity-{{ vuln.severity|lower }}" type="button" data-bs-toggle="collapse" data-bs-target="#collapse-{{ loop.index }}">
+                        <span class="badge bg-{{ sev_class }} me-3 px-3 py-2" style="min-width: 80px;">{{ vuln.severity }}</span>
+                        <span class="fw-bold text-white fs-5">{{ vuln.name }}</span>
+                    </button>
+                </h2>
+                <div id="collapse-{{ loop.index }}" class="accordion-collapse collapse" data-bs-parent="#findingsAccordion">
+                    <div class="accordion-body bg-dark text-start">
+                        <ul class="nav nav-pills mb-3 gap-2" role="tablist">
+                            <li class="nav-item"><button class="nav-link active btn-sm" data-bs-toggle="tab" data-bs-target="#desc-{{ loop.index }}">الوصف والأثر</button></li>
+                            <li class="nav-item"><button class="nav-link btn-sm" data-bs-toggle="tab" data-bs-target="#remedy-{{ loop.index }}">خطوات الإصلاح</button></li>
+                            {% if vuln.threat_intelligence %}<li class="nav-item"><button class="nav-link btn-sm btn-outline-danger text-danger border-danger" data-bs-toggle="tab" data-bs-target="#intel-{{ loop.index }}">Threat Intel</button></li>{% endif %}
+                        </ul>
+
+                        <div class="tab-content p-3 border border-secondary border-opacity-25 rounded bg-black bg-opacity-25">
+                            <div class="tab-pane fade show active" id="desc-{{ loop.index }}"><p>{{ vuln.description_translated or vuln.description }}</p></div>
+                            <div class="tab-pane fade" id="remedy-{{ loop.index }}"><p class="text-success">{{ vuln.remediation_translated or vuln.remediation }}</p></div>
+                            {% if vuln.threat_intelligence %}
+                            <div class="tab-pane fade" id="intel-{{ loop.index }}">
+                                {% for intel in vuln.threat_intelligence %}
+                                <div class="p-2 mb-2 rounded bg-opacity-10 {{ 'bg-danger border border-danger' if intel.is_active else 'bg-info border border-info' }}">
+                                    <div class="fw-bold small">{{ intel.provider }}</div>
+                                    <div class="small">{{ intel.summary }}</div>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% endif %}
+                        </div>
+
+                        <h6 class="fw-bold mt-4 mb-2 text-primary"><i class="bi bi-terminal me-2"></i>الأدلة التقنية (PoC)</h6>
+                        <div class="evidence-box">
+                            {% for key, value in vuln.evidence.items() %}
+                                <div><span class="text-info opacity-75">{{ key }}:</span> <span class="text-white ms-2">{{ value|string|truncate(150) }}</span></div>
+                            {% endfor %}
+                        </div>
+
+                        <div class="mt-4 small text-muted">
+                            اكتُشفت في: {{ vuln.detected_at|datetime if vuln.detected_at else 'غير معروف' }}
+                            {% if vuln.cwe %} | <span class="badge bg-secondary">{{ vuln.cwe }}</span>{% endif %}
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        {% else %}
+             <div class="card p-5 text-center bg-dark border-secondary">
+                 <h2 class="fw-bold">لم يتم العثور على ثغرات</h2>
+             </div>
+        {% endif %}
+    </div>
+
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+    <script src="https://cdn.jsdelivr.net/npm/chart.js" nonce="{{ g.csp_nonce }}"></script>
+    <script nonce="{{ g.csp_nonce }}">
+        document.addEventListener('DOMContentLoaded', function() {
+            const ctx = document.getElementById('vulnChart').getContext('2d');
+            new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: ['Critical', 'High', 'Medium', 'Low', 'Info'],
+                    datasets: [{
+                        data: [{{ chart_data.critical }}, {{ chart_data.high }}, {{ chart_data.medium }}, {{ chart_data.low }}, {{ chart_data.info }}],
+                        backgroundColor: ['#ff4d4d', '#ff8c00', '#ffcc00', '#00ccff', '#999999'],
+                        borderRadius: 5
+                    }]
+                },
+                options: {
+                    indexAxis: 'y',
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: { x: { display: false }, y: { ticks: { color: '#8e94a5' } } }
+                }
+            });
+        });
+    </script>
+{% endblock %}

@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4">
+    {% if current_user.is_authenticated %}
+        <!-- ======================= واجهة المستخدم المسجل (نموذج الفحص) ======================= -->
+        <div class="row justify-content-center">
+            <div class="col-xl-11">
+                <div class="card shadow-lg border-0 rounded-4 overflow-hidden">
+                    <div class="card-header bg-primary bg-gradient py-3">
+                        <h4 class="mb-0 text-white text-center fw-bold">
+                            <i class="bi bi-radar me-2"></i> تهيئة فحص أمني جديد
+                        </h4>
+                    </div>
+                    <div class="card-body p-4 p-lg-5">
+                        <form id="scan-form" action="{{ url_for('main.scan_route') }}" method="post" novalidate>
+
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token_for_form }}">
+                            <input type="hidden" name="scan_verification_token" value="{{ scan_verification_token }}">
+
+                            <!-- تبويبات التحكم -->
+                            <ul class="nav nav-pills nav-fill gap-2 p-1 small bg-dark rounded-5 shadow-sm mb-5" id="scanTabs" role="tablist">
+                                <li class="nav-item" role="presentation">
+                                    <button class="nav-link rounded-5 active fw-bold" id="basic-tab" data-bs-toggle="tab" data-bs-target="#basic-panel" type="button" role="tab">
+                                        <i class="bi bi-sliders me-1"></i> الإعدادات الأساسية
+                                    </button>
+                                </li>
+                                <li class="nav-item" role="presentation">
+                                    <button class="nav-link rounded-5 fw-bold" id="advanced-tab" data-bs-toggle="tab" data-bs-target="#advanced-panel" type="button" role="tab">
+                                        <i class="bi bi-gear-wide-connected me-1"></i> خيارات متقدمة
+                                    </button>
+                                </li>
+                            </ul>
+
+                            <div class="tab-content" id="scanTabsContent">
+                                <!-- لوحة الإعدادات الأساسية -->
+                                <div class="tab-pane fade show active" id="basic-panel" role="tabpanel">
+                                    <div class="mb-5 text-center">
+                                        <label for="target_url" class="form-label h5 fw-bold mb-3">رابط الهدف المستهدف (Target URL)</label>
+                                        <div class="input-group input-group-lg shadow-sm mx-auto" style="max-width: 800px;">
+                                            <span class="input-group-text bg-dark border-secondary text-primary"><i class="bi bi-link-45deg"></i></span>
+                                            <input type="url" class="form-control bg-dark border-secondary text-white" id="target_url" name="target_url" placeholder="https://example.com" required>
+                                            <button class="btn btn-primary px-4 fw-bold" type="button" id="ai-recon-btn">
+                                                <i class="bi bi-cpu-fill me-1"></i> تحليل ذكي
+                                            </button>
+                                        </div>
+                                        <div class="form-text mt-2 text-muted">تأكد من كتابة البروتوكول (http/https). استخدم التحليل الذكي لاكتشاف التقنيات تلقائياً.</div>
+                                    </div>
+
+                                    <!-- نتائج تحليل الذكاء الاصطناعي -->
+                                    <div id="ai-recon-result" class="card border-primary mb-5" style="display: none; background-color: rgba(13, 110, 253, 0.05);">
+                                        <div class="card-body">
+                                            <div id="ai-spinner" class="text-center py-3" style="display: none;">
+                                                <div class="spinner-grow text-primary" role="status"></div>
+                                                <p class="mt-3 text-primary fw-bold">جاري تحليل بصمة الموقع بالذكاء الاصطناعي...</p>
+                                            </div>
+                                            <div id="ai-content">
+                                                <h5 class="card-title text-primary fw-bold mb-3"><i class="bi bi-robot me-2"></i>توصيات المحرك الذكي</h5>
+                                                <p id="ai-summary" class="card-text mb-2"></p>
+                                                <div id="ai-tech-tags" class="mb-3"></div>
+                                                <p id="ai-recommendations" class="small text-info italic"></p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <h5 class="fw-bold mb-4 border-bottom pb-2 text-secondary"><i class="bi bi-stack me-2"></i>وحدات الفحص النشطة</h5>
+
+                                    <div class="row g-4 mb-4 text-start">
+                                        <!-- الاستطلاع -->
+                                        <div class="col-md-6 col-lg-3">
+                                            <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
+                                                <h6 class="text-primary fw-bold mb-3"><i class="bi bi-search me-2"></i>الاستطلاع</h6>
+                                                <div class="vstack gap-2">
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="UniversalCrawlerModule" checked><label class="form-check-label">الزاحف المطور</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="PortScanningModule" checked><label class="form-check-label">فحص المنافذ</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="DirectoryBruteforceModule" checked><label class="form-check-label">اكتشاف المجلدات</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="APIDiscoveryModule" checked><label class="form-check-label">اكتشاف الـ API</label></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <!-- هجمات الحقن -->
+                                        <div class="col-md-6 col-lg-3">
+                                            <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
+                                                <h6 class="text-danger fw-bold mb-3"><i class="bi bi-bug-fill me-2"></i>هجمات الحقن</h6>
+                                                <div class="vstack gap-2">
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="SQLInjectionModuleV5" checked><label class="form-check-label">SQL Injection</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="XSSModuleV5" checked><label class="form-check-label">XSS (Ref/Stored)</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="CommandInjectionModule" checked><label class="form-check-label">Command Injection</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="LFIModule" checked><label class="form-check-label">LFI / RFI</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="SSRFModule" checked><label class="form-check-label">SSRF (API/Cloud)</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="XXEModule" checked><label class="form-check-label">XXE Injection</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="SSTIModule"><label class="form-check-label">SSTI</label></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <!-- هجمات منطقية -->
+                                        <div class="col-md-6 col-lg-3">
+                                            <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
+                                                <h6 class="text-warning fw-bold mb-3"><i class="bi bi-diagram-3-fill me-2"></i>منطق الأعمال</h6>
+                                                <div class="vstack gap-2">
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="AccessControlModule" checked><label class="form-check-label">IDOR / BAC</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="BusinessLogicModule" checked><label class="form-check-label">Business Logic</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="CSRFModule" checked><label class="form-check-label">CSRF Detection</label></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <!-- بصمات وإعدادات -->
+                                        <div class="col-md-6 col-lg-3">
+                                            <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
+                                                <h6 class="text-success fw-bold mb-3"><i class="bi bi-shield-check me-2"></i>التكوين السلبي</h6>
+                                                <div class="vstack gap-2">
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="FingerprintModule" checked><label class="form-check-label">Fingerprinting</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="WAFDetectionModule" checked><label class="form-check-label">WAF Detection</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="SecurityHeadersModule" checked><label class="form-check-label">Security Headers</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="CookieSecurityModule" checked><label class="form-check-label">Cookie Security</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="ThreatIntelModule" checked><label class="form-check-label">CVE Intel</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="HttpsModule" checked><label class="form-check-label">SSL/TLS &amp; HSTS</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="InformationDisclosureModule" checked><label class="form-check-label">تسريب المعلومات</label></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- لوحة الخيارات المتقدمة -->
+                                <div class="tab-pane fade" id="advanced-panel" role="tabpanel">
+                                    <div class="row g-4">
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3">
+                                                <h6 class="fw-bold text-white mb-3">الأداء والتحكم</h6>
+                                                <div class="mb-3">
+                                                    <label class="form-label small">عدد الخيوط (Threads)</label>
+                                                    <input type="range" class="form-range" name="thread_count" min="10" max="100" step="10" value="50" oninput="this.nextElementSibling.value = this.value">
+                                                    <output class="text-primary fw-bold">50</output>
+                                                </div>
+                                                <div class="mb-3">
+                                                    <label class="form-label small">عمق الزحف (Max Depth)</label>
+                                                    <input type="number" class="form-control bg-black border-secondary" name="max_depth" value="5" min="1" max="20">
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3">
+                                                <h6 class="fw-bold text-white mb-3">النطاق والربط</h6>
+                                                <div class="mb-3">
+                                                    <label class="form-label small">النطاقات المسموح بها (Scope)</label>
+                                                    <input type="text" class="form-control bg-black border-secondary" name="scope_domains" placeholder="api.target.com, dev.target.com">
+                                                </div>
+                                                <div class="mb-3">
+                                                    <label class="form-label small">OAST URL (للثغرات العمياء)</label>
+                                                    <input type="text" class="form-control bg-black border-secondary" name="oob_url" placeholder="https://oast.pro">
+                                                    <div class="form-text">عنوان خادم interactsh (مثل https://oast.pro) — يُترك فارغاً لتعطيل الكشف الأعمى بأمانة.</div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3 h-100">
+                                                <h6 class="fw-bold text-white mb-3">فحص صلاحيات الوصول IDOR (اختياري)</h6>
+                                                <div class="row g-2">
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">رابط تسجيل الدخول</label><input type="url" class="form-control form-control-sm bg-black border-secondary" name="login_url" placeholder="https://target.com/login"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">زر الدخول (CSS selector)</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="submit_button" placeholder="button[type=submit]"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">حقل اسم المستخدم (CSS)</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="username_field" placeholder="#email"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">حقل كلمة المرور (CSS)</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="password_field" placeholder="#password"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">حسابك (تسجيل دخول آلي)</label><input type="text" class="form-control form-control-sm bg-black border-secondary mb-1" name="username_value" placeholder="username"><input type="password" class="form-control form-control-sm bg-black border-secondary" name="password_value" placeholder="password" autocomplete="off"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">حساب تجريبي ثانٍ (للمقارنة)</label><input type="text" class="form-control form-control-sm bg-black border-secondary mb-1" name="username_value_2" placeholder="username2"><input type="password" class="form-control form-control-sm bg-black border-secondary" name="password_value_2" placeholder="password2" autocomplete="off"></div>
+                                                </div>
+                                                <div class="form-text">تُستخدم في الذاكرة أثناء الفحص فقط ولا تُحفظ. يتطلب Chrome (Selenium).</div>
+                                            </div>
+                                        </div>
+                                        <div class="col-12">
+                                            <div class="row g-3">
+                                                <div class="col-md-6">
+                                                    <div class="form-check form-switch p-3 border border-secondary rounded-3">
+                                                        <input class="form-check-input ms-0 me-2" type="checkbox" id="dynamic_analysis" name="dynamic_analysis" checked>
+                                                        <label class="form-check-label fw-bold" for="dynamic_analysis">تحليل Selenium الديناميكي (تطبيقات JS)</label>
+                                                    </div>
+                                                </div>
+                                                <div class="col-md-6">
+                                                    <div class="form-check form-switch p-3 border border-primary rounded-3 bg-primary bg-opacity-10">
+                                                        <input class="form-check-input ms-0 me-2" type="checkbox" id="ai_enhanced_scan" name="ai_enhanced_scan">
+                                                        <label class="form-check-label fw-bold text-primary" for="ai_enhanced_scan"><i class="bi bi-stars"></i> تفعيل الفحص المُحسَّن بالذكاء الاصطناعي</label>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص -->
+                            <div class="form-check form-switch d-flex justify-content-center align-items-center gap-2 mt-4 mb-2">
+                                <input class="form-check-input" type="checkbox" role="switch" name="authorization_confirmed" id="authorization_confirmed" required>
+                                <label class="form-check-label small text-muted" for="authorization_confirmed">
+                                    أقرّ بأنني مالك هذا الهدف أو أملك تصريحاً كتابياً ساري المفعول بفحصه أمنياً.
+                                </label>
+                            </div>
+
+                            <div class="d-grid gap-2 mt-3">
+                                <button type="submit" class="btn btn-primary btn-lg py-3 rounded-3 shadow fw-bold border-0 bg-gradient">
+                                    <i class="bi bi-rocket-takeoff-fill me-2"></i> إطلاق الفحص الشامل
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    {% else %}
+        <!-- ======================= واجهة الزوار (Landing Page) ======================= -->
+        <div class="text-center py-5">
+            <div class="row justify-content-center">
+                <div class="col-lg-10">
+                    <div class="badge bg-primary bg-opacity-10 text-primary px-3 py-2 rounded-pill mb-3 fw-bold">الجيل الجديد من الفحص الأمني</div>
+                    <h1 class="display-3 fw-bold mb-4 gradient-text">أمن تطبيقاتك بذكاء واحترافية</h1>
+                    <p class="lead text-muted mb-5 mx-auto" style="max-width: 700px;">
+                        Ethical Scanner هي منصة فحص ثغرات ويب متكاملة، تجمع بين قوة الزحف الديناميكي وذكاء الذكاء الاصطناعي للكشف عن التهديدات قبل استغلالها.
+                    </p>
+                    <div class="d-flex justify-content-center gap-3 mb-5">
+                        <a href="{{ url_for('main.register_route') }}" class="btn btn-primary btn-lg px-5 py-3 rounded-pill fw-bold shadow">ابدأ الآن مجاناً</a>
+                        <a href="#features" class="btn btn-outline-light btn-lg px-5 py-3 rounded-pill fw-bold">تعرف على المميزات</a>
+                    </div>
+                    <div class="position-relative mt-5">
+                        <div class="bg-primary rounded-4 blur-shadow position-absolute top-50 start-50 translate-middle w-75 h-75 opacity-25"></div>
+                        <img src="{{ url_for('static', filename='images/dashboard_preview.png') }}" class="img-fluid rounded-4 shadow-2xl position-relative border border-secondary border-opacity-25" alt="Ethical Scanner Dashboard">
+                    </div>
+                </div>
+            </div>
+        </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+    {% if current_user.is_authenticated %}
+        <script src="{{ url_for('static', filename='js/index.js') }}" nonce="{{ g.csp_nonce }}"></script>
+    {% endif %}
+{% endblock %}

@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-5">
+
+    <div class="mb-4">
+        <h1 class="fw-bold">إدارة الحساب</h1>
+        <p class="text-muted">قم بتحديث معلوماتك الشخصية، وإدارة إعدادات الأمان الخاصة بك من هنا.</p>
+    </div>
+
+    <div class="row g-4">
+        <!-- Sidebar Navigation -->
+        <div class="col-md-4 col-lg-3">
+            <div class="card p-2">
+                <div class="list-group list-group-flush" id="settings-nav">
+                    <a href="#profile-settings" class="list-group-item list-group-item-action active"><i class="bi bi-person-circle me-2"></i>المعلومات الشخصية</a>
+                    <a href="#security-settings" class="list-group-item list-group-item-action"><i class="bi bi-shield-lock-fill me-2"></i>الأمان وكلمة المرور</a>
+                    <a href="#danger-zone" class="list-group-item list-group-item-action"><i class="bi bi-exclamation-octagon-fill me-2"></i>منطقة الخطر</a>
+                </div>
+            </div>
+        </div>
+
+        <!-- Content Area -->
+        <div class="col-md-8 col-lg-9">
+
+            <div id="profile-settings" class="card mb-4">
+                <div class="card-body p-4">
+                    <h5 class="fw-bold">المعلومات الشخصية</h5>
+                    <hr>
+                    <div>
+                        <strong>اسم المستخدم:</strong> {{ current_user.username }}
+                    </div>
+                    <div>
+                        <strong>البريد الإلكتر الإلكتروني:</strong> {{ current_user.email }}
+                    </div>
+                </div>
+            </div>
+
+            <div id="security-settings" class="card mb-4">
+                 <div class="card-body p-4">
+                    <h5 class="fw-bold">إعدادات الأمان</h5>
+                    <hr>
+                    <!-- 2FA Management -->
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <div>
+                            <h6 class="mb-1 fw-bold">المصادقة الثنائية (2FA)</h6>
+                            <p class="text-muted small mb-0">أضف طبقة حماية إضافية لحسابك.</p>
+                        </div>
+                        <div>
+                             {% if current_user.is_2fa_enabled %}
+                                <div class="d-flex align-items-center">
+                                    <span class="badge text-bg-success me-2">مُفعّلة</span>
+                                    <form action="{{ url_for('main.disable_2fa_route') }}" method="POST" class="d-inline">
+                                        <!-- [SECURITY FIX] Add CSRF token to this form too -->
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger">تعطيل</button>
+                                    </form>
+                                </div>
+                            {% else %}
+                               <div class="d-flex align-items-center">
+                                    <span class="badge text-bg-danger me-2">غير مُفعّلة</span>
+                                     <a href="{{ url_for('main.setup_2fa_route') }}" class="btn btn-sm btn-outline-success">تفعيل الآن</a>
+                                </div>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <hr>
+                    <!-- Password Change Form -->
+                    <div>
+                        <h6 class="mb-3 fw-bold">تغيير كلمة المرور</h6>
+                         <form action="{{ url_for('main.change_password_route') }}" method="POST">
+                            <!-- [ID FIX] Manually render CSRF with unique ID -->
+                            {{ change_password_form.csrf_token(id='csrf_token_change_pw') }}
+                            <div class="mb-2">{{ change_password_form.current_password(class="form-control", placeholder="كلمة المرور الحالية") }}</div>
+                            <div class="mb-2">{{ change_password_form.new_password(class="form-control", placeholder="كلمة المرور الجديدة") }}</div>
+                            <div class="mb-2">{{ change_password_form.confirm_new_password(class="form-control", placeholder="تأكيد كلمة المرور الجديدة") }}</div>
+                            <!-- [ID FIX] Manually render submit button with unique ID -->
+                            {{ change_password_form.submit(class="btn btn-primary mt-2", id="submit_change_pw") }}
+                         </form>
+                    </div>
+                 </div>
+            </div>
+
+            <!-- Danger Zone Section -->
+            <div id="danger-zone" class="card border-danger">
+                 <div class="card-body p-4">
+                    <h5 class="fw-bold text-danger">منطقة الخطر</h5>
+                    <p class="text-muted">الإجراءات التالية لا يمكن التراجع عنها.</p>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <h6 class="mb-0 fw-bold">حذف الحساب</h6>
+                            <p class="text-muted small mb-0">سيتم حذف جميع بياناتك وفحوصاتك بشكل دائم.</p>
+                        </div>
+                        <button type="button" class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#deleteAccountModal">
+                            حذف حسابي
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ======================= Delete Account Modal ======================= -->
+<div class="modal fade" id="deleteAccountModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header bg-danger text-white">
+        <h5 class="modal-title"><i class="bi bi-exclamation-triangle-fill me-2"></i>تأكيد حذف الحساب</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="fw-bold">هل أنت متأكد تمامًا من رغبتك في حذف حسابك؟</p>
+        <p class="text-danger">سيتم حذف جميع الفحوصات والبيانات المرتبطة بحسابك نهائيًا. لا يمكن التراجع عن هذا الإجراء.</p>
+
+        <!-- Account Deletion Form -->
+        <form action="{{ url_for('main.delete_account_route') }}" method="POST">
+           <!-- [ID FIX] Manually render CSRF with unique ID -->
+           {{ delete_account_form.csrf_token(id='csrf_token_delete_acct') }}
+           <div class="mb-3">
+             {{ delete_account_form.password.label(class="form-label") }}
+             {{ delete_account_form.password(class="form-control", required=True) }}
+           </div>
+            <!-- [ID FIX] Manually render submit button with unique ID -->
+            {{ delete_account_form.submit(class="btn btn-danger w-100", id="submit_delete_acct") }}
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock content %}
+
+
+{% block scripts %}
+{{ super() }} <!-- Include base scripts -->
+<script src="{{ url_for('static', filename='js/profile.js') }}"></script>
+{% endblock scripts %}

@@ -1,0 +1,108 @@
+# /scanner/models.py
+
+from datetime import datetime, timezone
+import uuid
+from flask_login import UserMixin
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import String, Integer, Text, Boolean, ForeignKey, DateTime
+from werkzeug.security import generate_password_hash, check_password_hash
+from typing import List, Optional
+
+from . import db
+
+
+# [تحسين] استخدام SQLAlchemy 2.0 Modern Declarative Mapped Style
+# هذا هو الأسلوب الحديث والموصى به، وهو أكثر وضوحًا وأمانًا للأنواع (type-safe).
+
+class User(db.Model, UserMixin):
+    """
+    Represents a user account. Includes credentials, security settings, and relationships.
+    """
+    __tablename__ = 'user'
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)  # Increased length for modern hashes
+
+    # --- Security & 2FA ---
+    otp_secret: Mapped[Optional[str]] = mapped_column(String(32))
+    is_2fa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    # --- Account Status & API ---
+    is_email_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    api_key: Mapped[str] = mapped_column(String(36), unique=True, index=True, default=lambda: str(uuid.uuid4()))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    # --- Relationships ---
+    scans: Mapped[List["Scan"]] = relationship('Scan', back_populates='owner', cascade='all, delete-orphan')
+
+    def __repr__(self):
+        return f"<User id={self.id} username='{self.username}'>"
+
+    def set_password(self, password: str):
+        """Hashes the password with a strong method and sets it."""
+        self.password_hash = generate_password_hash(password)
+
+    def check_password(self, password: str) -> bool:
+        """Verifies a password against the stored hash."""
+        return check_password_hash(self.password_hash, password)
+
+
+class Scan(db.Model):
+    """
+    Represents a single security scan instance.
+    """
+    __tablename__ = 'scan'
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    target_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default='queued', index=True)
+    results: Mapped[Optional[str]] = mapped_column(Text)  # Stored as a JSON string
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+                                                 index=True)
+
+    # --- Foreign Key Relationship ---
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey('user.id'), nullable=False)
+    owner: Mapped["User"] = relationship('User', back_populates='scans')
+
+    # [ميزة جديدة لدعم إدارة المخاطر]
+    vulnerabilities: Mapped[List["Vulnerability"]] = relationship('Vulnerability', back_populates='scan',
+                                                                  cascade='all, delete-orphan')
+
+    def __repr__(self):
+        return f"<Scan id={self.id} target='{self.target_url}' status='{self.status}'>"
+
+
+# --- [نموذج جديد لدعم خارطة الطريق V2.0] ---
+# Risk-based Vulnerability Management
+
+class Vulnerability(db.Model):
+    """
+    Represents a single, unique vulnerability finding.
+    This allows tracking, managing, and auditing vulnerabilities over time.
+    """
+    __tablename__ = 'vulnerability'
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+
+    # --- Finding Details ---
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    cwe: Mapped[Optional[str]] = mapped_column(String(20))
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence: Mapped[Optional[str]] = mapped_column(Text)  # Stored as a JSON string
+
+    # --- Management & Tracking ---
+    status: Mapped[str] = mapped_column(String(30), default='New', nullable=False, index=True)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+                                                onupdate=lambda: datetime.now(timezone.utc))
+
+    # --- Foreign Key Relationship ---
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey('scan.id'), nullable=False)
+    scan: Mapped["Scan"] = relationship('Scan', back_populates='vulnerabilities')
+
+    def __repr__(self):
+        return f"<Vulnerability id={self.id} name='{self.name}' status='{self.status}'>"

@@ -1,0 +1,20 @@
+# /pyproject.toml (النسخة الكاملة الصحيحة)
+
+[project]
+name = "ethical-security-scanner"
+version = "1.0.0"
+description = "A comprehensive web application security scanner."
+
+# [CORRECTED] Use the standard 'authors' key which is a list of tables
+authors = [
+    {name = "Dheya Alhaq", email = "dia840990@gmail.com"}
+]
+
+# [CORRECTED] Use the standard 'urls' table for links
+[project.urls]
+Homepage = "https://github.com/Dheya0"
+
+
+[tool.setuptools]
+# Tell setuptools to find the package automatically in the 'scanner' directory
+packages = ["scanner"]

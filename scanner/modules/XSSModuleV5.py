@@ -1,0 +1,208 @@
+# /scanner/modules/XSSModuleV5.py
+
+import re
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Any, Optional
+
+from bs4 import BeautifulSoup
+from selenium.common.exceptions import TimeoutException
+
+try:
+    from selenium.webdriver.support import expected_conditions as EC
+    from selenium.webdriver.support.ui import WebDriverWait
+except ImportError:
+    WebDriverWait = EC = None
+
+# [1. التغيير المعماري] استيراد الفئات الأساسية
+from ..base_module import ScannerModule, got_response
+from ..scan_context import ScanContext
+
+
+class XSSModuleV5(ScannerModule):
+    """
+    [النسخة النهائية V5] وحدة كشف XSS (Reflected, Stored, DOM).
+    - تعتمد على ScanContext لفك الارتباط.
+    - ترث وتوسع (Extend) وظائف ScannerModule لدعم فحص الرؤوس (Headers).
+    - تستخدم Selenium للتحقق الدقيق.
+    """
+    PHASE = 4
+
+    def __init__(self, context: ScanContext):
+        super().__init__(context)
+        self.max_workers = int(self.context.options.get('thread_count', 20))
+        self.dom_xss_sources = r"(\.location|\.documentURI|window\.name|localStorage|sessionStorage)"
+        self.dom_xss_sinks = r"(\.innerHTML|\.outerHTML|\.html\(|\.append\(|document\.write\(|eval\()"
+        self.dom_xss_pattern = re.compile(f"{self.dom_xss_sources}.*?{self.dom_xss_sinks}", re.I | re.DOTALL)
+        self.already_checked_dom_xss = set()
+
+    def run(self):
+        self.logger.info("Starting advanced XSS module (Reflected, Stored, DOM, Headers)...")
+
+        # [2. استخدام السياق]
+        xss_payloads = self.context.payloads.get('xss', [])
+        if not xss_payloads:
+            return self.logger.warning("No XSS payloads found. Skipping.")
+
+        # استدعاء الدالة (التي قمنا بتوسيعها في الأسفل)
+        injection_points = self._collect_injection_points()
+
+        if not injection_points:
+            return self.logger.info("No potential injection points found for XSS.")
+
+        self.logger.info(f"Testing {len(injection_points)} points for Reflected and Stored XSS in parallel...")
+
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            # استخدام as_completed لالتقاط الأخطاء إن وجدت
+            futures = {executor.submit(self._test_injection_point, point, xss_payloads): point for point in
+                       injection_points}
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception as e:
+                    self.logger.error(f"Error testing point: {e}")
+
+        self.logger.info("Analyzing pages for DOM-Based XSS patterns...")
+        for url in list(self.context.get_shared_data('urls_found', [])):
+            self._test_dom_based_xss(url)
+
+        self.logger.info("XSS module finished.")
+
+    def _collect_injection_points(self) -> List[Dict[str, Any]]:
+        """
+        [3. التوسيع بدلاً من التكرار - OOP Magic]
+        يحصل على النقاط العادية من الفئة الأم، ثم يضيف نقاط الرؤوس (Headers).
+        """
+        # 1. احصل على الروابط (GET) والنماذج (POST) من الفئة الأساسية ScannerModule
+        points = super()._collect_injection_points()
+
+        # 2. أضف الرؤوس (Headers) الخاصة بهذه الوحدة فقط
+        headers_to_test = ['User-Agent', 'Referer', 'X-Forwarded-For']
+        base_url = self.context.target_url
+
+        for header_name in headers_to_test:
+            # نستخدم 'param' بدلاً من 'param_name' لتوحيد الأسماء مع الفئة الأساسية
+            points.append({
+                'type': 'header',
+                'url': base_url,
+                'method': 'get',
+                'param': header_name,
+                'context': {}
+            })
+
+        # ضمان إضافة نوع 'param' للنقاط القادمة من الفئة الأساسية
+        for p in points:
+            if 'type' not in p:
+                p['type'] = 'param'
+
+        return points
+
+    def _send_payload(self, point: dict, payload: str):
+        """
+        [4. التوسيع في الإرسال]
+        يتعامل مع الرؤوس بنفسه، ويمرر الباقي (GET/POST) للفئة الأساسية.
+        """
+        if point.get('type') == 'header':
+            headers = {point['param']: payload}
+            # استدعاء make_request من السياق
+            return self.context.make_request('get', point['url'], headers=headers), point['url']
+        else:
+            # دع الفئة الأساسية تتعامل مع تعقيدات GET/POST
+            return super()._send_payload(point, payload)
+
+    def _test_injection_point(self, point: dict, payloads: list):
+        if not self._test_reflected_xss(point, payloads):
+            self._test_stored_xss(point, payloads)
+
+    def _test_reflected_xss(self, point: dict, payloads: list) -> bool:
+        # [فحص 2026-12 — C5] كل الحمولات غير المخزنة تصبح مسبارات انعكاس
+        # (كانت attribute-based/waf-bypass ميتة إطلاقاً) — التحقق يبقى عبر Selenium
+        # فلا ترتفع الإيجابيات الكاذبة.
+        poc_payloads = [p for p in payloads if p.get('type') != 'stored']
+        for p_data in poc_payloads:
+            payload = p_data['value']
+            response, test_url = self._send_payload(point, payload)
+
+            if got_response(response) and response.text and payload in response.text:
+                # التحقق باستخدام Selenium (الذي نجيب عليه من السياق)
+                if self._verify_with_selenium(test_url, p_data):
+                    self.context.add_vulnerability(
+                        name="Reflected Cross-Site Scripting (Verified)",
+                        severity="High",
+                        description=f"A malicious script was executed in a browser, confirming a reflected XSS in the '{point['param']}' {point['type']}.",
+                        cwe="CWE-79",
+                        remediation="Implement context-aware output encoding for all user-supplied data.",
+                        evidence={'url': test_url, 'injection_point': f"{point['type']}:{point['param']}",
+                                  'payload': payload}
+                    )
+                    return True
+        return False
+
+    def _verify_with_selenium(self, url: str, p_data: dict) -> bool:
+        """يستخدم Selenium من السياق للتحقق."""
+        driver = self.context.selenium_driver
+        # إذا لم يكن Selenium متاحاً، نعتبر التحقق فاشلاً لمنع النتائج الإيجابية الخاطئة
+        if not driver or not WebDriverWait:
+            return False
+
+        try:
+            driver.get(url)
+            expected_alert_text = re.search(r"alert\('([^']+)'\)", p_data['value'])
+            if expected_alert_text:
+                WebDriverWait(driver, 3).until(EC.alert_is_present())
+                alert = driver.switch_to.alert
+                if alert.text == expected_alert_text.group(1):
+                    alert.accept()
+                    self.logger.warning(f"XSS CONFIRMED via alert on {url}")
+                    return True
+                alert.dismiss()
+        except TimeoutException:
+            pass  # لم يظهر الـ Alert، وهذا طبيعي إذا لم يكن هناك XSS
+        except Exception as e:
+            self.logger.error(f"Error during Selenium verification: {e}")
+        return False
+
+    def _test_stored_xss(self, point: dict, payloads: list):
+        """يحقن حمولة بـ Nonce ويحفظها في السياق المشترك ليتم التحقق منها لاحقًا."""
+        p_data = next((p for p in payloads if p.get('type') == 'stored'), None)
+        if not p_data: return
+
+        nonce = f"st-xss-probe-{uuid.uuid4().hex[:8]}"
+        payload = p_data['value'].replace('{{nonce}}', nonce)
+
+        # [5. إدارة الحالة المشتركة] تخزين الـ Nonce في السياق
+        shared_nonces = self.context.get_shared_data('stored_xss_nonces', {})
+        shared_nonces[nonce] = {
+            'injection_url': point['url'],
+            'method': point['method'],
+            'parameter': point['param']
+        }
+        self.context.set_shared_data('stored_xss_nonces', shared_nonces)
+
+        self.logger.debug(f"Injecting stored XSS probe with nonce '{nonce}' into param '{point['param']}'")
+        self._send_payload(point, payload)
+
+    def _test_dom_based_xss(self, url: str):
+        """التحليل الثابت لكود JavaScript للبحث عن DOM XSS."""
+        if url in self.already_checked_dom_xss: return
+        self.already_checked_dom_xss.add(url)
+
+        response = self.context.make_request('get', url)
+        if response is None or not response.text: return
+
+        soup = BeautifulSoup(response.text, 'html.parser')
+        scripts_content = "".join(str(s.string) for s in soup.find_all('script') if s.string)
+        if not scripts_content: return
+
+        matches = self.dom_xss_pattern.finditer(scripts_content)
+        for match in matches:
+            evidence = match.group(0).strip()
+            self.context.add_vulnerability(
+                name="Potential DOM-Based XSS",
+                severity="Medium",
+                description="The page's client-side script appears to use a controllable data source with a dangerous sink.",
+                cwe="CWE-79",
+                remediation="Sanitize all client-side data using trusted libraries like DOMPurify.",
+                evidence={'url': url, 'evidence_snippet': f"{evidence[:150]}..."}
+            )
+            return  # نكتفي بالإبلاغ مرة واحدة لكل صفحة لتقليل الضوضاء

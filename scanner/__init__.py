@@ -1,0 +1,248 @@
+# /scanner/__init__.py
+
+import logging
+import os
+from datetime import datetime
+from scanner import utils
+import redis
+from authlib.integrations.flask_client import OAuth
+from dotenv import load_dotenv
+from flask import Flask, Blueprint
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from flask_login import LoginManager
+from flask_mail import Mail
+from flask_migrate import Migrate
+from flask_sqlalchemy import SQLAlchemy
+from flask_talisman import Talisman
+from flask_wtf.csrf import CSRFProtect
+
+# --- 1. Load Environment Variables ---
+load_dotenv()
+
+# --- 2. Initialize Extensions (Unattached) ---
+db = SQLAlchemy()
+migrate = Migrate()
+mail = Mail()
+login_manager = LoginManager()
+oauth = OAuth()
+csrf = CSRFProtect()
+
+# [فحص 2026-12 — نتيجة M7] يُنشأ كائن Limiter مرة واحدة هنا (وليس None) حتى تعمل
+# مُزخرِفات @limiter.limit في main_routes وapi_routes عند الاستيراد، ثم يُربط
+# بالتطبيق في _initialize_extensions (مع Redis إن توفر وإلا memory).
+limiter = Limiter(key_func=get_remote_address, storage_uri="memory://",
+                  default_limits=["200 per day", "50 per hour"])
+
+talisman = Talisman()
+redis_client = None
+
+# --- 3. Create Blueprints ---
+main_bp = Blueprint('main', __name__)
+# [فحص 2026-12 — نتيجة C1] بادئة واحدة موحدة: كان التعريف هنا (/api/1) يتصادم مع
+# إعادة التعريف في api_routes.py (/api/v1) فتُحجب كل مسارات الـ API (404 دائماً).
+api_bp = Blueprint('api_v1', __name__, url_prefix='/api/v1')
+
+
+# ========================================================================
+#                            Application Factory
+# ========================================================================
+def create_app():
+    """
+    Constructs and configures the core Flask application using the Application Factory pattern.
+    This is the central entry point for creating app instances for running or testing.
+    """
+    app = Flask(__name__, instance_relative_config=True)
+
+    _load_configuration(app)
+    _initialize_extensions(app)
+    _register_app_components(app)
+    _recover_orphaned_scans(app)
+    app.jinja_env.filters['datetime'] = utils.format_datetime_filter
+    # Final security check before returning the app instance.
+    if os.getenv('FLASK_ENV') == 'production' and app.config['SECRET_KEY'] == 'a-super-secret-key-for-development':
+        app.logger.warning(
+            "SECURITY WARNING: Using a default SECRET_KEY in a production environment. This is highly insecure and must be changed.")
+
+    @app.context_processor
+    def inject_datetime():
+        return {'datetime': datetime}
+
+    return app
+
+
+# ========================================================================
+#                            Helper Functions
+# ========================================================================
+
+def _load_configuration(app: Flask):
+    """Loads configuration from environment variables and mappings into the Flask app."""
+    os.makedirs(app.instance_path, exist_ok=True)  # Ensure instance folder exists
+
+    is_production = os.getenv('FLASK_ENV') == 'production'
+
+    app.config.from_mapping(
+        SECRET_KEY=os.getenv('FLASK_SECRET_KEY', 'a-super-secret-key-for-development'),
+        SQLALCHEMY_DATABASE_URI=os.getenv('DATABASE_URL',
+                                          f"sqlite:///{os.path.join(app.instance_path, 'scanner_app.db')}"),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        TEMPLATES_AUTO_RELOAD=not is_production,
+
+        MAIL_SERVER=os.getenv('MAIL_SERVER'),
+        MAIL_PORT=int(os.getenv('MAIL_PORT', 587)),
+        MAIL_USE_TLS=os.getenv('MAIL_USE_TLS', 'true').lower() in ['true', '1', 't'],
+        MAIL_USERNAME=os.getenv('MAIL_USERNAME'),
+        MAIL_PASSWORD=os.getenv('MAIL_PASSWORD'),
+        SUPPORT_EMAIL=os.getenv('SUPPORT_EMAIL'),
+
+        # [IMPROVEMENT] Stricter security settings for cookies.
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE='Lax',
+        REMEMBER_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SECURE=is_production,
+        REMEMBER_COOKIE_SECURE=is_production,
+    )
+
+
+def _initialize_extensions(app: Flask):
+    """Initializes all Flask extensions with the app instance."""
+    global redis_client
+
+    db.init_app(app)
+    migrate.init_app(app, db)
+    mail.init_app(app)
+    login_manager.init_app(app)
+    oauth.init_app(app)
+    csrf.init_app(app)
+
+    _configure_login_manager()
+    _connect_to_redis(app)
+
+    # [فحص 2026-12 — نتيجة M7] ربط الـ Limiter المشترك (مع Redis إن كان متاحاً)
+    if redis_client:
+        limiter.init_app(app, storage_uri=os.getenv('REDIS_URL'))
+    else:
+        limiter.init_app(app)
+
+    is_production = os.getenv('FLASK_ENV') == 'production'
+
+    # تحديث سياسة أمان المحتوى (CSP) لتتوافق مع متطلبات الواجهة الحديثة
+    csp = {
+        'default-src': ["'self'"],
+        'script-src': [
+            "'self'",
+            'https://cdn.jsdelivr.net',
+            # السماح بالسكربتات المضمنة في التطوير لتسهيل الأمور، وفي الإنتاج نعتمد على Nonce
+            "'unsafe-inline'" if not is_production else "'strict-dynamic'"
+        ],
+        'style-src': [
+            "'self'",
+            'https://cdn.jsdelivr.net',
+            'https://fonts.googleapis.com',
+            "'unsafe-inline'"  # Bootstrap يحتاج هذا
+        ],
+        'font-src': ["'self'", 'https://fonts.gstatic.com', 'https://cdn.jsdelivr.net', 'data:'],
+        # [الإصلاح 1] السماح بتحميل الصور من ui-avatars
+        'img-src': ["'self'", 'data:', 'https://ui-avatars.com'],
+        # [الإصلاح 2] السماح للـ API ولـ Source Maps بالاتصال
+        'connect-src': ["'self'", 'https://cdn.jsdelivr.net']
+    }
+
+    talisman.init_app(
+        app,
+        force_https=is_production,
+        content_security_policy=csp,
+        permissions_policy={},
+        # في بيئة التطوير، قد لا نحتاج إلى فرض Nonce صارم لتسهيل العمل
+        content_security_policy_nonce_in=['script-src'] if is_production else []
+    )
+
+
+    _register_oauth_providers(oauth)
+
+def _configure_login_manager():
+    """Sets up Flask-Login configurations."""
+    login_manager.login_view = 'main.login_route'
+    login_manager.login_message = "الرجاء تسجيل الدخول للوصول إلى هذه الصفحة."
+    login_manager.login_message_category = "info"
+
+def _connect_to_redis(app: Flask):
+    """Establishes and pings the connection to Redis."""
+    global redis_client
+    try:
+        redis_url = os.getenv('REDIS_URL')
+        if not redis_url:
+            app.logger.warning("REDIS_URL not set. Redis features will be disabled.")
+            redis_client = None
+            return
+        redis_client = redis.from_url(redis_url, decode_responses=True)
+        redis_client.ping()
+        app.logger.info("Successfully connected to Redis.")
+    except Exception as e:
+        app.logger.warning(f"Could not connect to Redis. Reason: {e}. Redis features will be disabled.")
+        redis_client = None
+
+def _register_oauth_providers(oauth_instance: OAuth):
+    """Dynamically registers OAuth providers based on environment variables."""
+    google_id, google_secret = os.getenv('GOOGLE_CLIENT_ID'), os.getenv('GOOGLE_CLIENT_SECRET')
+    if google_id and google_secret:
+        oauth_instance.register(
+            name='google', client_id=google_id, client_secret=google_secret,
+            server_metadata_url='https://accounts.google.com/.well-known/openid-configuration',
+            client_kwargs={'scope': 'openid email profile'}
+        )
+
+    github_id, github_secret = os.getenv('GITHUB_CLIENT_ID'), os.getenv('GITHUB_CLIENT_SECRET')
+    if github_id and github_secret:
+        # [فحص 2026-12 — M7] استخدام المثيل الممرر بدلاً من المتغير العام oauth (كان يعمل بالمصادفة)
+        oauth_instance.register(
+            name='github', client_id=github_id, client_secret=github_secret,
+            access_token_url='https://github.com/login/oauth/access_token',
+            authorize_url='https://github.com/login/oauth/authorize',
+            api_base_url='https://api.github.com/',
+            client_kwargs={'scope': 'user:email read:user'}
+        )
+
+def _register_app_components(app: Flask):
+    """
+    Imports and registers models and blueprints.
+    This must be done inside the app context to avoid circular imports.
+    """
+    with app.app_context():
+        # Import models first so that routes can use them
+        from . import models
+
+        # Import route files which use the globally defined blueprints
+        from . import main_routes
+        from . import api_routes
+
+        app.register_blueprint(main_bp)
+        # الـ API يوثَّق بمفتاح X-API-Key (غير اعتمادي) فلا يخضع لـ CSRF — وإلا رُفضت كل نداءاته بـ 400
+        csrf.exempt(api_bp)
+        app.register_blueprint(api_bp)
+
+        # Set up the user loader for Flask-Login
+        @login_manager.user_loader
+        def load_user(user_id):
+            try:
+                return db.session.get(models.User, int(user_id))
+            except (ValueError, TypeError):
+                return None
+
+
+def _recover_orphaned_scans(app: Flask):
+    """
+    [فحص 2026-12 — نتيجة H9] عند بدء التشغيل: أي فحص عالق في running/queued من
+    تشغيل سابق (خيط مات / إعادة تشغيل) يُعلَّم 'error' حتى لا تبقى سجلات وهمية —
+    والنتائج الوسيطة المحفوظة تدريجياً تبقى متاحة في صفحة التقرير.
+    """
+    try:
+        with app.app_context():
+            from .models import Scan
+            affected = db.session.query(Scan).filter(Scan.status.in_(['running', 'queued'])).update(
+                {"status": "error"})
+            if affected:
+                db.session.commit()
+                app.logger.warning(f"Startup recovery: marked {affected} orphaned scan(s) as 'error'.")
+    except Exception as e:
+        app.logger.debug(f"Orphan scan recovery skipped: {e}")
