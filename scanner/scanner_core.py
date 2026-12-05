@@ -1,5 +1,3 @@
-# /scanner/scanner_core.py
-
 import json
 import logging
 import os
@@ -21,7 +19,7 @@ if not hasattr(pkgutil, 'ImpImporter'):
 
 from . import db, redis_client
 from .base_module import OOBInteractionManager
-from .models import Scan
+from .models import Scan, Vulnerability
 from .utils import clean_for_json
 from .scan_context import ScanContext
 
@@ -29,6 +27,10 @@ from .scan_context import ScanContext
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
 PAYLOADS_FILE = os.path.join(SCANNER_DIR, '..', 'payloads', 'payloads.json')
 SEVERITY_SCORES = {'Critical': 15, 'High': 10, 'Medium': 5, 'Low': 2, 'Info': 0}
+
+# [V8 — تقدير كمي] قيم CVSS تقريبية مشتقة من درجة الخطورة، تُرفق بكل ثغرة
+# (في RBVM والتقارير) إلى أن يُدمج حاسِب CVSS v3.1 كامل في موجة لاحقة.
+APPROX_CVSS_SCORES = {'Critical': 9.3, 'High': 7.5, 'Medium': 5.4, 'Low': 3.1, 'Info': 0.0}
 
 
 class _ScopedSession(requests.Session):
@@ -271,7 +273,7 @@ class EthicalSecurityScannerV7:
                 self.logger.warning("Abort signal detected. Finalizing scan immediately.")
                 self._finalize_scan()
             return status == 'aborted'
-        
+
         # Fallback to DB check if no Redis
         with self.app.app_context():
             scan = db.session.get(Scan, self.scan_id)
@@ -301,7 +303,7 @@ class EthicalSecurityScannerV7:
             with self.app.app_context():
                 scan = db.session.get(Scan, self.scan_id)
                 aborted = scan and scan.status == 'aborted'
-        
+
         if aborted:
             status = 'aborted'
             self.logger.warning("Finalizing as ABORTED.")
@@ -320,6 +322,8 @@ class EthicalSecurityScannerV7:
 
             final_data_json = json.dumps(clean_for_json(self.results))
             vuln_count = len(self.results.get('vulnerabilities', []))
+            # [V8 — RBVM] نسخة مجمّدة من النتائج لتفادي سباق البيانات أثناء الحفظ الجدولي
+            findings_snapshot = list(self.results.get('vulnerabilities', []))
 
         # التحديث في قاعدة البيانات (Atomic Update) مع إعادة المحاولة
         save_success = False
@@ -342,12 +346,49 @@ class EthicalSecurityScannerV7:
         if not save_success:
             self.logger.critical(f"[CRITICAL] Failed to save scan results to DB after 3 attempts! Scan ID: {self.scan_id}")
 
+        # [V8 — RBVM] استنساخ الثغرات إلى جدول vulnerability لإدارة المخاطر والتتبع.
+        # فشل آمن: أي خطأ هنا لا يمس تقرير JSON المحفوظ في scan.results.
+        if save_success:
+            self._persist_vulnerabilities(findings_snapshot)
+
         if redis_client:
             redis_client.hset(f"scan:{self.scan_id}", 'status', status)
             self._update_progress(100, f"Scan finalized. {vuln_count} findings found.")
 
         # Set the finalized flag to True
         self._finalized = True
+
+    def _persist_vulnerabilities(self, findings: List[dict]):
+        """[V8 — RBVM] حفظ الثغرات المكتشفة كصفوف قابلة للتتبع في جدول vulnerability.
+
+        كان التقرير يُحفظ JSON خاماً داخل scan.results وحسب؛ الآن كل ثغرة تُستنسخ
+        أيضاً كصف مستقل (name/severity/cwe/cvss/confidence/evidence) بدعم
+        first_seen/last_seen/status — أساس إدارة المخاطر والفروق الزمنية بين الفحوصات.
+        """
+        try:
+            with self.app.app_context():
+                try:
+                    # إعادة حفظ نظيفة (idempotent): نحذف صفوف هذا الفحص أولاً إن وُجدت
+                    Vulnerability.query.filter_by(scan_id=self.scan_id).delete()
+                    for f in findings:
+                        db.session.add(Vulnerability(
+                            name=str(f.get('name', 'Finding'))[:200],
+                            severity=str(f.get('severity', 'Info')),
+                            cwe=f.get('cwe'),
+                            description=str(f.get('description', '')),
+                            remediation=str(f.get('remediation', '')),
+                            evidence=json.dumps(clean_for_json(f.get('evidence', {})), ensure_ascii=False),
+                            cvss_score=f.get('cvss_score'),
+                            confidence=f.get('confidence'),
+                            scan_id=self.scan_id,
+                        ))
+                    db.session.commit()
+                    self.logger.info(f"RBVM: persisted {len(findings)} findings into the vulnerability table.")
+                except Exception:
+                    db.session.rollback()
+                    raise
+        except Exception as e:
+            self.logger.error(f"RBVM persist failed (JSON report remains intact): {e}")
 
     def _finalize_passive(self):
         """[فحص 2026-12] يمنح المراقبين السلبيين قراراً نهائياً بعد اكتمال الفحص
@@ -360,8 +401,13 @@ class EthicalSecurityScannerV7:
                 except Exception as e:
                     self.logger.error(f"Passive finalize failed for {type(p_mod).__name__}: {e}")
 
-    def add_vulnerability(self, name, severity, description, cwe, remediation, evidence, cve=None):
-        """تسجيل الثغرة داخل الذاكرة مع منع التكرار."""
+    def add_vulnerability(self, name, severity, description, cwe, remediation, evidence, cve=None, confidence=None):
+        """تسجيل الثغرة داخل الذاكرة مع منع التكرار.
+
+        [V8] معلمة confidence اختيارية (0..1): يقين الوحدة بكشفها. عند غيابها
+        يُقدَّر من اسم الثغرة (مؤكد/OOB = 0.95، محتمل = 0.55، كشف سلبِي = 0.75).
+        وتُرفق قيمة cvss_score تقريبية بكل نتيجة لتغذية RBVM والتقارير كمياً.
+        """
         with self.vulnerability_lock:
             # بناء مفتاح فريد يعتمد على الاسم والمكان
             url_key = evidence.get('url', evidence.get('vulnerable_url', ''))
@@ -376,10 +422,28 @@ class EthicalSecurityScannerV7:
             self.results['vulnerabilities'].append({
                 'name': name, 'severity': severity, 'description': description,
                 'cwe': cwe, 'remediation': remediation, 'evidence': evidence, 'cve': cve,
+                'confidence': round(float(confidence if confidence is not None else self._estimate_confidence(name)), 2),
+                'cvss_score': APPROX_CVSS_SCORES.get(severity, 0.0),
                 'detected_at': datetime.now().isoformat()
             })
             self.results['risk_score'] += SEVERITY_SCORES.get(severity, 0)
             if redis_client: redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
+
+    @staticmethod
+    def _estimate_confidence(name: str) -> float:
+        """[V8] تقدير يقين الكشف من اسم الثغرة حين لا تمرر الوحدة قيمة صريحة.
+
+        المسميات في قاعدة الشيفرة تتبع اصطلاحاً ثابتاً (Confirmed/OOB للقطعيات،
+        Potential للمؤشرات الوقتية...) فنستثمره بدون لمس أي وحدة قائمة.
+        """
+        n = (name or '').lower()
+        if 'confirmed' in n or 'interaction' in n or 'blind' in n:
+            return 0.95
+        if 'potential' in n or 'possible' in n or 'suspected' in n or 'time-based' in n:
+            return 0.6
+        if 'detected' in n or 'missing' in n or 'enabled' in n or 'exposed' in n or 'revealed' in n or 'weak' in n:
+            return 0.75
+        return 0.8
 
     def _update_progress(self, progress: int, message: str):
         if not redis_client: return
