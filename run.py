@@ -12,7 +12,9 @@ import sys
 from scanner import create_app
 
 # --- تهيئة التطبيق ---
-os.environ['REDIS_URL'] = 'redis://localhost:6379'
+# [إصلاح M1 — فحص 2026-12] حُذف فرض REDIS_URL يدوياً: كان يطغى على .env ويربط
+# المنصة بـ Redis محلي قد لا يكون موجوداً. الآن يُحترم المتغير/الملف كما هو،
+# والمنصة تعمل بدون Redis (تحت الذاكرة) إن غاب.
 app = create_app()
 
 # --- قسم التشغيل الرئيسي ---

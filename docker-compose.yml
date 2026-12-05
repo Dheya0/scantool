@@ -1,0 +1,16 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+  scanner:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "5003:5003"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      FLASK_SECRET_KEY: change-me-in-production
+      # OOB_URL: https://oast.pro     # اختياري: تفاعلات خارج النطاق
+    depends_on:
+      - redis
