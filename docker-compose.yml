@@ -1,0 +1,35 @@
+# ============================================================
+# تشغيل كامل: التطبيق + Redis (طابور التقدم/الإيقاف + حدود المعدل)
+#   docker compose up --build
+#   http://127.0.0.1:5003
+# ============================================================
+services:
+  scanner:
+    build: .
+    container_name: ethical-scanner
+    ports:
+      - "5003:5003"
+    environment:
+      FLASK_ENV: production
+      REDIS_URL: redis://redis:6379/0
+      # انسخ قيمك من .env هنا أو استخدم env_file:
+      # env_file: .env
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      - scanner_instance:/app/instance
+
+  redis:
+    image: redis:7-alpine
+    container_name: ethical-scanner-redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  scanner_instance:
