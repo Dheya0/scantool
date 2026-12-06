@@ -27,6 +27,7 @@ WAVE1_MODULES = [
     'OpenRedirectModule',
     'ParameterMiningModule',
     'RaceConditionModule',
+    'ModernAttackSurfaceModule',
 ]
 
 CORE_MODULES = [
