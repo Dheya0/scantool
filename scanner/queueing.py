@@ -110,10 +110,13 @@ def get_scan_queue() -> Queue:
 def enqueue_scan(scan_id: str, target_url: str, owner: str, options: Dict[str, Any]):
     """Encrypt options, create scan state, then enqueue one durable RQ job."""
     connection = _redis()
-    encrypted = encrypt_scan_options(options)
+    job_options = dict(options)
+    job_options["rate_limit_tenant"] = str(owner)
+    encrypted = encrypt_scan_options(job_options)
     key = payload_key(scan_id)
     queue = get_scan_queue()
-    timeout = int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "5400"))
+    # get_scan_queue() validates the required persistence/cleanup headroom.
+    timeout = int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "6000"))
 
     try:
         pipe = connection.pipeline()
@@ -129,6 +132,9 @@ def enqueue_scan(scan_id: str, target_url: str, owner: str, options: Dict[str, A
             "network_operations": 0,
             "max_network_operations": int(options.get("max_network_operations", 2000)),
             "max_duration_seconds": int(options.get("max_duration_seconds", 3600)),
+            "network_rate_per_second": float(os.getenv("SCAN_DEFAULT_NETWORK_RATE_PER_SECOND", "5")),
+            "network_rate_burst": int(os.getenv("SCAN_NETWORK_RATE_BURST", "10")),
+            "rate_limit_waits": 0,
             "resource_budget_exhausted": "",
             "vulnerabilities_found": 0,
             "errors_encountered": 0,
