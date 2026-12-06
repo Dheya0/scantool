@@ -305,18 +305,79 @@ def _ensure_database_tables(app: Flask):
 
 
 def _recover_orphaned_scans(app: Flask):
+    """Reconcile scan rows with durable RQ jobs on web-process startup.
+
+    Worker processes must never mark queued/running jobs as orphaned. The web
+    process also fails closed: when Redis is unavailable it does not rewrite
+    scan states because it cannot prove that the durable job is absent.
     """
-    [فحص 2026-12 — نتيجة H9] عند بدء التشغيل: أي فحص عالق في running/queued من
-    تشغيل سابق (خيط مات / إعادة تشغيل) يُعلَّم 'error' حتى لا تبقى سجلات وهمية —
-    والنتائج الوسيطة المحفوظة تدريجياً تبقى متاحة في صفحة التقرير.
-    """
+    if os.getenv("SCANNER_ROLE", "web").strip().lower() == "worker":
+        return
+    if redis_client is None:
+        app.logger.warning("Scan recovery skipped: Redis is unavailable; job ownership cannot be verified.")
+        return
+
     try:
+        from rq import Queue
+
+        queue = Queue(
+            name=os.getenv("SCAN_QUEUE_NAME", "scans"),
+            connection=redis_client,
+        )
         with app.app_context():
             from .models import Scan
-            affected = db.session.query(Scan).filter(Scan.status.in_(['running', 'queued'])).update(
-                {"status": "error"})
-            if affected:
+
+            candidates = db.session.query(Scan).filter(
+                Scan.status.in_(["queued", "running"])
+            ).all()
+            recovered = 0
+            active_statuses = {"queued", "started", "deferred", "scheduled"}
+
+            for scan in candidates:
+                job = queue.fetch_job(scan.id)
+                job_status = None
+                if job is not None:
+                    try:
+                        job_status = job.get_status(refresh=True)
+                    except Exception:
+                        app.logger.exception("Unable to inspect RQ job for scan %s", scan.id)
+
+                if job_status in active_statuses:
+                    continue
+
+                # No RQ job, a failed/stopped job, or a finished job whose scan
+                # row was never finalized means the row is stale.
+                scan.status = "error"
+                if not scan.results:
+                    scan.results = json.dumps({
+                        "scan_id": scan.id,
+                        "target": scan.target_url,
+                        "scan_time": datetime.now(timezone.utc).isoformat(),
+                        "vulnerabilities": [],
+                        "risk_score": 0,
+                        "scan_stats": {
+                            "status": "error",
+                            "recovery_reason": "No active durable worker job was found at startup.",
+                        },
+                    })
+                redis_client.hset(f"scan:{scan.id}", mapping={
+                    "status": "error",
+                    "phase": "Recovered After Worker Interruption",
+                })
+                redis_client.rpush(
+                    f"scan_log:{scan.id}",
+                    "[RECOVERY] No active durable worker job was found; scan marked as error."
+                )
+                redis_client.ltrim(f"scan_log:{scan.id}", -200, -1)
+                recovered += 1
+
+            if recovered:
                 db.session.commit()
-                app.logger.warning(f"Startup recovery: marked {affected} orphaned scan(s) as 'error'.")
-    except Exception as e:
-        app.logger.debug(f"Orphan scan recovery skipped: {e}")
+                app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
+    except Exception as exc:
+        app.logger.exception("Durable scan recovery failed: %s", exc)
+        try:
+            with app.app_context():
+                db.session.rollback()
+        except Exception:
+            pass
