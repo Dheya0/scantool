@@ -314,6 +314,8 @@ class UniversalCrawlerModule(ScannerModule):
                     parsed.scheme,
                     "http",
                 )
+                if not self.context.consume_network_operation("crawler_http"):
+                    return None, ""
                 async with session.get(
                     current_url,
                     allow_redirects=False,
