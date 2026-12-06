@@ -398,6 +398,7 @@ class EthicalSecurityScannerV7:
                     if self._cancel_event.is_set():
                         break
 
+            self._check_resource_time_budget()
             if self._is_abort_requested():
                 terminal_status = "aborted"
             elif self._fatal_error is not None or self._module_failures:
@@ -512,9 +513,15 @@ class EthicalSecurityScannerV7:
                 # _execute_module contains its own exception boundary.
                 future.result()
         except FuturesTimeoutError as exc:
-            self._fatal_error = exc
+            if self.remaining_scan_seconds() <= 0:
+                self._check_resource_time_budget()
+            if self._fatal_error is None:
+                self._fatal_error = exc
             self._cancel_event.set()
-            self.logger.error("Phase %s exceeded its 900-second timeout.", phase_name)
+            self.logger.error(
+                "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
+                phase_name,
+            )
             for future in futures:
                 if not future.done():
                     future.cancel()
