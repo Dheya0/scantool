@@ -10,7 +10,6 @@ import logging
 import os
 import random
 import secrets
-import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -37,6 +36,7 @@ from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
 from .models import Scan, User
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
+from .queueing import enqueue_scan, cancel_queued_scan, ScanQueueError
 from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
                     logger, send_password_reset_email, confirm_token,
                     send_confirmation_email, validate_scan_options)
@@ -353,38 +353,47 @@ def reset_password_route(token):
 @login_required
 @limiter.limit("5 per 10 minutes")
 def scan_route():
-
-
     try:
         options = validate_scan_options(request.form)
         target_url = options['target_url']
-    except ValueError as e:
-        flash(str(e), "danger")
+    except ValueError as exc:
+        flash(str(exc), "danger")
         return redirect(url_for('main.index_route'))
 
+    scan_id = str(uuid.uuid4())
     try:
-        scan_id = str(uuid.uuid4())
-        new_scan = Scan(id=scan_id, target_url=target_url, user_id=current_user.id, status='queued')
+        new_scan = Scan(
+            id=scan_id,
+            target_url=target_url,
+            user_id=current_user.id,
+            status='queued'
+        )
         db.session.add(new_scan)
         db.session.commit()
 
-        app_instance = current_app._get_current_object()
-        scanner = EthicalSecurityScannerV7(app_instance, target_url, scan_id, options)
+        # Scan execution is owned by the durable RQ worker, never by a Flask
+        # request/daemon thread. Secrets in options are Fernet-encrypted in Redis.
+        enqueue_scan(scan_id, target_url, current_user.username, options)
 
-        scan_thread = threading.Thread(
-            target=scanner.start,
-            name=f"ScannerThread-{scan_id[:8]}",
-            daemon=True
-        )
-        scan_thread.start()
-
-        flash(f"تم بدء الفحص بنجاح للهدف: {target_url}", "success")
+        flash(f"تم إرسال الفحص إلى طابور التنفيذ: {target_url}", "success")
         return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
 
-    except Exception as e:
+    except ScanQueueError as exc:
         db.session.rollback()
-        logger.critical(f"فشل بدء الفحص لـ {target_url}: {e}", exc_info=True)
-        flash("حدث خطأ غير متوقع أثناء تهيئة الفحص.", "danger")
+        scan = db.session.get(Scan, scan_id)
+        if scan:
+            scan.status = 'error'
+            db.session.commit()
+        logger.error("Unable to queue scan %s: %s", scan_id, exc)
+        flash(
+            "تعذر إرسال الفحص إلى عامل التنفيذ. تحقق من Redis ومفتاح تشفير مهام الفحص.",
+            "danger"
+        )
+        return redirect(url_for('main.index_route'))
+    except Exception as exc:
+        db.session.rollback()
+        logger.critical("Failed to create scan %s for %s: %s", scan_id, target_url, exc, exc_info=True)
+        flash("حدث خطأ غير متوقع أثناء إنشاء مهمة الفحص.", "danger")
         return redirect(url_for('main.index_route'))
 
 
@@ -437,22 +446,42 @@ def scan_status_route(scan_id):
 @main_bp.route('/abort_scan/<scan_id>', methods=['POST'])
 @login_required
 def abort_scan_route(scan_id):
-    """يرسل إشارة إيقاف عبر Redis ويترك المحرك يتولى حفظ البيانات المكتشفة."""
+    """Cancel a queued job immediately or signal cooperative cancellation to a running worker."""
     scan = db.session.get(Scan, scan_id)
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error'}), 403
 
-    # [إصلاح حاسم] لا نغير حالة قاعدة البيانات هنا!
-    # نكتفي بإرسال الإشارة لـ Redis، والمحرك (Thread) هو من سيحفظ النتائج ويغير الحالة في قاعدة البيانات.
-    if redis_client:
-        redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
-        redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Abort signal sent. Finalizing collected data...")
-        return jsonify({'status': 'success'})
+    if scan.status in ('completed', 'error', 'aborted'):
+        return jsonify({'status': 'already_finished', 'scan_status': scan.status}), 409
 
-    else:
-        scan.status = 'aborted'
-        db.session.commit()
-        return jsonify({'status': 'success'})
+    if redis_client is None:
+        return jsonify({'status': 'error', 'message': 'Queue service unavailable.'}), 503
+
+    try:
+        cancelled_before_start = cancel_queued_scan(scan_id)
+        if cancelled_before_start:
+            scan.status = 'aborted'
+            scan.results = json.dumps({
+                'scan_id': scan_id,
+                'target': scan.target_url,
+                'scan_time': datetime.now(timezone.utc).isoformat(),
+                'vulnerabilities': [],
+                'risk_score': 0,
+                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+            })
+            db.session.commit()
+            return jsonify({'status': 'success', 'scan_status': 'aborted'})
+
+        redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
+        redis_client.rpush(
+            f"scan_log:{scan_id}",
+            "[USER ACTION] Cooperative cancellation requested; worker will persist collected results."
+        )
+        redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+        return jsonify({'status': 'success', 'scan_status': 'aborting'})
+    except Exception as exc:
+        current_app.logger.exception("Unable to abort scan %s: %s", scan_id, exc)
+        return jsonify({'status': 'error', 'message': 'Unable to request scan cancellation.'}), 503
 
 
 @main_bp.route('/results/<scan_id>')
@@ -537,7 +566,7 @@ def scan_progress_route(scan_id):
     scan = db.session.execute(db.select(Scan).filter_by(id=scan_id, user_id=current_user.id)).scalar_one_or_none()
     if not scan: abort(404)
 
-    if scan.status in ['completed', 'error']:
+    if scan.status in ['completed', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
     return render_template('scan_progress.html', scan_id=scan_id, target_url=scan.target_url)
