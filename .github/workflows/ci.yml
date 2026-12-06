@@ -130,6 +130,46 @@ jobs:
           docker compose exec -T scanner flask --app run.py db current
           docker compose exec -T scanner-worker python -c "import os, redis; from rq import Worker; c=redis.Redis.from_url(os.environ['REDIS_URL']); workers=Worker.all(connection=c); assert workers, 'No RQ worker registered'; print('RQ worker(s):', ', '.join(w.name for w in workers))"
 
+      - name: Execute a real job through the separate RQ worker
+        run: |
+          docker compose exec -T scanner python - <<'PY'
+          import time
+          import uuid
+          from rq.job import JobStatus
+          from scanner.queueing import get_scan_queue
+
+          nonce = uuid.uuid4().hex
+          queue = get_scan_queue()
+          job = queue.enqueue_call(
+              func="scanner.tasks.run_worker_health_check",
+              args=(nonce,),
+              timeout=60,
+              result_ttl=120,
+              failure_ttl=120,
+          )
+
+          deadline = time.monotonic() + 45
+          while time.monotonic() < deadline:
+              status = job.get_status(refresh=True)
+              status_value = getattr(status, "value", str(status)).lower()
+              if status_value == "finished":
+                  result = job.return_value()
+                  expected = {
+                      "nonce": nonce,
+                      "status": "ok",
+                      "database": "ok",
+                      "redis": "ok",
+                  }
+                  assert result == expected, result
+                  print("Separate RQ worker executed successfully:", result)
+                  break
+              if status_value == "failed":
+                  raise RuntimeError(job.exc_info or "RQ health job failed")
+              time.sleep(0.25)
+          else:
+              raise TimeoutError("Separate RQ worker did not finish the health job within 45 seconds")
+          PY
+
       - name: Collect service status on failure
         if: failure()
         run: |
