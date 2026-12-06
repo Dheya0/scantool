@@ -204,7 +204,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         )
         hard_duration = min(
             max(int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")), 60),
-            86400,
+            86100,
         )
         default_network_ops = min(
             max(int(os.getenv("SCAN_DEFAULT_MAX_NETWORK_OPERATIONS", "2000")), 1),
