@@ -327,3 +327,17 @@ def test_distributed_buckets_do_not_share_tokens_between_different_tenants_and_t
     finally:
         connection.delete(*(first_keys + second_keys))
         connection.close()
+
+
+def test_user_cancellation_blocks_the_next_direct_network_operation(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch, max_operations=100)
+
+    def request_abort():
+        scanner._cancel_event.set()
+        return True
+
+    scanner._is_abort_requested = request_abort
+
+    assert scanner.consume_network_operation("crawler_http") is False
+    assert scanner._cancel_event.is_set()
+    assert scanner._network_operations == 0
