@@ -358,7 +358,7 @@ def _recover_orphaned_scans(app: Flask):
         return
 
     try:
-        from .queueing import get_scan_queue, payload_key
+        from .queueing import get_scan_queue, payload_key, rq_status_value
 
         queue = get_scan_queue()
         with app.app_context():
@@ -376,7 +376,7 @@ def _recover_orphaned_scans(app: Flask):
                 job_status = None
                 if job is not None:
                     try:
-                        job_status = job.get_status(refresh=True)
+                        job_status = rq_status_value(job.get_status(refresh=True))
                     except Exception:
                         app.logger.exception("Unable to inspect RQ job for scan %s", scan.id)
 
