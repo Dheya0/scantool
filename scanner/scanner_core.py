@@ -1044,6 +1044,12 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to stop per-job resource monitor.")
 
+        # Defense in depth: never retain browser request bodies after scan termination.
+        try:
+            self.clear_browser_replay_forms()
+        except Exception:
+            self.logger.exception("Unable to clear transient browser replay data during finalization.")
+
         self._finalize_passive()
 
         if self._is_abort_requested():

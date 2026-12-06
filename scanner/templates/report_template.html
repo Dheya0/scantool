@@ -191,7 +191,7 @@
 
     {% set workflow_summary = results.context.get('browser_workflow_summary', {}) %}
     {% set workflow_graph = results.context.get('browser_workflow_graph', {}) %}
-    {% if workflow_summary.get('flow_count', 0) > 0 %}
+    {% if workflow_summary.get('flow_count', 0) > 0 or workflow_summary.get('browser_session_count', 0) > 0 %}
     <div class="page-break"></div>
     <section id="browser-workflows">
         <h2 class="section-title">
@@ -249,6 +249,38 @@
             {% endfor %}
             </tbody>
         </table>
+        {% endif %}
+
+        {% if workflow_graph.get('browser_sessions') %}
+        <h3>{% if lang == 'ar' %}رحلات التنقل بين صفحات الجلسة{% else %}Cross-page Browser Session Journeys{% endif %}</h3>
+        <p class="workflow-note">
+            {% if lang == 'ar' %}
+            يربط هذا القسم تنقلات الصفحة بطلبات API عبر معرّف تحميل الوثيقة المرصود. العلاقة وصفية ولا تثبت السببية.
+            {% else %}
+            This section associates page navigations with API requests through the observed document loader. The relationship is descriptive and does not prove causality.
+            {% endif %}
+        </p>
+        {% for session in workflow_graph.browser_sessions[:10] %}
+        <h4>{% if lang == 'ar' %}جلسة متصفح{% else %}Browser session{% endif %} {{ loop.index }}</h4>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}من{% else %}From{% endif %}</th>
+                <th>{% if lang == 'ar' %}إلى{% else %}To{% endif %}</th>
+                <th>{% if lang == 'ar' %}طلبات API{% else %}API requests{% endif %}</th>
+                <th>{% if lang == 'ar' %}تغيّر حالة مرصود{% else %}State-changing observations{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for step in session.page_steps %}
+                <tr>
+                    <td>{{ step.from_page or '—' }}</td>
+                    <td>{{ step.to_page }}</td>
+                    <td>{{ step.api_request_count }}</td>
+                    <td>{{ step.state_changing_api_observations }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endfor %}
         {% endif %}
     </section>
     {% endif %}

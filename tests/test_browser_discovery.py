@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
 from scanner.modules.AdaptiveBehaviorModule import AdaptiveBehaviorModule
+from scanner.scan_context import ScanContext
+from scanner.scanner_core import EthicalSecurityScannerV7
+import threading
 
 
 class FakeCrawlerContext:
@@ -15,6 +18,7 @@ class FakeCrawlerContext:
             "forms_found": [],
             "apis_found": set(),
         }
+        self.target_url = "https://app.example.test/"
         self._browser_replay_forms = []
 
     def get_shared_data(self, key, default=None):
@@ -61,6 +65,11 @@ def make_crawler(shared=None):
     crawler.forms_found = crawler.context.get_shared_data("forms_found", [])
     crawler.apis_found = crawler.context.get_shared_data("apis_found", set())
     crawler._is_valid_target = crawler.context.is_in_scope
+    crawler._browser_inflight_requests = {}
+    crawler._browser_observation_sequence = 0
+    crawler._browser_session_id = "scan-session-test"
+    crawler._browser_frame_pages = {}
+    crawler._browser_frame_loaders = {}
     crawler._browser_inflight_requests = {}
     crawler._browser_observation_sequence = 0
     crawler._normalize_url = lambda value, _base: value
@@ -276,3 +285,99 @@ def test_correlates_response_events_across_separate_performance_log_drains():
     assert "email=%5BREDACTED%5D" in observation["url"]
     assert "private%40example.test" not in str(crawler.context.shared)
     assert "topsecret" not in str(crawler.context.shared)
+
+
+def test_records_cross_page_and_same_document_navigation_within_one_session():
+    crawler = make_crawler()
+    first = FakeBrowserDriver([{
+        "method": "Page.frameNavigated",
+        "params": {
+            "timestamp": 1.0,
+            "frame": {
+                "id": "main-frame",
+                "loaderId": "loader-login",
+                "url": "https://app.example.test/login?access_token=super-secret",
+            },
+        },
+    }])
+    crawler._extract_network_logs(first, "https://app.example.test/")
+
+    second = FakeBrowserDriver([
+        {
+            "method": "Page.frameNavigated",
+            "params": {
+                "timestamp": 2.0,
+                "frame": {
+                    "id": "main-frame",
+                    "loaderId": "loader-dashboard",
+                    "url": "https://app.example.test/dashboard",
+                },
+            },
+        },
+        {
+            "method": "Page.navigatedWithinDocument",
+            "params": {
+                "timestamp": 2.5,
+                "frameId": "main-frame",
+                "url": "https://app.example.test/dashboard?tab=activity",
+            },
+        },
+    ])
+    crawler._extract_network_logs(second, "https://app.example.test/")
+
+    events = crawler.context.shared["browser_navigation_events"]
+    assert [item["event_type"] for item in events] == ["document", "document", "same_document"]
+    assert events[0]["from_page"] == ""
+    assert events[1]["from_page"].endswith("/login?access_token=%5BREDACTED%5D")
+    assert events[1]["to_page"].endswith("/dashboard")
+    assert events[2]["from_page"].endswith("/dashboard")
+    assert events[2]["to_page"].endswith("/dashboard?tab=activity")
+    assert events[2]["loader_id"] == "loader-dashboard"
+    assert len({item["browser_session_id"] for item in events}) == 1
+    assert "super-secret" not in str(events)
+
+
+def test_ignores_out_of_scope_main_frame_navigation():
+    crawler = make_crawler()
+    driver = FakeBrowserDriver([{
+        "method": "Page.frameNavigated",
+        "params": {
+            "frame": {
+                "id": "main-frame",
+                "loaderId": "external-loader",
+                "url": "https://outside.example.org/landing",
+            },
+        },
+    }])
+
+    crawler._extract_network_logs(driver, "https://app.example.test/")
+
+    assert crawler.context.shared.get("browser_navigation_events", []) == []
+
+
+def test_scan_context_transient_replay_store_delegates_to_scanner_engine():
+    class ScannerStub:
+        def __init__(self):
+            self.results = {"context": {}}
+            self._browser_replay_forms = []
+            self._browser_replay_forms_lock = threading.Lock()
+
+        def add_browser_replay_form(self, form):
+            return EthicalSecurityScannerV7.add_browser_replay_form(self, form)
+
+        def get_browser_replay_forms(self):
+            return EthicalSecurityScannerV7.get_browser_replay_forms(self)
+
+        def clear_browser_replay_forms(self):
+            EthicalSecurityScannerV7.clear_browser_replay_forms(self)
+
+    scanner = ScannerStub()
+    context = ScanContext(scanner)
+    assert context.add_browser_replay_form({
+        "url": "https://app.example.test/api/items",
+        "method": "post",
+        "body_content_type": "application/json",
+    })
+    assert len(context.browser_replay_forms) == 1
+    context.clear_browser_replay_forms()
+    assert scanner._browser_replay_forms == []

@@ -123,3 +123,113 @@ def test_empty_browser_observations_still_clear_transient_replay_data():
 
     assert context.data["browser_workflow_summary"]["flow_count"] == 0
     assert context.transient_cleared is True
+
+
+
+def navigation(index, session, frame, loader, source, destination, kind="document"):
+    return {
+        "sequence_index": index,
+        "timestamp": float(index),
+        "browser_session_id": session,
+        "frame_id": frame,
+        "loader_id": loader,
+        "from_page": source,
+        "to_page": destination,
+        "event_type": kind,
+        "relationship": "observed_navigation",
+        "causality_proven": False,
+    }
+
+
+def test_reconstructs_cross_page_journey_and_correlates_api_requests_by_loader():
+    observations = [
+        observation(
+            2, "GET", "https://app.example.test/api/me", 200,
+            browser_session_id="session-a", frame_id="main-frame", loader_id="loader-dashboard",
+        ),
+        observation(
+            4, "POST", "https://app.example.test/api/preferences", 204,
+            browser_session_id="session-a", frame_id="main-frame", loader_id="loader-dashboard",
+        ),
+        observation(
+            8, "GET", "https://app.example.test/api/reports", 200,
+            browser_session_id="session-a", frame_id="main-frame", loader_id="loader-reports",
+        ),
+        observation(
+            12, "GET", "https://app.example.test/api/me", 200,
+            browser_session_id="session-b", frame_id="main-frame", loader_id="loader-dashboard",
+        ),
+    ]
+    navigation_events = [
+        navigation(1, "session-a", "main-frame", "loader-login", "", "https://app.example.test/login"),
+        navigation(3, "session-a", "main-frame", "loader-dashboard", "https://app.example.test/login", "https://app.example.test/dashboard"),
+        navigation(7, "session-a", "main-frame", "loader-reports", "https://app.example.test/dashboard", "https://app.example.test/reports"),
+        navigation(11, "session-b", "main-frame", "loader-dashboard", "", "https://app.example.test/dashboard"),
+    ]
+    context = WorkflowContext(observations, forms=[{
+        "source": "browser_network",
+        "url": "https://app.example.test/api/preferences",
+        "method": "post",
+        "source_page": "https://app.example.test/dashboard",
+        "inputs": [{"name": "theme", "type": "api_json"}],
+        "values_redacted": True,
+    }])
+    context.data["browser_navigation_events"] = navigation_events
+
+    make_module(context).run()
+
+    summary = context.data["browser_workflow_summary"]
+    graph = context.data["browser_workflow_graph"]
+    assert summary["browser_session_count"] == 2
+    assert summary["page_navigation_events"] == 4
+    assert summary["cross_page_transition_count"] == 2
+    assert summary["cross_page_session_journeys"] == 2
+
+    session_a = next(item for item in graph["browser_sessions"] if item["browser_session_id"] == "session-a")
+    assert [step["to_page"] for step in session_a["page_steps"]] == [
+        "/login", "/dashboard", "/reports"
+    ]
+    dashboard_step = next(step for step in session_a["page_steps"] if step["to_page"] == "/dashboard")
+    assert dashboard_step["api_request_count"] == 2
+    assert dashboard_step["state_changing_api_observations"] == 1
+    reports_step = next(step for step in session_a["page_steps"] if step["to_page"] == "/reports")
+    assert reports_step["api_request_count"] == 1
+
+    edges = {(item["from_page"], item["to_page"]) for item in graph["page_navigation_edges"]}
+    assert edges == {("/login", "/dashboard"), ("/dashboard", "/reports")}
+    assert all(item["causality_proven"] is False for item in graph["browser_sessions"])
+    assert context.transient_cleared is True
+
+
+def test_browser_workflow_analysis_never_merges_two_browser_sessions():
+    events = [
+        navigation(1, "browser-a", "same-frame", "loader-1", "", "https://app.example.test/home"),
+        navigation(2, "browser-b", "same-frame", "loader-1", "", "https://app.example.test/home"),
+        navigation(3, "browser-a", "same-frame", "loader-2", "https://app.example.test/home", "https://app.example.test/account"),
+        navigation(4, "browser-b", "same-frame", "loader-2", "https://app.example.test/home", "https://app.example.test/settings"),
+    ]
+    context = WorkflowContext([])
+    context.data["browser_navigation_events"] = events
+
+    make_module(context).run()
+
+    journeys = context.data["browser_workflow_graph"]["browser_sessions"]
+    assert len(journeys) == 2
+    assert {item["browser_session_id"] for item in journeys} == {"browser-a", "browser-b"}
+    assert {step["to_page"] for journey in journeys for step in journey["page_steps"]} == {
+        "/home", "/account", "/settings"
+    }
+
+
+def test_page_navigation_edges_are_observations_not_causal_claims():
+    context = WorkflowContext([])
+    context.data["browser_navigation_events"] = [
+        navigation(1, "session", "frame", "one", "", "https://app.example.test/a"),
+        navigation(2, "session", "frame", "two", "https://app.example.test/a", "https://app.example.test/b"),
+    ]
+
+    make_module(context).run()
+
+    edge = context.data["browser_workflow_graph"]["page_navigation_edges"][0]
+    assert edge["relationship"] == "observed_navigation_only"
+    assert edge["causality_proven"] is False

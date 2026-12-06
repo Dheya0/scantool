@@ -59,9 +59,21 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         transitions = [
             item for item in transitions if isinstance(item, dict)
         ] if isinstance(transitions, list) else []
+        raw_navigation_events = self.context.get_shared_data("browser_navigation_events", [])
+        navigation_events = [
+            item for item in raw_navigation_events if isinstance(item, dict)
+        ] if isinstance(raw_navigation_events, list) else []
 
         ordered = sorted(
             observations,
+            key=lambda item: (
+                int(item.get("sequence_index", 0) or 0),
+                float(item.get("timestamp", 0.0) or 0.0),
+            ),
+        )
+
+        navigation_events = sorted(
+            navigation_events,
             key=lambda item: (
                 int(item.get("sequence_index", 0) or 0),
                 float(item.get("timestamp", 0.0) or 0.0),
@@ -115,7 +127,7 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         flows = []
         edge_counts = defaultdict(int)
         flow_step_count = 0
-        for (source_page, frame_id, loader_id), items in list(grouped.items())[: self.MAX_FLOWS]:
+        for (browser_session_id, source_page, frame_id, loader_id), items in list(grouped.items())[: self.MAX_FLOWS]:
             steps = []
             previous_endpoint = None
             for item in items[: self.MAX_STEPS_PER_FLOW]:
@@ -150,10 +162,11 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
 
             if not steps:
                 continue
-            flow_identity = f"{source_page}|{frame_id}|{loader_id}"
+            flow_identity = f"{browser_session_id}|{source_page}|{frame_id}|{loader_id}"
             flow_id = hashlib.sha256(flow_identity.encode("utf-8")).hexdigest()[:16]
             flows.append({
                 "id": flow_id,
+                "browser_session_id": browser_session_id,
                 "source_page": source_page,
                 "frame_id": frame_id if frame_id != "unknown-frame" else "",
                 "step_count": len(steps),
@@ -220,6 +233,85 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
             for route, item in sorted(dom_index.items())
         ]
 
+        requests_by_loader = defaultdict(list)
+        for item in ordered:
+            session_id = str(item.get("browser_session_id") or "legacy-session")[:80]
+            frame_id = str(item.get("frame_id") or "unknown-frame")[:160]
+            loader_id = str(item.get("loader_id") or "")
+            requests_by_loader[(session_id, frame_id, loader_id)].append(item)
+
+        journeys_by_session_frame = defaultdict(list)
+        page_edge_counts = defaultdict(lambda: {"count": 0, "event_types": set()})
+        for event in navigation_events:
+            session_id = str(event.get("browser_session_id") or "legacy-session")[:80]
+            frame_id = str(event.get("frame_id") or "unknown-frame")[:160]
+            journeys_by_session_frame[(session_id, frame_id)].append(event)
+
+            source_route = self._route(event.get("from_page") or "") if event.get("from_page") else ""
+            destination_route = self._route(event.get("to_page") or "")
+            if source_route and destination_route and source_route != destination_route:
+                edge = page_edge_counts[(source_route, destination_route)]
+                edge["count"] += 1
+                edge["event_types"].add(str(event.get("event_type") or "unknown"))
+
+        browser_sessions = []
+        for (session_id, frame_id), events in list(journeys_by_session_frame.items())[: self.MAX_FLOWS]:
+            page_steps = []
+            for event in events[: self.MAX_STEPS_PER_FLOW]:
+                loader_id = str(event.get("loader_id") or "")
+                linked_requests = requests_by_loader.get((session_id, frame_id, loader_id), [])
+                api_endpoints = sorted({
+                    self._endpoint_key(
+                        item.get("method", "GET"),
+                        self._route(item.get("url") or ""),
+                    )
+                    for item in linked_requests
+                })
+                mutating_count = sum(
+                    1 for item in linked_requests
+                    if str(item.get("method") or "GET").upper() in self.STATE_CHANGING_METHODS
+                )
+                failed_count = sum(1 for item in linked_requests if item.get("failed"))
+                source_page = self._route(event.get("from_page") or "") if event.get("from_page") else ""
+                destination_page = self._route(event.get("to_page") or "")
+                page_steps.append({
+                    "sequence_index": int(event.get("sequence_index", 0) or 0),
+                    "from_page": source_page,
+                    "to_page": destination_page,
+                    "from_url": str(event.get("from_page") or ""),
+                    "to_url": str(event.get("to_page") or ""),
+                    "event_type": str(event.get("event_type") or "unknown")[:40],
+                    "loader_id": loader_id,
+                    "api_request_count": len(linked_requests),
+                    "unique_api_endpoints": api_endpoints[:40],
+                    "state_changing_api_observations": mutating_count,
+                    "failed_api_observations": failed_count,
+                    "relationship": "observed_navigation_and_loader_correlation",
+                    "causality_proven": False,
+                })
+            if page_steps:
+                browser_sessions.append({
+                    "browser_session_id": session_id,
+                    "frame_id": frame_id,
+                    "navigation_count": len(page_steps),
+                    "page_steps": page_steps,
+                    "causality_proven": False,
+                })
+
+        page_navigation_edges = [
+            {
+                "from_page": source,
+                "to_page": destination,
+                "observations": details["count"],
+                "event_types": sorted(details["event_types"]),
+                "relationship": "observed_navigation_only",
+                "causality_proven": False,
+            }
+            for (source, destination), details in sorted(
+                page_edge_counts.items(), key=lambda item: (-item[1]["count"], item[0])
+            )[: self.MAX_EDGES]
+        ]
+
         public_forms = self.context.get_shared_data("forms_found", [])
         browser_forms = [
             {
@@ -248,6 +340,8 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
             "response_variations": response_variations,
             "dom_transitions": dom_summary,
             "browser_forms": browser_forms,
+            "browser_sessions": browser_sessions,
+            "page_navigation_edges": page_navigation_edges,
         }
         summary = {
             "network_observations": len(observations),
@@ -264,6 +358,10 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
             "endpoints_with_failures": failed_endpoint_count,
             "dom_transition_pages": len(dom_summary),
             "browser_derived_forms": len(browser_forms),
+            "browser_session_count": len(browser_sessions),
+            "page_navigation_events": len(navigation_events),
+            "cross_page_transition_count": len(page_navigation_edges),
+            "cross_page_session_journeys": len(browser_sessions),
             "state_changing_requests_executed_by_analyzer": 0,
             "causality_proven": False,
         }
@@ -272,5 +370,11 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         self.context.set_shared_data("browser_workflow_summary", summary)
 
         # Request bodies were needed only for the earlier adaptive pass.
-        self.context.clear_browser_replay_forms()
+        clear_replay_store = getattr(self.context, "clear_browser_replay_forms", None)
+        if callable(clear_replay_store):
+            clear_replay_store()
+        else:
+            self.logger.warning(
+                "Transient browser replay store is unavailable; finalization will clear it if the engine exposes it."
+            )
         self.logger.info("Browser workflow reconstruction summary: %s", summary)

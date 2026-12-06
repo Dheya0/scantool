@@ -55,3 +55,12 @@ A Phase 5 analysis module groups observations into document-scoped flows, constr
 This phase is passive: it issues no requests, submits no forms, and never invokes POST/PUT/PATCH/DELETE. Response-status variation is reported as a review clue, not a vulnerability finding. State-changing endpoints are inventoried for an explicitly authorized workflow test phase.
 
 Browser request bodies required by the earlier adaptive pass are kept in worker memory, separate from persisted scan results. The final workflow phase clears that transient store before the final result snapshot. Persisted browser forms contain field names/types and route metadata only; sensitive query values are redacted, authentication-like request bodies are excluded, and report evidence stores no raw browser body values.
+
+
+## Cross-page browser session journeys (fourth increment)
+
+A per-scan browser-session identifier now scopes page-navigation and network observations. The crawler records main-frame document navigations and same-document route changes from Chrome DevTools Protocol page events. URLs are normalized and sensitive query values are redacted before they are added to report context.
+
+The workflow phase connects navigation events across document loader changes within the same browser session and frame. It associates XHR/Fetch observations with a page load using the matching loader ID, then summarizes the APIs and state-changing methods observed during that load. Separate browser session IDs are never merged.
+
+This phase is passive. It does not replay page actions, execute form submissions, or infer that one request caused another. The resulting journey graph is descriptive evidence for an explicitly authorized, separate state-transition test phase. Transient request bodies are also cleared from the engine on every finalization path, including abort and failure.

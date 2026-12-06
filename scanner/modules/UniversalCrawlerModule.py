@@ -6,6 +6,7 @@ import json
 import random
 import re
 import time
+import uuid
 from collections import deque
 from typing import Dict, Optional, Set, Tuple
 from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlunparse
@@ -90,6 +91,9 @@ class UniversalCrawlerModule(ScannerModule):
         self.scripts_parsed: Set[str] = set()
         self._browser_inflight_requests: Dict[str, int] = {}
         self._browser_observation_sequence = 0
+        self._browser_session_id = uuid.uuid4().hex
+        self._browser_frame_pages: Dict[str, str] = {}
+        self._browser_frame_loaders: Dict[str, str] = {}
 
     def run(self):
         self.logger.info(f"Starting Universal Crawler (Dynamic: {self.dynamic_analysis}, Async: {self.async_enabled})")
@@ -482,8 +486,47 @@ class UniversalCrawlerModule(ScannerModule):
             })
             self.context.set_shared_data("browser_dom_transitions", transitions)
 
+    def _record_browser_navigation(self, raw_url, frame_id, loader_id, event_type, timestamp=0.0):
+        """Record an in-scope main-frame navigation with redacted URL values."""
+        normalized = self._normalize_url(str(raw_url or ""), self.context.target_url)
+        safe_url = self._sanitize_browser_url(normalized, self.context.target_url)
+        if not safe_url or not self._is_valid_target(safe_url):
+            return
+
+        frame_key = str(frame_id or "main-frame")[:160]
+        previous_url = self._browser_frame_pages.get(frame_key, "")
+        previous_loader_id = self._browser_frame_loaders.get(frame_key, "")
+        effective_loader_id = str(loader_id or previous_loader_id)[:160]
+        if previous_url == safe_url:
+            if loader_id:
+                self._browser_frame_loaders[frame_key] = str(loader_id)[:160]
+            return
+
+        self._browser_observation_sequence += 1
+        event = {
+            "sequence_index": self._browser_observation_sequence,
+            "timestamp": float(timestamp or 0.0),
+            "browser_session_id": self._browser_session_id,
+            "frame_id": frame_key,
+            "loader_id": effective_loader_id,
+            "from_page": previous_url,
+            "to_page": safe_url,
+            "event_type": str(event_type)[:40],
+            "relationship": "observed_navigation",
+            "causality_proven": False,
+        }
+        events = self.context.get_shared_data("browser_navigation_events", [])
+        if not isinstance(events, list):
+            events = []
+        if len(events) < 500:
+            events.append(event)
+        self.context.set_shared_data("browser_navigation_events", events)
+        self._browser_frame_pages[frame_key] = safe_url
+        if effective_loader_id:
+            self._browser_frame_loaders[frame_key] = effective_loader_id
+
     def _extract_network_logs(self, driver, base_url: str):
-        """Capture scoped XHR/Fetch events and correlate response events across log drains."""
+        """Capture navigation and scoped XHR/Fetch events across browser log drains."""
         try:
             logs = driver.get_log("performance")
             if not logs:
@@ -500,7 +543,29 @@ class UniversalCrawlerModule(ScannerModule):
                     params = message.get("params") or {}
                     request_id = str(params.get("requestId", ""))
 
-                    if method == "Network.requestWillBeSent":
+                    if method == "Page.frameNavigated":
+                        frame = params.get("frame") or {}
+                        if not frame.get("parentId"):
+                            self._record_browser_navigation(
+                                frame.get("url"),
+                                frame.get("id"),
+                                frame.get("loaderId"),
+                                "document",
+                                params.get("timestamp", 0.0),
+                            )
+
+                    elif method == "Page.navigatedWithinDocument":
+                        frame_id = str(params.get("frameId", ""))
+                        if frame_id in self._browser_frame_pages:
+                            self._record_browser_navigation(
+                                params.get("url"),
+                                frame_id,
+                                "",
+                                "same_document",
+                                params.get("timestamp", 0.0),
+                            )
+
+                    elif method == "Network.requestWillBeSent":
                         request = params.get("request") or {}
                         req_url = str(request.get("url", ""))
                         resource_type = str(params.get("type", ""))
@@ -520,7 +585,6 @@ class UniversalCrawlerModule(ScannerModule):
                         else:
                             source_page = self._sanitize_browser_url(base_url, base_url)
 
-                        # CDP reuses requestId for redirects; preserve each hop as a distinct event.
                         redirect_response = params.get("redirectResponse") or {}
                         previous_index = self._browser_inflight_requests.get(request_id)
                         if previous_index is not None and previous_index < len(observations):
@@ -541,6 +605,7 @@ class UniversalCrawlerModule(ScannerModule):
                         record = {
                             "sequence_index": self._browser_observation_sequence,
                             "timestamp": float(params.get("timestamp", 0.0) or 0.0),
+                            "browser_session_id": self._browser_session_id,
                             "source_page": source_page,
                             "url": safe_url,
                             "method": str(request.get("method", "GET")).upper()[:12],
@@ -603,6 +668,7 @@ class UniversalCrawlerModule(ScannerModule):
 
             self.context.set_shared_data("browser_network_observations", observations)
             self.context.set_shared_data("browser_network_sequence", self._browser_observation_sequence)
+            self.context.set_shared_data("browser_session_id", self._browser_session_id)
             self.context.set_shared_data("forms_found", self.forms_found)
             self.context.set_shared_data("urls_found", self.urls_found)
             self.context.set_shared_data("apis_found", self.apis_found)
