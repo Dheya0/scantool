@@ -570,10 +570,15 @@ class EthicalSecurityScannerV7:
                     time.sleep(1.0)
 
         if not save_success:
-            self.logger.critical(f"[CRITICAL] Failed to save scan results to DB after 3 attempts! Scan ID: {self.scan_id}")
+            # Never advertise success when the authoritative report commit failed.
+            status = "error"
+            self.logger.critical(
+                "[CRITICAL] Failed to persist final scan results after 3 attempts; "
+                "the scan is marked as error in live state. Scan ID: %s",
+                self.scan_id,
+            )
 
-        # [V8 — RBVM] استنساخ الثغرات إلى جدول vulnerability لإدارة المخاطر والتتبع.
-        # فشل آمن: أي خطأ هنا لا يمس تقرير JSON المحفوظ في scan.results.
+        # [V8 — RBVM] Persist individual finding rows only after the report is committed.
         if save_success:
             self._persist_vulnerabilities(findings_snapshot)
 
@@ -583,12 +588,14 @@ class EthicalSecurityScannerV7:
                 pipe.hset(f"scan:{self.scan_id}", mapping={
                     "status": status,
                     "phase": "Finalized",
+                    "report_persisted": "1" if save_success else "0",
                 })
-                if status == "completed":
+                if status == "completed" and save_success:
                     pipe.hset(f"scan:{self.scan_id}", "progress", 100)
                 pipe.rpush(
                     f"scan_log:{self.scan_id}",
-                    f"[{datetime.now().strftime('%H:%M:%S')}] Scan finalized as {status}. {vuln_count} findings saved."
+                    f"[{datetime.now().strftime('%H:%M:%S')}] Scan finalized as {status}; "
+                    f"{vuln_count} findings detected; report_persisted={save_success}."
                 )
                 pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
                 pipe.execute()
