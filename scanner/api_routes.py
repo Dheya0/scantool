@@ -123,6 +123,12 @@ def get_scan_status(user, scan_id):
             'network_rate_burst': int(info.get('network_rate_burst', 10) or 10),
             'rate_limit_waits': int(info.get('rate_limit_waits', 0) or 0),
             'resource_budget_exhausted': info.get('resource_budget_exhausted', ''),
+            'job_cpu_seconds': float(info.get('job_cpu_seconds', 0) or 0),
+            'job_memory_delta_mb': float(info.get('job_memory_delta_mb', 0) or 0),
+            'job_memory_peak_delta_mb': float(info.get('job_memory_peak_delta_mb', 0) or 0),
+            'max_job_cpu_seconds': int(info.get('max_job_cpu_seconds', 0) or 0),
+            'max_job_memory_mb': int(info.get('max_job_memory_mb', 0) or 0),
+            'job_resource_limit_exceeded': info.get('job_resource_limit_exceeded', ''),
         },
         'module_states': json.loads(info.get('module_states', '{}') or '{}'),
     }
