@@ -20,6 +20,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # بقية الكود
 COPY . .
 
+# Fail the image build if any dynamically loaded module is not valid on
+# the actual production interpreter (Python 3.11).
+RUN python -m compileall -q scanner run.py
+
 # مستخدم غير جذر (الأداة لا تحتاج امتيازات)
 RUN useradd --create-home --uid 1001 scanner && \
     mkdir -p /app/instance && chown -R scanner:scanner /app
