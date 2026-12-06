@@ -129,6 +129,8 @@ def get_scan_status(user, scan_id):
             'max_job_cpu_seconds': int(info.get('max_job_cpu_seconds', 0) or 0),
             'max_job_memory_mb': int(info.get('max_job_memory_mb', 0) or 0),
             'job_resource_limit_exceeded': info.get('job_resource_limit_exceeded', ''),
+            'retry_pending': info.get('retry_pending') == '1',
+            'retry_reason': info.get('retry_reason', ''),
         },
         'module_states': json.loads(info.get('module_states', '{}') or '{}'),
     }
