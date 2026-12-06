@@ -116,6 +116,10 @@ def get_scan_status(user, scan_id):
             'modules_completed': int(info.get('modules_completed', 0) or 0),
             'modules_failed': int(info.get('modules_failed', 0) or 0),
             'modules_active': int(info.get('modules_active', 0) or 0),
+            'network_operations': int(info.get('network_operations', 0) or 0),
+            'max_network_operations': int(info.get('max_network_operations', 0) or 0),
+            'max_duration_seconds': int(info.get('max_duration_seconds', 0) or 0),
+            'resource_budget_exhausted': info.get('resource_budget_exhausted', ''),
         },
         'module_states': json.loads(info.get('module_states', '{}') or '{}'),
     }
