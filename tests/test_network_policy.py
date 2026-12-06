@@ -1,0 +1,161 @@
+"""Focused tests for the centralized target egress policy and DNS-pinned HTTP transport."""
+
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+import requests
+
+from scanner.network_policy import (
+    NetworkScopePolicy,
+    PinnedScopeHTTPAdapter,
+    ScopeViolation,
+)
+
+
+def records_for(ip_address):
+    def _resolve(host, port, **kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip_address, port))
+        ]
+    return _resolve
+
+
+def make_policy(
+    target="https://app.example.test/",
+    hosts=("example.test",),
+    ports=(),
+    port_scan_authorized=False,
+    resolver=None,
+    allow_internal=False,
+):
+    return NetworkScopePolicy(
+        target_url=target,
+        allowed_hosts=hosts,
+        scope_ports=ports,
+        port_scan_authorized=port_scan_authorized,
+        resolver=resolver or records_for("1.1.1.1"),
+        allow_internal=allow_internal,
+    )
+
+
+def test_scope_uses_dns_label_boundaries():
+    policy = make_policy()
+    assert policy.host_is_allowed("example.test")
+    assert policy.host_is_allowed("api.example.test")
+    assert not policy.host_is_allowed("example.test.attacker.invalid")
+
+
+def test_scope_rejects_external_host_and_unapproved_port():
+    policy = make_policy()
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url("https://outside.invalid/")
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url("https://app.example.test:9443/")
+
+
+def test_scope_rejects_non_http_schemes_and_embedded_credentials():
+    policy = make_policy()
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url("file:///etc/passwd")
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url("https://user:secret@app.example.test/")
+
+
+def test_scope_fails_closed_for_private_dns_answers():
+    policy = make_policy(resolver=records_for("10.20.30.40"))
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url("https://app.example.test/")
+
+
+def test_scope_rejects_mixed_public_and_private_dns_answers():
+    def mixed_resolver(host, port, **kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("1.1.1.1", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.7", port)),
+        ]
+
+    policy = make_policy(resolver=mixed_resolver)
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url("https://app.example.test/")
+
+
+def test_internal_addresses_require_explicit_lab_override():
+    policy = make_policy(
+        target="http://lab.example.test/",
+        hosts=("lab.example.test",),
+        resolver=records_for("127.0.0.1"),
+        allow_internal=True,
+    )
+    assert policy.authorize_url("http://lab.example.test/").addresses == ("127.0.0.1",)
+
+    link_local = make_policy(
+        target="http://lab.example.test/",
+        hosts=("lab.example.test",),
+        resolver=records_for("169.254.169.254"),
+        allow_internal=True,
+    )
+    with pytest.raises(ScopeViolation):
+        link_local.authorize_url("http://lab.example.test/")
+
+
+def test_port_scan_requires_explicit_authorization_and_exact_ports():
+    disabled = make_policy(target="https://app.example.test/")
+    with pytest.raises(ScopeViolation):
+        disabled.resolve_endpoint("app.example.test", 3306, purpose="port_scan")
+
+    enabled = make_policy(
+        target="https://app.example.test/",
+        ports=(8080, 8443),
+        port_scan_authorized=True,
+    )
+    assert enabled.port_scan_ports == (8080, 8443)
+    assert enabled.resolve_endpoint(
+        "app.example.test", 8080, purpose="port_scan"
+    ).addresses == ("1.1.1.1",)
+    with pytest.raises(ScopeViolation):
+        enabled.resolve_endpoint("app.example.test", 3306, purpose="port_scan")
+
+
+def test_http_transport_connects_to_validated_numeric_ip():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"pinned-transport-ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        port = server.server_port
+        policy = make_policy(
+            target=f"http://scan.example.test:{port}/",
+            hosts=("scan.example.test",),
+            resolver=records_for("127.0.0.1"),
+            allow_internal=True,
+        )
+        session = requests.Session()
+        session.trust_env = False
+        adapter = PinnedScopeHTTPAdapter(policy, max_retries=0)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+
+        response = session.get(
+            f"http://scan.example.test:{port}/",
+            timeout=(2, 2),
+        )
+        assert response.status_code == 200
+        assert response.text == "pinned-transport-ok"
+        session.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
