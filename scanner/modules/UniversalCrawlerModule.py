@@ -140,6 +140,15 @@ class UniversalCrawlerModule(ScannerModule):
             if self.polite_delay > 0: time.sleep(self.polite_delay)
 
             try:
+                parsed_browser_url = urlparse(current_url)
+                self.context.resolve_outbound_endpoint(
+                    parsed_browser_url.hostname or "",
+                    parsed_browser_url.port or (443 if parsed_browser_url.scheme == "https" else 80),
+                    parsed_browser_url.scheme,
+                    "http",
+                )
+                if not self.context.consume_network_operation("browser_navigation"):
+                    return
                 driver.get(current_url)
                 # [إصلاح النقص 9] استخدام WebDriverWait بشكل صحيح
                 WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.TAG_NAME, 'body')))
