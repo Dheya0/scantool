@@ -196,6 +196,35 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
     except (ValueError, TypeError):
         raise ValueError("Numeric settings (threads, depth, timeout) must be valid numbers.")
 
+    # Per-scan resource limits are client-lowerable but never client-expandable.
+    try:
+        hard_network_ops = min(
+            max(int(os.getenv("SCAN_HARD_MAX_NETWORK_OPERATIONS", "5000")), 100),
+            10000,
+        )
+        hard_duration = min(
+            max(int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")), 60),
+            86400,
+        )
+        default_network_ops = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_NETWORK_OPERATIONS", "2000")), 1),
+            hard_network_ops,
+        )
+        default_duration = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_DURATION_SECONDS", "3600")), 60),
+            hard_duration,
+        )
+        options['max_network_operations'] = min(
+            max(int(form_data.get('max_network_operations', default_network_ops)), 1),
+            hard_network_ops,
+        )
+        options['max_duration_seconds'] = min(
+            max(int(form_data.get('max_duration_seconds', default_duration)), 60),
+            hard_duration,
+        )
+    except (ValueError, TypeError):
+        raise ValueError("Resource budgets must be valid integer values.")
+
     options['scope_domains'] = form_data.get('scope_domains', '').strip()
 
     # Port scanning is a separate, explicit authorization. Merely selecting the
