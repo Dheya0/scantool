@@ -60,8 +60,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      scanner:
-        condition: service_healthy
     healthcheck:
       disable: true
     cpus: "2.00"
