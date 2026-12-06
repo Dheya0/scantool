@@ -24,6 +24,7 @@ from .models import Scan, Vulnerability
 from .utils import clean_for_json
 from .scan_context import ScanContext
 from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
+from .scoped_browser_proxy import ScopedBrowserProxy
 
 # إعدادات ثابتة
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -198,6 +199,7 @@ class EthicalSecurityScannerV7:
 
         # إدارة Selenium (Lazy Loading)
         self._selenium_driver = None
+        self._browser_proxy = None
         self._driver_lock = threading.Lock()
 
         # سياق الفحص والمراقبين
@@ -584,34 +586,50 @@ class EthicalSecurityScannerV7:
 
     @property
     def selenium_driver(self):
-        """تحميل Selenium عند الحاجة فقط مع معالجة أخطاء بايثون 3.12."""
+        """Load Selenium lazily behind a per-scan scope-enforcing loopback proxy."""
         with self._driver_lock:
             if self._selenium_driver is None:
                 try:
-                    proxy_url = os.getenv('SCANNER_EGRESS_PROXY', '').strip()
-                    proxy_enforces_scope = (
-                        os.getenv('SCANNER_EGRESS_PROXY_ENFORCES_SCOPE', '0').strip() == '1'
-                    )
-                    if not proxy_url or not proxy_enforces_scope:
-                        self.logger.warning(
-                            "Selenium disabled before driver installation: configure "
-                            "SCANNER_EGRESS_PROXY and set SCANNER_EGRESS_PROXY_ENFORCES_SCOPE=1 "
-                            "only for a scope-enforcing proxy."
-                        )
-                        return None
+                    if self._browser_proxy is None:
+                        self._browser_proxy = ScopedBrowserProxy(self).start()
 
                     import chromedriver_autoinstaller
                     import undetected_chromedriver as uc
+
                     chrome_options = uc.ChromeOptions()
                     chrome_options.add_argument("--headless=new")
                     chrome_options.add_argument("--no-sandbox")
                     chrome_options.add_argument("--disable-dev-shm-usage")
-                    chrome_options.add_argument(f"--proxy-server={proxy_url}")
-                    chrome_options.set_capability('goog:loggingPrefs', {'performance': 'ALL'})
 
-                    self._selenium_driver = uc.Chrome(options=chrome_options, enable_performance_log=True)
-                except Exception as e:
-                    self.logger.error(f"Selenium Init Error: {e}")
+                    # Every browser HTTP request and HTTPS CONNECT goes through
+                    # this scan's policy-aware loopback proxy. Remove Chromium's
+                    # implicit loopback bypass, block direct DNS, and disable
+                    # non-proxied UDP transports such as QUIC/WebRTC UDP.
+                    chrome_options.add_argument(
+                        f"--proxy-server={self._browser_proxy.proxy_url}"
+                    )
+                    chrome_options.add_argument("--proxy-bypass-list=<-loopback>")
+                    chrome_options.add_argument(
+                        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+                    )
+                    chrome_options.add_argument("--disable-quic")
+                    chrome_options.add_argument(
+                        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+                    )
+                    chrome_options.set_capability(
+                        "goog:loggingPrefs",
+                        {"performance": "ALL"},
+                    )
+
+                    self._selenium_driver = uc.Chrome(
+                        options=chrome_options,
+                        enable_performance_log=True,
+                    )
+                except Exception as exc:
+                    self.logger.error("Selenium initialization failed: %s", type(exc).__name__)
+                    if self._browser_proxy is not None:
+                        self._browser_proxy.close()
+                        self._browser_proxy = None
                     return None
             return self._selenium_driver
 
