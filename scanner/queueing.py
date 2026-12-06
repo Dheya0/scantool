@@ -68,6 +68,14 @@ def payload_key(scan_id: str) -> str:
     return f"{PAYLOAD_PREFIX}{scan_id}"
 
 
+def rq_status_value(status) -> str:
+    """Normalize RQ StrEnum/Enum/string status values for stable comparisons."""
+    value = getattr(status, "value", status)
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", "replace")
+    return str(value or "").strip().lower().rsplit(".", 1)[-1]
+
+
 _RQ_CONNECTION = None
 _RQ_CONNECTION_URL = None
 
@@ -208,7 +216,7 @@ def reconcile_scan_state(scan) -> bool:
     try:
         queue = get_scan_queue()
         job = queue.fetch_job(scan.id)
-        job_status = job.get_status(refresh=True) if job is not None else None
+        job_status = rq_status_value(job.get_status(refresh=True)) if job is not None else ""
     except Exception:
         # Never invent a worker failure when Redis or RQ cannot be inspected.
         return False
