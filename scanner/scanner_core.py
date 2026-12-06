@@ -405,27 +405,29 @@ class EthicalSecurityScannerV7:
             return None
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+            except Exception:
+                self.logger.exception("Unable to update Redis request counter.")
         try:
             kwargs.setdefault('timeout', (5.0, float(self.options.get('timeout', 20))))
             kwargs.setdefault('allow_redirects', False)
             response = session.request(method.upper(), url, **kwargs)
             self._observe_response(response)
-            if redis_client:
-                try:
-                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
-                except Exception:
-                    self.logger.exception("Unable to update Redis request counter.")
             return response
         except ScopeViolation as exc:
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis blocked-request counter.")
             self.logger.warning("Blocked scoped-session request: %s", exc)
             return None
         except requests.RequestException as exc:
-            with self.vulnerability_lock:
-                self.results['scan_stats']['errors_encountered'] = (
-                    self.results['scan_stats'].get('errors_encountered', 0) + 1
-                )
+            self._record_runtime_error("scoped_http_request", exc)
             self.logger.debug("Scoped-session request failed: %s", exc)
             return None
 
@@ -446,6 +448,11 @@ class EthicalSecurityScannerV7:
 
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+            except Exception:
+                self.logger.exception("Unable to update Redis request counter.")
 
         try:
             timeout = kwargs.pop('timeout', None)
@@ -456,22 +463,19 @@ class EthicalSecurityScannerV7:
 
             response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
             self._observe_response(response)
-            if redis_client:
-                try:
-                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
-                except Exception:
-                    self.logger.exception("Unable to update Redis request counter.")
             return response
         except ScopeViolation as exc:
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis blocked-request counter.")
             self.logger.warning("Blocked out-of-scope request to %s: %s", url, exc)
             return None
         except requests.RequestException as exc:
-            with self.vulnerability_lock:
-                self.results['scan_stats']['errors_encountered'] = (
-                    self.results['scan_stats'].get('errors_encountered', 0) + 1
-                )
+            self._record_runtime_error("http_request", exc)
             self.logger.debug("HTTP request failed for %s: %s", url, exc)
             return None
 
@@ -658,7 +662,11 @@ class EthicalSecurityScannerV7:
                 'detected_at': datetime.now().isoformat()
             })
             self.results['risk_score'] += SEVERITY_SCORES.get(severity, 0)
-            if redis_client: redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis finding counter.")
 
     @staticmethod
     def _coerce_confidence(confidence, name: str) -> float:
