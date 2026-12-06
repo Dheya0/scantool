@@ -1,7 +1,7 @@
 # /scanner/base_module.py
 
 import logging
-from urllib.parse import urlparse, urljoin, parse_qs, urlunparse, urlencode
+from urllib.parse import urlparse, urljoin, parse_qs, urlunparse, urlencode, quote
 from copy import deepcopy
 import requests
 from typing import List, Dict, Any, Optional
@@ -94,63 +94,243 @@ class ScannerModule:
     # --- وظائف مساعدة مشتركة لوحدات الحقن ---
 
     def _collect_injection_points(self) -> List[Dict[str, Any]]:
-        """
-        يجمع ويعيد قائمة فريدة بجميع نقاط الحقن المحتملة
-        من الروابط (GET) والنماذج (POST/GET) باستخدام ScanContext.
-        """
+        """Collect query, path, header, cookie, form and JSON-body input points."""
         points, seen_keys = [], set()
 
-        # 1. من بارامترات URL (الوصول عبر context)
-        # استخدام الطريقة الآمنة للوصول إلى البيانات المشتركة
-        for url in list(self.context.get_shared_data('urls_found', set())):
-            if '?' in url:
-                parsed = urlparse(url)
-                params = parse_qs(parsed.query, keep_blank_values=True)
-                for param_name in params:
-                    key = (parsed.path, 'get', param_name)
-                    if key not in seen_keys:
-                        points.append({'url': url, 'method': 'get', 'param': param_name, 'context': {'params': params}})
-                        seen_keys.add(key)
+        def add_point(point):
+            context = point.get("context", {})
+            json_path = tuple(context.get("json_path", ()))
+            key = (
+                str(point.get("url", "")),
+                str(point.get("method", "get")).lower(),
+                str(point.get("param", "")),
+                str(point.get("input_location", "query")),
+                json_path,
+            )
+            if key not in seen_keys:
+                points.append(point)
+                seen_keys.add(key)
 
-        # 2. من حقول النماذج (الوصول عبر context)
-        for form in list(self.context.get_shared_data('forms_found', [])):
-            parsed_form_url = urlparse(form['url'])
-            for field in form.get('inputs', []):
-                param_name = field.get('name')
-                if param_name:
-                    key = (parsed_form_url.path, form['method'].lower(), param_name)
-                    if key not in seen_keys:
-                        points.append({'url': form['url'], 'method': form['method'].lower(), 'param': param_name,
-                                       'context': {'inputs': form['inputs']}})
-                        seen_keys.add(key)
+        # 1. URL query-string inputs.
+        for url in list(self.context.get_shared_data("urls_found", set()) or set()):
+            if not isinstance(url, str) or "?" not in url:
+                continue
+            parsed = urlparse(url)
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            for param_name in params:
+                add_point({
+                    "url": url,
+                    "method": "get",
+                    "param": param_name,
+                    "input_location": "query",
+                    "body_kind": "none",
+                    "context": {"params": params, "inputs": []},
+                })
+
+        # 2. HTML forms and typed API operations created by OpenAPI/Swagger discovery.
+        for form in list(self.context.get_shared_data("forms_found", []) or []):
+            if not isinstance(form, dict) or not form.get("url"):
+                continue
+            method = str(form.get("method", "get")).lower()
+            if method not in {"get", "post", "put", "patch", "delete", "options", "head"}:
+                continue
+            form_url = str(form["url"])
+            parsed = urlparse(form_url)
+            inputs = form.get("inputs", [])
+            if not isinstance(inputs, list):
+                continue
+
+            content_type = str(form.get("content_type", "form")).lower()
+            if content_type == "xml":
+                # XML request bodies are handled by XML-aware modules (e.g. XXE).
+                # Still allow query/path/header/cookie parameters from the operation.
+                body_kind = "xml"
+            elif content_type == "json":
+                body_kind = "json"
+            else:
+                body_kind = "form"
+
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            common_context = {
+                "inputs": inputs,
+                "params": params,
+                "body_template": deepcopy(form.get("body_template", {})),
+                "body_content_type": form.get("body_content_type", ""),
+                "content_type": content_type,
+            }
+
+            for field in inputs:
+                if not isinstance(field, dict):
+                    continue
+                param_name = field.get("name")
+                if not isinstance(param_name, str) or not param_name:
+                    continue
+
+                field_type = str(field.get("type", "")).lower()
+                location = str(field.get("in") or ("query" if method == "get" else "body")).lower()
+                if field_type == "api_xml_body" or location == "body" and body_kind == "xml":
+                    continue
+                if location not in {"query", "path", "header", "cookie", "body"}:
+                    continue
+
+                field_context = dict(common_context)
+                if field.get("json_path") is not None:
+                    field_context["json_path"] = field["json_path"]
+                field_context["field"] = field
+                add_point({
+                    "url": form_url,
+                    "method": method,
+                    "param": param_name,
+                    "input_location": location,
+                    "body_kind": body_kind,
+                    "is_json": body_kind == "json",
+                    "context": field_context,
+                })
+
         return points
 
+    @staticmethod
+    def _get_nested_value(value, path):
+        current = value
+        try:
+            for part in path:
+                current = current[part]
+            return current
+        except (KeyError, IndexError, TypeError):
+            return ""
+
+    @staticmethod
+    def _set_nested_value(value, path, replacement):
+        """Set a JSON object/list leaf without changing unrelated request fields."""
+        if not path:
+            raise ValueError("JSON input path must not be empty")
+        current = value
+        for index, part in enumerate(path[:-1]):
+            next_part = path[index + 1]
+            if isinstance(current, list):
+                list_index = int(part)
+                while len(current) <= list_index:
+                    current.append({} if not isinstance(next_part, int) else [])
+                if current[list_index] is None:
+                    current[list_index] = {} if not isinstance(next_part, int) else []
+                current = current[list_index]
+            elif isinstance(current, dict):
+                if part not in current or current[part] is None:
+                    current[part] = [] if isinstance(next_part, int) else {}
+                current = current[part]
+            else:
+                raise TypeError("JSON path traverses a non-container value")
+
+        leaf = path[-1]
+        if isinstance(current, list):
+            list_index = int(leaf)
+            while len(current) <= list_index:
+                current.append(None)
+            current[list_index] = replacement
+        elif isinstance(current, dict):
+            current[leaf] = replacement
+        else:
+            raise TypeError("JSON path target is not a container")
+
     def _baseline_value(self, point: dict) -> str:
-        """[فحص 2026-12] القيمة الأصلية/البريئة للبارامتر لاستخدامها كخط أساس للمقارنة."""
-        if point['method'] == 'get':
-            return point['context'].get('params', {}).get(point['param'], [''])[0]
-        return next((i.get('value', '') for i in point['context'].get('inputs', []) if i.get('name') == point['param']),
-                    '')
+        """Return the captured baseline value for a specific typed input point."""
+        context = point.get("context", {})
+        location = point.get("input_location", "query")
+        if location == "query":
+            value = context.get("params", {}).get(point["param"], [""])
+            return value[0] if isinstance(value, list) and value else value
+        if location == "body" and point.get("body_kind") == "json":
+            path = context.get("json_path") or point.get("json_path") or []
+            value = self._get_nested_value(context.get("body_template", {}), path)
+            if value == "":
+                value = context.get("field", {}).get("value", "")
+            return "" if value is None else str(value)
+        field = context.get("field", {})
+        if isinstance(field, dict):
+            value = field.get("value", "")
+            return "" if value is None else str(value)
+        return ""
 
     def _send_payload(self, point: dict, payload: str) -> tuple[Optional[requests.Response], str]:
-        url, method, param, context = point['url'], point['method'], point['param'], point['context']
-        is_json = point.get('is_json', False)  # قراءة العلم الجديد
+        """Send a payload through the correct API input location and body encoding."""
+        url = point["url"]
+        method = str(point.get("method", "get")).lower()
+        param = point["param"]
+        context = point.get("context", {})
+        location = point.get("input_location", "query")
+        body_kind = point.get("body_kind", "form")
+        test_url = url
 
         try:
-            if method.lower() == 'get':
-                params = deepcopy(context.get('params', {}))
-                params[param] = payload
-                test_url = urlunparse(urlparse(url)._replace(query=urlencode(params, doseq=True)))
-                return self.context.make_request('get', test_url), test_url
-            else:  # POST / PUT
-                data = {p.get('name'): 'test-value' for p in context.get('inputs', []) if p.get('name')}
-                data[param] = payload
+            request_kwargs = {}
+            if location == "path":
+                encoded = quote(str(payload), safe="")
+                placeholder = "{" + param + "}"
+                if placeholder not in test_url:
+                    return None, test_url
+                test_url = test_url.replace(placeholder, encoded)
 
-                # استخدام json= أو data= بناءً على النقطة (Point)
-                if is_json:
-                    return self.context.make_request(method, url, json=data), url
-                else:
-                    return self.context.make_request(method, url, data=data), url
+            elif location == "query":
+                params = deepcopy(context.get("params", {}))
+                params[param] = [payload]
+                test_url = urlunparse(urlparse(url)._replace(
+                    query=urlencode(params, doseq=True)
+                ))
+
+            elif location == "header":
+                headers = {}
+                headers[param] = payload
+                request_kwargs["headers"] = headers
+
+            elif location == "cookie":
+                request_kwargs["cookies"] = {param: payload}
+
+            # Preserve the operation's declared body while probing another input location.
+            if body_kind == "json":
+                body = deepcopy(context.get("body_template", {}))
+                if location == "body":
+                    json_path = context.get("json_path") or [param]
+                    self._set_nested_value(body, json_path, payload)
+                content_type = context.get("body_content_type") or "application/json"
+                request_kwargs["json"] = body
+                headers = dict(request_kwargs.get("headers", {}))
+                headers.setdefault("Content-Type", content_type)
+                request_kwargs["headers"] = headers
+
+            elif body_kind == "xml":
+                if location == "body":
+                    request_kwargs["data"] = payload
+                    request_kwargs["headers"] = {
+                        **request_kwargs.get("headers", {}),
+                        "Content-Type": context.get("body_content_type") or "application/xml",
+                    }
+
+            elif body_kind == "form" and method != "get":
+                data = {}
+                for field in context.get("inputs", []):
+                    if not isinstance(field, dict):
+                        continue
+                    field_name = field.get("name")
+                    field_location = str(field.get("in") or "body").lower()
+                    field_type = str(field.get("type", "")).lower()
+                    if (
+                        not field_name
+                        or field_location != "body"
+                        or field_type in {"api_json", "api_xml_body"}
+                        or field.get("type") == "file"
+                    ):
+                        continue
+                    value = field.get("value")
+                    if value in (None, ""):
+                        value = "test-value"
+                    data[field_name] = value
+                if location == "body":
+                    data[param] = payload
+                if data:
+                    request_kwargs["data"] = data
+
+            response = self.context.make_request(method, test_url, **request_kwargs)
+            return response, test_url
         except Exception as e:
-            self.logger.debug(f"HTTP request failed during payload injection: {e}")
-            return None, point['url']
+            self.logger.debug("HTTP request failed during payload injection: %s", e)
+            return None, test_url
