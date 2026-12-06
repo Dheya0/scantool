@@ -82,3 +82,58 @@ jobs:
           REDIS_URL: ""
         run: |
           python -c "import pkgutil; setattr(pkgutil, 'ImpImporter', None) if not hasattr(pkgutil, 'ImpImporter') else None; from scanner import create_app; app = create_app(); print('create_app OK')"
+
+
+  docker-stack-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create isolated CI environment
+        run: |
+          cat > .env <<'EOF'
+          FLASK_SECRET_KEY=ci-only-long-session-secret-not-for-production-0123456789
+          POSTGRES_PASSWORD=ci-postgres-password
+          REDIS_PASSWORD=ci-redis-password
+          SCANNER_JOB_ENCRYPTION_KEY=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
+          SCAN_QUEUE_NAME=scans
+          SCAN_JOB_TIMEOUT_SECONDS=6000
+          SCAN_DEFAULT_MAX_NETWORK_OPERATIONS=2000
+          SCAN_HARD_MAX_NETWORK_OPERATIONS=5000
+          SCAN_DEFAULT_MAX_DURATION_SECONDS=3600
+          SCAN_HARD_MAX_DURATION_SECONDS=5400
+          EOF
+
+      - name: Build and start the full production stack
+        run: docker compose up -d --build
+
+      - name: Wait for the web service health endpoint
+        run: |
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent http://127.0.0.1:5003/ >/dev/null; then
+              echo "Web service is responding."
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs --no-color scanner
+          exit 1
+
+      - name: Verify database migrations and RQ worker registration
+        run: |
+          docker compose exec -T scanner flask --app run.py db current
+          docker compose exec -T scanner-worker python -c "import os, redis; from rq import Worker; c=redis.Redis.from_url(os.environ['REDIS_URL']); workers=Worker.all(connection=c); assert workers, 'No RQ worker registered'; print('RQ worker(s):', ', '.join(w.name for w in workers))"
+
+      - name: Collect service status on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --no-color
+
+      - name: Stop and remove the integration stack
+        if: always()
+        run: docker compose down --volumes --remove-orphans
