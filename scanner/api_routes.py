@@ -5,7 +5,6 @@
 غير مسجلة أبداً (تعارض بادئة /api/1 مقابل /api/v1 + Limiter محلي غير مربوط).
 """
 
-import threading
 import uuid
 import json
 
@@ -13,7 +12,7 @@ from flask import request, jsonify, current_app, url_for
 
 from . import db, redis_client, limiter, api_bp
 from .models import Scan, User
-from .scanner_core import EthicalSecurityScannerV7
+from .queueing import enqueue_scan, ScanQueueError
 from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
 
@@ -32,52 +31,50 @@ def create_scan(user):
     if not redis_client:
         return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
 
-    # Validate scanner options (يشمل إلزامية تأكيد التفويض ومنع الأهداف الداخلية)
-    options = data.get('options', {})
+    # The API contract keeps target_url at the top level; authorization is an
+    # explicit caller assertion, never inferred from API-key authentication.
+    options_input = data.get('options') or {}
+    if not isinstance(options_input, dict):
+        return jsonify({'code': 'INVALID_OPTIONS', 'message': '"options" must be an object.'}), 400
+    options_input = dict(options_input)
+    options_input['target_url'] = target_url
+    if 'authorization' not in options_input and 'authorization' in data:
+        options_input['authorization'] = data.get('authorization')
+
     try:
-        options = validate_scan_options(options)
-    except ValueError as e:
-        return jsonify({'code': 'INVALID_OPTIONS', 'message': str(e)}), 400
+        options = validate_scan_options(options_input)
+    except ValueError as exc:
+        return jsonify({'code': 'INVALID_OPTIONS', 'message': str(exc)}), 400
 
     scan_id = str(uuid.uuid4())
-    secure_token = uuid.uuid4().hex  # Optional extra token for Redis access
-
     try:
         new_scan = Scan(id=scan_id, target_url=target_url, user_id=user.id, status='queued')
         db.session.add(new_scan)
         db.session.commit()
 
-        scanner = EthicalSecurityScannerV7(current_app._get_current_object(), target_url, scan_id, options)
-
-        # Redis: Initialize scan data safely
-        try:
-            pipe = redis_client.pipeline()
-            pipe.hset(f"scan:{scan_id}", mapping={
-                "status": "queued",
-                "progress": 0,
-                "target_url": target_url,
-                "owner": user.username,
-                "token": secure_token,
-                "phase": "Initialization"
-            })
-            pipe.expire(f"scan:{scan_id}", 60*60*24)  # 24h expiration
-            pipe.execute()
-        except Exception as e:
-            current_app.logger.error(f"Redis write failed for scan {scan_id}: {e}")
-            return jsonify({'code': 'QUEUE_ERROR', 'message': 'Failed to enqueue scan.'}), 500
-
-        thread = threading.Thread(target=scanner.start, name=f"ScannerAPI-{scan_id[:6]}")
-        thread.daemon = True
-        thread.start()
+        enqueue_scan(scan_id, target_url, user.username, options)
 
         return jsonify({
-            'message': 'Scan initiated successfully.',
+            'message': 'Scan accepted by the durable worker queue.',
             'scan_id': scan_id,
+            'status': 'queued',
             'status_url': url_for('api_v1.get_scan_status', scan_id=scan_id, _external=True)
         }), 202
 
-    except Exception as e:
-        current_app.logger.error(f"API scan creation failed for user {user.id}: {e}", exc_info=True)
+    except ScanQueueError as exc:
+        db.session.rollback()
+        scan = db.session.get(Scan, scan_id)
+        if scan:
+            scan.status = 'error'
+            db.session.commit()
+        current_app.logger.error("API scan queueing failed for %s: %s", scan_id, exc)
+        return jsonify({
+            'code': 'QUEUE_UNAVAILABLE',
+            'message': 'The scan could not be safely queued. Verify Redis and the scan payload encryption key.'
+        }), 503
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.error("API scan creation failed for user %s: %s", user.id, exc, exc_info=True)
         return jsonify({'code': 'INTERNAL_ERROR', 'message': 'Unexpected error occurred.'}), 500
 
 
@@ -130,7 +127,7 @@ def get_scan_status(user, scan_id):
 def get_scan_report(user, scan_id):
     scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first_or_404()
 
-    if scan.status not in ['completed', 'error']:
+    if scan.status not in ['completed', 'error', 'aborted']:
         return jsonify({
             'code': 'NOT_READY',
             'message': f'Report is not ready. Current scan status is "{scan.status}".'
