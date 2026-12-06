@@ -24,6 +24,7 @@ waitress>=3.0
 
 # --- قواعد البيانات والطوابير ---
 SQLAlchemy>=2.0
+psycopg[binary]>=3.2       # PostgreSQL driver for web and worker processes
 alembic>=1.13
 redis>=5.0
 rq>=2.1,<3.0                 # Durable scan job queue backed by Redis
