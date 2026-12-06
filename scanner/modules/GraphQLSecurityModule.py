@@ -152,12 +152,13 @@ class GraphQLSecurityModule(ScannerModule):
                         response = self.context.make_request('post', endpoint, json=batch)
                         if got_response(response) and response.status_code == 200:
                             text = (response.text or '')
-                            if text.count('"data"') >= 2:
+                            batch_count = text.count('"data"')
+                            if batch_count >= 2:
                                 self._report(
                                     endpoint,
                                     name="GraphQL Batching Abuse Possible (DoS)",
                                     severity="Medium",
-                                    description=f"The server executed {text.count('\"data\"')} queries in a single "
+                                    description=f"The server executed {batch_count} queries in a single "
                                                 "batched request with no limit.",
                                     remediation="Limit batch size (e.g. max 5 queries per request) or disable batching.",
                                     evidence={'url': endpoint, 'query_type': 'batching',
