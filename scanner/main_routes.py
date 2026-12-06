@@ -36,7 +36,7 @@ from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
 from .models import Scan, User
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
-from .queueing import enqueue_scan, cancel_queued_scan, ScanQueueError
+from .queueing import enqueue_scan, cancel_queued_scan, reconcile_scan_state, ScanQueueError
 from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
                     logger, send_password_reset_email, confirm_token,
                     send_confirmation_email, validate_scan_options)
@@ -410,6 +410,8 @@ def scan_status_route(scan_id):
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error', 'message': 'Access denied'}), 403
 
+    reconcile_scan_state(scan)
+
     try:
         if redis_client:
             pipe = redis_client.pipeline()
@@ -470,6 +472,8 @@ def abort_scan_route(scan_id):
                 'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
             })
             db.session.commit()
+            redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+            redis_client.rpush(f"scan:{scan_id}", "[USER ACTION] Cancelled before worker start.")
             return jsonify({'status': 'success', 'scan_status': 'aborted'})
 
         redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
