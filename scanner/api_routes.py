@@ -106,18 +106,32 @@ def get_scan_status(user, scan_id):
         'target_url': scan.target_url,
         'status': status,
         'progress': progress,
-        'phase': info.get('phase', 'Finalized' if status in ['completed', 'error'] else 'N/A'),
+        'phase': info.get('phase', 'Finalized' if status in ['completed', 'error', 'aborted'] else 'N/A'),
+        'live_stats': {
+            'requests_made': int(info.get('requests_made', 0) or 0),
+            'requests_blocked': int(info.get('requests_blocked', 0) or 0),
+            'vulnerabilities_found': int(info.get('vulnerabilities_found', 0) or 0),
+            'errors_encountered': int(info.get('errors_encountered', 0) or 0),
+            'modules_total': int(info.get('modules_total', 0) or 0),
+            'modules_completed': int(info.get('modules_completed', 0) or 0),
+            'modules_failed': int(info.get('modules_failed', 0) or 0),
+            'modules_active': int(info.get('modules_active', 0) or 0),
+        },
+        'module_states': json.loads(info.get('module_states', '{}') or '{}'),
     }
 
-    if status == 'completed':
+    if status in ('completed', 'error', 'aborted'):
+        response_data['full_report_url'] = url_for(
+            'api_v1.get_scan_report', scan_id=scan_id, _external=True
+        )
         try:
             results = json.loads(scan.results or '{}')
             response_data['summary'] = {
                 'risk_score': results.get('risk_score', 0),
                 'vulnerability_count': len(results.get('vulnerabilities', [])),
-                'duration': results.get('scan_stats', {}).get('duration')
+                'duration': results.get('scan_stats', {}).get('duration'),
+                'scan_status': status,
             }
-            response_data['full_report_url'] = url_for('api_v1.get_scan_report', scan_id=scan_id, _external=True)
         except (json.JSONDecodeError, TypeError):
             response_data['error'] = 'Failed to parse results.'
 
@@ -165,6 +179,7 @@ def abort_scan(user, scan_id):
 @api_auth_required
 def get_scan_report(user, scan_id):
     scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first_or_404()
+    reconcile_scan_state(scan)
 
     if scan.status not in ['completed', 'error', 'aborted']:
         return jsonify({
