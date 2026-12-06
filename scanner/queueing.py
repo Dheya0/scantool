@@ -225,17 +225,25 @@ def reconcile_scan_state(scan) -> bool:
         return False
 
     scan.status = "error"
-    if not scan.results:
-        scan.results = json.dumps({
-            "scan_id": scan.id,
-            "target": scan.target_url,
-            "vulnerabilities": [],
-            "risk_score": 0,
-            "scan_stats": {
-                "status": "error",
-                "recovery_reason": "No active RQ worker job exists for this scan.",
-            },
-        })
+    recovery_reason = "No active RQ worker job exists for this scan."
+    try:
+        results = json.loads(scan.results or "{}")
+        if not isinstance(results, dict):
+            results = {}
+    except (json.JSONDecodeError, TypeError):
+        results = {}
+
+    results.setdefault("scan_id", scan.id)
+    results.setdefault("target", scan.target_url)
+    results.setdefault("vulnerabilities", [])
+    results.setdefault("risk_score", 0)
+    stats = results.get("scan_stats")
+    if not isinstance(stats, dict):
+        stats = {}
+    stats["status"] = "error"
+    stats["recovery_reason"] = recovery_reason
+    results["scan_stats"] = stats
+    scan.results = json.dumps(results, ensure_ascii=False)
     try:
         scanner.db.session.commit()
     except Exception:
