@@ -4,7 +4,7 @@ import os
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
@@ -103,7 +103,14 @@ class EthicalSecurityScannerV7:
         self.context = ScanContext(self)
         self.passive_instances = []
 
-        # Flag to prevent double finalization
+        # Cooperative lifecycle state. Only the orchestration thread finalizes;
+        # workers merely observe cancellation and stop at safe checkpoints.
+        self._cancel_event = threading.Event()
+        self._fatal_error = None
+        self._module_failures = []
+        self._module_states = {}
+        self._module_lock = threading.Lock()
+        self._finalize_lock = threading.Lock()
         self._finalized = False
 
     def _create_scoped_session(self) -> requests.Session:
@@ -162,86 +169,225 @@ class EthicalSecurityScannerV7:
             return self._selenium_driver
 
     def start(self):
-        """نقطة الدخول الرئيسية للفحص."""
+        """Run the scan; only this orchestration path owns finalization."""
+        terminal_status = "completed"
         try:
-            # 1. تهيئة حالة البداية
             with self.app.app_context():
                 db.session.query(Scan).filter_by(id=self.scan_id).update({"status": "running"})
                 db.session.commit()
+
+            if redis_client:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "status": "running",
+                    "phase": "Initialization",
+                    "progress": 1,
+                })
             self._update_progress(1, "Engine started. Orchestrating modules...")
 
-            # 2. تحميل وتصنيف الوحدات
             from . import modules
-            all_classes = {n: c for n, c in modules.__dict__.items()
-                           if isinstance(c, type) and issubclass(c,
-                                                                 modules.ScannerModule) and c is not modules.ScannerModule}
+            all_classes = {
+                name: cls for name, cls in modules.__dict__.items()
+                if isinstance(cls, type)
+                and issubclass(cls, modules.ScannerModule)
+                and cls is not modules.ScannerModule
+            }
 
-            selected_names = self.options.get('modules', [])
             active_modules = []
-
-            for name in selected_names:
+            for name in self.options.get("modules", []):
                 cls = all_classes.get(name)
-                if not cls: continue
-                if getattr(cls, 'IS_PASSIVE', False):
+                if cls is None:
+                    self.logger.warning("Unknown scan module selected and skipped: %s", name)
+                    continue
+                if getattr(cls, "IS_PASSIVE", False):
                     self.passive_instances.append(cls(self.context))
-                    # [فحص 2026-12 — نتيجة C9] الوحدات الهجينة (سلبي + نشط) مثل HttpsModule
-                    # التي تعرف run() خاصاً بها: تُراقب سلباً وتُجدول نشطاً معاً.
-                    if 'run' in cls.__dict__:
+                    if "run" in cls.__dict__:
                         active_modules.append(cls)
                 else:
                     active_modules.append(cls)
 
-            # 3. ترتيب الفحص حسب المراحل (Phases)
             phases = {1: [], 2: [], 3: [], 4: [], 5: []}
             for cls in active_modules:
-                phases.get(getattr(cls, 'PHASE', 4), []).append(cls)
+                phase = getattr(cls, "PHASE", 4)
+                if phase not in phases:
+                    self.logger.error("Module %s has invalid phase %r and will be skipped.", cls.__name__, phase)
+                    continue
+                phases[phase].append(cls)
 
-            # 4. تنفيذ المراحل بالتسلسل
-            max_workers = int(self.options.get('thread_count', 50))
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                # تنفيذ تسجيل الدخول الآلي
-                executor.submit(self._perform_automated_logins)
+            self._module_total = sum(len(items) for items in phases.values())
+            if redis_client:
+                redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
 
-                for p_num in sorted(phases.keys()):
-                    if self._check_if_aborted(): break
-                    p_name = {1: "Recon", 2: "Discovery", 3: "Crawling", 4: "Attack", 5: "Enrichment"}.get(p_num,
-                                                                                                           "Scan")
-                    self._run_parallel_phase(executor, phases[p_num], p_name, 10 + (p_num * 15))
-                    # [فحص 2026-12 — نتيجة H9] حفظ تدريجي بعد كل مرحلة:
-                    # موت الخيط لا يضيع ما أُنجز قبل الانهيار.
+            # Authentication must finish before modules that depend on its cookies start.
+            if not self._check_if_aborted() and (
+                self.options.get("username_value") or self.options.get("username_value_2")
+            ):
+                try:
+                    self._perform_automated_logins()
+                    self._update_progress(-1, "Automated authentication preparation finished.")
+                except Exception as exc:
+                    self.logger.warning("Automated authentication preparation failed: %s", exc)
+                    self._record_runtime_error("authentication_setup", exc)
+
+            worker_limit = min(max(int(self.options.get("thread_count", 20)), 1), 16)
+            with ThreadPoolExecutor(
+                max_workers=worker_limit,
+                thread_name_prefix=f"scan-{self.scan_id[:8]}"
+            ) as executor:
+                for phase_number in sorted(phases):
+                    if self._check_if_aborted():
+                        break
+
+                    phase_name = {
+                        1: "Recon",
+                        2: "Discovery",
+                        3: "Crawling",
+                        4: "Attack",
+                        5: "Enrichment",
+                    }[phase_number]
+                    self._run_parallel_phase(
+                        executor,
+                        phases[phase_number],
+                        phase_name,
+                        5 + int(85 * (
+                            sum(len(items) for number, items in phases.items() if number < phase_number)
+                            / max(self._module_total, 1)
+                        )),
+                    )
+                    # Snapshot only after every module in this phase has reached a terminal state.
                     self._snapshot_results()
+                    if self._cancel_event.is_set():
+                        break
 
-        except Exception as e:
-            self.logger.critical(f"Fatal Orchestration Error: {e}", exc_info=True)
+            if self._is_abort_requested():
+                terminal_status = "aborted"
+            elif self._fatal_error is not None or self._module_failures:
+                terminal_status = "error"
+
+        except Exception as exc:
+            self._fatal_error = exc
+            terminal_status = "error"
+            self._cancel_event.set()
+            self.logger.critical("Fatal orchestration error: %s", exc, exc_info=True)
+            self._update_progress(-1, f"Fatal orchestration error: {type(exc).__name__}")
         finally:
-            self.shutdown_selenium_driver()
-            self._finalize_scan()
+            # The executor context above has waited for running modules to leave.
+            # Only after that point may passive observers and result persistence run.
+            try:
+                self.shutdown_selenium_driver()
+            finally:
+                self._finalize_scan(status_override=terminal_status)
+
+    def _record_runtime_error(self, component: str, exc: Exception):
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["errors_encountered"] = stats.get("errors_encountered", 0) + 1
+            stats.setdefault("runtime_errors", []).append({
+                "component": component,
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:500],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "errors_encountered", 1)
+            except Exception:
+                self.logger.exception("Unable to update Redis error counter.")
+
+    def _record_module_state(self, name: str, state: str, detail: str = ""):
+        terminal = {"completed", "failed", "skipped", "timed_out"}
+        with self._module_lock:
+            self._module_states[name] = state
+            states = dict(self._module_states)
+            total = getattr(self, "_module_total", 0)
+            finished = sum(1 for value in states.values() if value in terminal)
+            completed = sum(1 for value in states.values() if value == "completed")
+            failed = sum(1 for value in states.values() if value in {"failed", "timed_out"})
+            active = sum(1 for value in states.values() if value == "running")
+            progress = min(95, 5 + int(90 * finished / max(total, 1)))
+
+        if redis_client:
+            try:
+                pipe = redis_client.pipeline()
+                pipe.hset(f"scan:{self.scan_id}", mapping={
+                    "progress": progress,
+                    "modules_completed": completed,
+                    "modules_failed": failed,
+                    "modules_active": active,
+                    "module_states": json.dumps(states, ensure_ascii=False),
+                })
+                if detail:
+                    pipe.rpush(
+                        f"scan_log:{self.scan_id}",
+                        f"[{datetime.now().strftime('%H:%M:%S')}] {detail}"
+                    )
+                    pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                pipe.execute()
+            except Exception:
+                self.logger.exception("Unable to publish module state to Redis.")
+
+    def _execute_module(self, module_class):
+        name = module_class.__name__
+        if self._check_if_aborted():
+            self._record_module_state(name, "skipped", f"Module {name} skipped after cancellation.")
+            return "skipped"
+
+        self._record_module_state(name, "running", f"Module {name} started.")
+        try:
+            module_class(self.context).run()
+            state = "skipped" if self._check_if_aborted() else "completed"
+            self._record_module_state(name, state, f"Module {name} {state}.")
+            return state
+        except Exception as exc:
+            self._module_failures.append({"module": name, "error": str(exc)[:500]})
+            self._record_runtime_error(name, exc)
+            self._record_module_state(name, "failed", f"Module {name} failed: {type(exc).__name__}.")
+            self.logger.exception("Module %s failed.", name)
+            return "failed"
 
     def _run_parallel_phase(self, executor, module_classes, phase_name, progress):
-        if not module_classes: return
-        self._update_progress(progress, f"Starting Phase: {phase_name}")
-
-        # ربط المهام بسياق المحرك
-        if self._check_if_aborted():
-            self.logger.warning(f"Abort detected before starting {phase_name}. Stopping.")
+        if not module_classes or self._check_if_aborted():
             return
-        futures = {executor.submit(cls(self.context).run): cls.__name__ for cls in module_classes}
+
+        self._update_progress(progress, f"Starting Phase: {phase_name}")
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", "phase", phase_name)
+            except Exception:
+                self.logger.exception("Unable to publish current scan phase.")
+
+        futures = {
+            executor.submit(self._execute_module, cls): cls.__name__
+            for cls in module_classes
+        }
 
         try:
-            # مهلة قصوى للمرحلة 15 دقيقة
             for future in as_completed(futures, timeout=900):
                 if self._check_if_aborted():
-                    self.logger.warning(f"Abort detected during {phase_name}. Stopping.")
-                    return
-
-                name = futures[future]
+                    self.logger.warning("Cancellation requested during phase %s.", phase_name)
+                    break
+                # _execute_module contains its own exception boundary.
+                future.result()
+        except FuturesTimeoutError as exc:
+            self._fatal_error = exc
+            self._cancel_event.set()
+            self.logger.error("Phase %s exceeded its 900-second timeout.", phase_name)
+            for future in futures:
+                if not future.done():
+                    future.cancel()
+            self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+        finally:
+            if self._cancel_event.is_set():
+                for future in futures:
+                    if not future.done():
+                        future.cancel()
+            # Do not let the next phase begin until all running modules have stopped.
+            for future in futures:
+                if future.cancelled():
+                    continue
                 try:
                     future.result()
-                    self.logger.info(f"Module {name} finished.")
-                except Exception as e:
-                    self.logger.error(f"Module {name} failed: {e}")
-        except Exception as e:
-            self.logger.error(f"Phase {phase_name} execution error: {e}")
+                except Exception as exc:
+                    self.logger.error("Module future finalization failed: %s", exc)
 
     def _is_in_scope(self, url: str) -> bool:
         """Return True only when host, scheme, port and resolved IP are approved."""
@@ -264,6 +410,11 @@ class EthicalSecurityScannerV7:
             kwargs.setdefault('allow_redirects', False)
             response = session.request(method.upper(), url, **kwargs)
             self._observe_response(response)
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis request counter.")
             return response
         except ScopeViolation as exc:
             with self.vulnerability_lock:
@@ -305,6 +456,11 @@ class EthicalSecurityScannerV7:
 
             response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
             self._observe_response(response)
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis request counter.")
             return response
         except ScopeViolation as exc:
             with self.vulnerability_lock:
@@ -330,48 +486,52 @@ class EthicalSecurityScannerV7:
         except Exception as e:
             self.logger.error(f"Snapshot save failed: {e}")
 
-    def _check_if_aborted(self) -> bool:
-        """يتحقق من Redis بلمح البصر إذا طلب المستخدم الإيقاف."""
-        if redis_client:
-            status = redis_client.hget(f"scan:{self.scan_id}", 'status')
-            if status == 'aborted' and not self._finalized:
-                self.logger.warning("Abort signal detected. Finalizing scan immediately.")
-                self._finalize_scan()
-            return status == 'aborted'
+    def _is_abort_requested(self) -> bool:
+        """Read the user's cancellation request without performing finalization."""
+        if self._cancel_event.is_set():
+            return True
 
-        # Fallback to DB check if no Redis
-        with self.app.app_context():
-            scan = db.session.get(Scan, self.scan_id)
-            if scan and scan.status == 'aborted':
-                if not self._finalized:
-                    self.logger.warning("Abort signal detected (DB). Finalizing scan immediately.")
-                    self._finalize_scan()
-                return True
-        return False
+        try:
+            if redis_client:
+                status = redis_client.hget(f"scan:{self.scan_id}", "status")
+                if status == "aborted":
+                    self._cancel_event.set()
+                    return True
+        except Exception:
+            self.logger.exception("Unable to read cancellation state from Redis.")
 
-    def _finalize_scan(self):
-        """الحفظ النهائي والمقدس لكل البيانات."""
-        if self._finalized:
-            self.logger.warning("Double finalization attempt detected.")
-            return
-
-        # [فحص 2026-12] المراقبون السلبيون يصدرون قرارهم النهائي بعد رؤية كل الاستجابات
-        self._finalize_passive()
-
-        status = 'completed'
-        # Directly check abort status without calling _check_if_aborted to avoid recursion
-        aborted = False
-        if redis_client:
-            scan_status = redis_client.hget(f"scan:{self.scan_id}", 'status')
-            aborted = scan_status == 'aborted'
-        else:
+        try:
             with self.app.app_context():
                 scan = db.session.get(Scan, self.scan_id)
-                aborted = scan and scan.status == 'aborted'
+                if scan and scan.status == "aborted":
+                    self._cancel_event.set()
+                    return True
+        except Exception:
+            self.logger.exception("Unable to read cancellation state from the database.")
+        return False
 
-        if aborted:
-            status = 'aborted'
-            self.logger.warning("Finalizing as ABORTED.")
+    def _check_if_aborted(self) -> bool:
+        """Compatibility alias used by modules; it never finalizes the scan."""
+        return self._is_abort_requested()
+
+    def _finalize_scan(self, status_override: Optional[str] = None):
+        """Persist results once, after orchestration has stopped all module workers."""
+        with self._finalize_lock:
+            if self._finalized:
+                self.logger.warning("Double finalization attempt detected.")
+                return
+            self._finalized = True
+
+        self._finalize_passive()
+
+        if self._is_abort_requested():
+            status = "aborted"
+        elif status_override in {"error", "aborted"}:
+            status = status_override
+        elif self._fatal_error is not None or self._module_failures:
+            status = "error"
+        else:
+            status = "completed"
 
         # تجميد البيانات داخل القفل لضمان سلامتها من الضياع
         with self.vulnerability_lock:
@@ -420,8 +580,17 @@ class EthicalSecurityScannerV7:
             redis_client.hset(f"scan:{self.scan_id}", 'status', status)
             self._update_progress(100, f"Scan finalized. {vuln_count} findings found.")
 
-        # Set the finalized flag to True
-        self._finalized = True
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "status": status,
+                    "phase": "Finalized",
+                    "progress": 100 if status == "completed" else int(
+                        redis_client.hget(f"scan:{self.scan_id}", "progress") or 0
+                    ),
+                })
+            except Exception:
+                self.logger.exception("Unable to publish final scan status.")
 
     def _persist_vulnerabilities(self, findings: List[dict]):
         """[V8 — RBVM] حفظ الثغرات المكتشفة كصفوف قابلة للتتبع في جدول vulnerability.
@@ -533,15 +702,18 @@ class EthicalSecurityScannerV7:
         return 0.8
 
     def _update_progress(self, progress: int, message: str):
-        if not redis_client: return
+        if not redis_client:
+            return
         try:
             pipe = redis_client.pipeline()
-            if progress > -1: pipe.hset(f"scan:{self.scan_id}", 'progress', min(progress, 100))
+            if progress > -1:
+                pipe.hset(f"scan:{self.scan_id}", "progress", min(max(progress, 0), 100))
             log_msg = f"[{datetime.now().strftime('%H:%M:%S')}] {message}"
             pipe.rpush(f"scan_log:{self.scan_id}", log_msg)
+            pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
             pipe.execute()
-        except:
-            pass
+        except Exception:
+            self.logger.exception("Unable to publish scan progress.")
 
     def shutdown_selenium_driver(self):
         with self._driver_lock:
