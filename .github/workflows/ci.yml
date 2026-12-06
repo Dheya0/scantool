@@ -113,6 +113,8 @@ jobs:
           SCAN_HARD_MAX_CPU_SECONDS=900
           SCAN_DEFAULT_MAX_MEMORY_MB=512
           SCAN_HARD_MAX_MEMORY_MB=1024
+          SCAN_SETUP_RETRY_MAX=2
+          SCAN_SETUP_RETRY_INTERVALS_SECONDS=15,60
           EOF
 
       - name: Build and start the full production stack
