@@ -88,6 +88,9 @@ class AIReconModule(ScannerModule):
                 )
                 if not self.context.consume_network_operation("browser_navigation"):
                     return None
+                driver.set_page_load_timeout(
+                    max(0.05, min(30.0, self.context.remaining_scan_seconds))
+                )
                 driver.get(self.context.target_url)
                 return Image.open(io.BytesIO(driver.get_screenshot_as_png()))
             except Exception as e:
