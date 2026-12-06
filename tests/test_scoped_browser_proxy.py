@@ -303,3 +303,48 @@ def test_chunked_browser_http_request_is_rejected_without_forwarding_body():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_browser_http_response_is_limited_while_streaming():
+    class LargeResponseHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = b"A" * 4096
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), LargeResponseHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    scanner = _ProxyScanner(
+        f"http://authorized.example.test:{port}/",
+        "authorized.example.test",
+        port,
+    )
+    proxy = ScopedBrowserProxy(scanner).start()
+    proxy._MAX_HTTP_RESPONSE_BYTES = 128
+
+    try:
+        proxy_port = int(proxy.proxy_url.rsplit(":", 1)[1])
+        with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as client:
+            client.sendall(
+                f"GET http://authorized.example.test:{port}/large HTTP/1.1\r\n"
+                f"Host: authorized.example.test:{port}\r\n"
+                "Connection: close\r\n\r\n".encode("ascii")
+            )
+            response = _read_all(client)
+
+        assert response.startswith(b"HTTP/1.1 502")
+        assert b"size limit" in response.lower()
+        assert scanner.http_requests == 1
+    finally:
+        proxy.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
