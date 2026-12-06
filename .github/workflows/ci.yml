@@ -280,6 +280,119 @@ jobs:
                  "findings": len(report.get("vulnerabilities", []))})
           '
 
+          # Start a controllable target with one in-flight request and a second
+          # link that must NOT be requested after the API cancellation signal.
+          docker compose exec -T scanner-worker sh -c 'cat > /tmp/scan-fixture/cancel_server.py' <<'PY'
+          import time
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          LOG = "/tmp/scan-fixture/cancel_requests.log"
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  with open(LOG, "a", encoding="utf-8") as stream:
+                      stream.write(self.path + "\\n")
+                  if self.path == "/":
+                      body = b"<!doctype html><html><body><a href='/slow'>slow</a></body></html>"
+                  elif self.path == "/slow":
+                      time.sleep(8)
+                      body = b"<!doctype html><html><body><a href='/late'>late</a></body></html>"
+                  else:
+                      body = b"<!doctype html><html><body>fixture</body></html>"
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def log_message(self, *_args):
+                  return
+
+          HTTPServer(("127.0.0.1", 8766), Handler).serve_forever()
+          PY
+          docker compose exec -d scanner-worker python /tmp/scan-fixture/cancel_server.py
+          docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8766/health', timeout=3).status == 200"
+          docker compose exec -T scanner-worker sh -c ': > /tmp/scan-fixture/cancel_requests.log'
+
+          CANCEL_CREATE="$(curl --fail-with-body --silent --show-error -X POST http://127.0.0.1:5003/api/v1/scans -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" --data-binary @- <<'JSON'
+          {
+            "target_url": "http://127.0.0.1:8766/",
+            "authorization": true,
+            "options": {
+              "modules": ["UniversalCrawlerModule"],
+              "thread_count": 5,
+              "max_depth": 2,
+              "timeout": 20,
+              "max_network_operations": 50,
+              "max_duration_seconds": 120
+            }
+          }
+          JSON
+          )"
+          CANCEL_SCAN_ID="$(printf '%s' "$CANCEL_CREATE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan_id"])')"
+
+          # Wait until the worker has an HTTP request in progress before aborting.
+          SLOW_SEEN=0
+          for attempt in $(seq 1 100); do
+            if docker compose exec -T scanner-worker sh -c "grep -qx '/slow' /tmp/scan-fixture/cancel_requests.log"; then
+              SLOW_SEEN=1
+              break
+            fi
+            sleep 0.25
+          done
+          test "$SLOW_SEEN" = "1" || {
+            docker compose exec -T scanner-worker cat /tmp/scan-fixture/cancel_requests.log
+            echo "Worker never reached the controlled in-flight request."
+            exit 1
+          }
+
+          ABORT_RESPONSE="$(curl --fail --silent --show-error -X POST -H "X-API-Key: $API_KEY" "http://127.0.0.1:5003/api/v1/scans/$CANCEL_SCAN_ID/abort")"
+          ABORT_STATE="$(printf '%s' "$ABORT_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status", ""))')"
+          test "$ABORT_STATE" = "aborting" -o "$ABORT_STATE" = "aborted"
+
+          # Redis may publish the abort signal immediately; wait for the
+          # PostgreSQL-backed report route to become ready before declaring done.
+          REPORT_CODE=""
+          for attempt in $(seq 1 100); do
+            REPORT_CODE="$(curl --silent --show-error -o /tmp/cancel-report.json -w '%{http_code}' -H "X-API-Key: $API_KEY" "http://127.0.0.1:5003/api/v1/scans/$CANCEL_SCAN_ID/report")"
+            if [ "$REPORT_CODE" = "200" ]; then
+              break
+            fi
+            if [ "$REPORT_CODE" != "202" ]; then
+              cat /tmp/cancel-report.json
+              echo "Unexpected report status while waiting for cancellation finalization: $REPORT_CODE"
+              exit 1
+            fi
+            sleep 0.5
+          done
+          test "$REPORT_CODE" = "200" || {
+            echo "The aborted scan did not finalize its PostgreSQL report."
+            exit 1
+          }
+
+          python3 - <<'PY'
+          import json
+          with open("/tmp/cancel-report.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          stats = report.get("scan_stats") or {}
+          assert stats.get("status") == "aborted", stats
+          print("End-to-end cancellation persisted:", {
+              "scan_id": report.get("scan_id"),
+              "status": stats.get("status"),
+              "network_operations": stats.get("network_operations"),
+          })
+          PY
+
+          BEFORE_COUNT="$(docker compose exec -T scanner-worker sh -c 'wc -l < /tmp/scan-fixture/cancel_requests.log' | tr -d ' ')"
+          sleep 1
+          AFTER_COUNT="$(docker compose exec -T scanner-worker sh -c 'wc -l < /tmp/scan-fixture/cancel_requests.log' | tr -d ' ')"
+          test "$BEFORE_COUNT" = "$AFTER_COUNT"
+          if docker compose exec -T scanner-worker sh -c "grep -qx '/late' /tmp/scan-fixture/cancel_requests.log"; then
+            echo "A new target request was issued after the cancellation signal."
+            exit 1
+          fi
+          echo "Cancellation gate passed: no additional target requests after finalization ($AFTER_COUNT recorded)."
+
       - name: Collect service status on failure
         if: failure()
         run: |
