@@ -1,4 +1,5 @@
 import json
+import hashlib
 import logging
 import os
 import threading
@@ -32,6 +33,45 @@ SEVERITY_SCORES = {'Critical': 15, 'High': 10, 'Medium': 5, 'Low': 2, 'Info': 0}
 # [V8 — تقدير كمي] قيم CVSS تقريبية مشتقة من درجة الخطورة، تُرفق بكل ثغرة
 # (في RBVM والتقارير) إلى أن يُدمج حاسِب CVSS v3.1 كامل في موجة لاحقة.
 APPROX_CVSS_SCORES = {'Critical': 9.3, 'High': 7.5, 'Medium': 5.4, 'Low': 3.1, 'Info': 0.0}
+
+# Atomic Redis token bucket shared by parallel workers, scans owned by the same
+# tenant, and scans targeting the same host. All keys are checked before any
+# bucket is consumed, preventing partial token consumption on a throttle event.
+_NETWORK_RATE_LIMIT_LUA = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + (tonumber(t[2]) / 1000000)
+local rate = tonumber(ARGV[1])
+local burst = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+local tokens = {}
+local wait_for = 0
+
+for i = 1, #KEYS do
+    local stored = redis.call('HMGET', KEYS[i], 'tokens', 'updated')
+    local available = tonumber(stored[1]) or burst
+    local updated = tonumber(stored[2]) or now
+    if now < updated then updated = now end
+    available = math.min(burst, available + ((now - updated) * rate))
+    tokens[i] = available
+    if available < 1 then
+        wait_for = math.max(wait_for, (1 - available) / rate)
+    end
+end
+
+if wait_for > 0 then
+    for i = 1, #KEYS do
+        redis.call('HSET', KEYS[i], 'tokens', tokens[i], 'updated', now)
+        redis.call('EXPIRE', KEYS[i], ttl)
+    end
+    return {0, wait_for}
+end
+
+for i = 1, #KEYS do
+    redis.call('HSET', KEYS[i], 'tokens', tokens[i] - 1, 'updated', now)
+    redis.call('EXPIRE', KEYS[i], ttl)
+end
+return {1, 0}
+"""
 
 
 class _ScopedSession(requests.Session):
@@ -94,6 +134,34 @@ class EthicalSecurityScannerV7:
             max(60, int(self.options.get("max_duration_seconds", 3600))),
             hard_duration,
         )
+
+        # Distributed rate ceilings: tenant + target + scan token buckets share
+        # one atomic Redis operation. Local tests/development use a per-scan
+        # in-process bucket when Redis is not configured.
+        hard_rate = min(
+            max(float(os.getenv("SCAN_HARD_MAX_NETWORK_RATE_PER_SECOND", "20")), 0.1),
+            1000.0,
+        )
+        self._network_rate_per_second = min(
+            max(float(os.getenv("SCAN_DEFAULT_NETWORK_RATE_PER_SECOND", "5")), 0.1),
+            hard_rate,
+        )
+        max_burst = max(1, int(hard_rate * 5))
+        self._network_rate_burst = min(
+            max(1, int(os.getenv("SCAN_NETWORK_RATE_BURST", "10"))),
+            max_burst,
+        )
+        tenant_id = str(self.options.get("rate_limit_tenant") or self.scan_id)
+        tenant_hash = hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:24]
+        target_hash = hashlib.sha256(self.domain.encode("utf-8")).hexdigest()[:24]
+        self._network_rate_keys = (
+            f"scanner:rate:tenant:{tenant_hash}",
+            f"scanner:rate:target:{target_hash}",
+            f"scanner:rate:scan:{self.scan_id}",
+        )
+        self._local_rate_tokens = float(self._network_rate_burst)
+        self._local_rate_updated = time.monotonic()
+        self._rate_limit_waits = 0
 
         # [فحص 2026-12 — نتيجة H2] النطاق المسموح لكل الطلبات الصادرة عبر المحرك
         # (الهدف + scope_domains). أي طلب خارج النطاق يُحجب ويُحصى.
@@ -184,9 +252,113 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to publish wall-clock budget event.")
         return True
 
+    def _acquire_network_rate_token(self) -> bool:
+        """Wait for tenant/target/scan token buckets before a target connection."""
+        rate = self._network_rate_per_second
+        burst = self._network_rate_burst
+
+        while True:
+            if self._check_if_aborted():
+                return False
+
+            if redis_client:
+                ttl = max(60, int((burst / rate) * 10) + 30)
+                try:
+                    allowed, wait_seconds = redis_client.eval(
+                        _NETWORK_RATE_LIMIT_LUA,
+                        len(self._network_rate_keys),
+                        *self._network_rate_keys,
+                        rate,
+                        burst,
+                        ttl,
+                    )
+                except Exception as exc:
+                    # A distributed quota cannot silently disappear when Redis
+                    # becomes unavailable mid-scan. Stop target traffic safely.
+                    self._fatal_error = RuntimeError(
+                        f"Distributed network rate limiter unavailable: {type(exc).__name__}"
+                    )
+                    self._cancel_event.set()
+                    self.logger.error("Network rate limiter unavailable; scan stopped safely: %s", exc)
+                    return False
+                if int(allowed) == 1:
+                    return True
+                wait_for = max(0.01, min(float(wait_seconds), 0.25))
+            else:
+                # Isolated development/test mode: enforce the same rate per scan.
+                now = time.monotonic()
+                with self._budget_lock:
+                    elapsed = max(0.0, now - self._local_rate_updated)
+                    self._local_rate_tokens = min(
+                        float(burst),
+                        self._local_rate_tokens + elapsed * rate,
+                    )
+                    self._local_rate_updated = now
+                    if self._local_rate_tokens >= 1.0:
+                        self._local_rate_tokens -= 1.0
+                        return True
+                    wait_for = max(0.01, min((1.0 - self._local_rate_tokens) / rate, 0.25))
+
+            self._rate_limit_waits += 1
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["rate_limit_waits"] = self._rate_limit_waits
+                stats["network_rate_per_second"] = rate
+                stats["network_rate_burst"] = burst
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "rate_limit_waits", 1)
+                except Exception:
+                    self.logger.exception("Unable to publish network rate-limit wait counter.")
+            time.sleep(wait_for)
+
+    def _mark_network_budget_exhausted(self, operation_type: str) -> bool:
+        with self._budget_lock:
+            if not self._budget_exhausted:
+                self._budget_exhausted = True
+                self._fatal_error = RuntimeError(
+                    f"Scan exceeded its {self._max_network_operations}-operation network budget."
+                )
+                self._cancel_event.set()
+            count = self._network_operations
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["resource_budget_exhausted"] = "network_operations"
+            stats["max_network_operations"] = self._max_network_operations
+            stats["network_operations"] = count
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "resource_budget_exhausted": "network_operations",
+                    "phase": "Resource Budget Exhausted",
+                    "network_operations": count,
+                })
+                redis_client.rpush(
+                    f"scan_log:{self.scan_id}",
+                    "[BUDGET] Network-operation limit reached; no further target connections are allowed."
+                )
+                redis_client.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+            except Exception:
+                self.logger.exception("Unable to publish network budget event.")
+        return False
+
     def consume_network_operation(self, operation_type: str = "http") -> bool:
         """Atomically consume one outbound operation from this scan's total budget."""
         if self._check_resource_time_budget():
+            return False
+
+        # Fast pre-check avoids sleeping for a token once the total operation
+        # budget is already exhausted. Re-check under lock after token acquire
+        # to handle races between parallel scanner modules.
+        with self._budget_lock:
+            if self._network_operations >= self._max_network_operations:
+                exhausted_before_rate = True
+            else:
+                exhausted_before_rate = False
+        if exhausted_before_rate:
+            return self._mark_network_budget_exhausted(operation_type)
+
+        if not self._acquire_network_rate_token():
             return False
 
         exhausted = False
@@ -237,6 +409,9 @@ class EthicalSecurityScannerV7:
             stats["network_operations_by_type"] = type_counts
             stats["max_network_operations"] = self._max_network_operations
             stats["max_duration_seconds"] = self._max_duration_seconds
+            stats["network_rate_per_second"] = self._network_rate_per_second
+            stats["network_rate_burst"] = self._network_rate_burst
+            stats["rate_limit_waits"] = self._rate_limit_waits
 
         if redis_client:
             try:
