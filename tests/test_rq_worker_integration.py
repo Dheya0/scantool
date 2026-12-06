@@ -482,3 +482,106 @@ def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeyp
         raw_connection.close()
         monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
         monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
+
+
+@pytest.mark.skipif(
+    not os.getenv("REDIS_URL") or not os.getenv("DATABASE_URL"),
+    reason="Redis and PostgreSQL services are required for startup recovery fail-closed testing",
+)
+def test_web_startup_preserves_running_scan_when_rq_status_cannot_be_read(monkeypatch):
+    """An unreadable RQ status is unknown, not proof that a worker job is missing."""
+    scan_id = str(uuid.uuid4())
+    queue_name = f"scans-recovery-unreadable-{scan_id[:8]}"
+
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+    monkeypatch.setenv("SCAN_QUEUE_NAME", queue_name)
+    monkeypatch.setenv("SCANNER_JOB_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+
+    decoded_connection = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    monkeypatch.setattr(scanner, "redis_client", decoded_connection)
+    app = scanner.create_app()
+
+    with app.app_context():
+        owner = User(
+            username=f"rq-unreadable-{scan_id[:8]}",
+            email=f"rq-unreadable-{scan_id[:8]}@example.test",
+            password_hash="not-used-by-this-integration-test",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.commit()
+        scan = Scan(
+            id=scan_id,
+            target_url="https://authorized.example.test/",
+            user_id=owner.id,
+            status="running",
+            results=json.dumps({
+                "scan_id": scan_id,
+                "target": "https://authorized.example.test/",
+                "vulnerabilities": [{"name": "Keep this partial finding", "severity": "Medium"}],
+                "risk_score": 4,
+                "scan_stats": {"status": "running", "requests_made": 5},
+            }),
+        )
+        scanner.db.session.add(scan)
+        scanner.db.session.commit()
+
+    decoded_connection.hset(f"scan:{scan_id}", mapping={"status": "running"})
+    encrypted = queueing.encrypt_scan_options({
+        "target_url": "https://authorized.example.test/",
+        "authorization": True,
+        "password_value": "must-not-be-deleted-on-unknown-job-status",
+    })
+    decoded_connection.set(queueing.payload_key(scan_id), encrypted)
+
+    class UnreadableJob:
+        def get_status(self, refresh=True):
+            raise redis.exceptions.ConnectionError("temporary RQ status read failure")
+
+    class QueueWithUnreadableJob:
+        def fetch_job(self, requested_id):
+            assert requested_id == scan_id
+            return UnreadableJob()
+
+    monkeypatch.setattr(queueing, "get_scan_queue", lambda: QueueWithUnreadableJob())
+    monkeypatch.setenv("SCANNER_ROLE", "web")
+
+    try:
+        recovered = scanner._recover_orphaned_scans(app)
+        assert recovered == 0
+        assert app.extensions["scan_recovery"] == {
+            "status": "partial",
+            "candidate_count": 1,
+            "recovered": 0,
+            "inspection_errors": 1,
+        }
+
+        with app.app_context():
+            persisted = scanner.db.session.get(Scan, scan_id)
+            assert persisted.status == "running"
+            report = json.loads(persisted.results)
+            assert report["scan_stats"]["status"] == "running"
+            assert report["vulnerabilities"][0]["name"] == "Keep this partial finding"
+            assert report["risk_score"] == 4
+
+        assert decoded_connection.hget(f"scan:{scan_id}", "status") == "running"
+        assert decoded_connection.get(queueing.payload_key(scan_id)) is not None
+
+    finally:
+        try:
+            with app.app_context():
+                persisted = scanner.db.session.get(Scan, scan_id)
+                if persisted is not None:
+                    owner = scanner.db.session.get(User, persisted.user_id)
+                    scanner.db.session.delete(persisted)
+                    if owner is not None:
+                        scanner.db.session.delete(owner)
+                    scanner.db.session.commit()
+        except Exception:
+            with app.app_context():
+                scanner.db.session.rollback()
+        decoded_connection.delete(
+            f"scan:{scan_id}",
+            f"scan_log:{scan_id}",
+            queueing.payload_key(scan_id),
+        )
+        decoded_connection.close()
