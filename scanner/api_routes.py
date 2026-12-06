@@ -12,7 +12,7 @@ from flask import request, jsonify, current_app, url_for
 
 from . import db, redis_client, limiter, api_bp
 from .models import Scan, User
-from .queueing import enqueue_scan, ScanQueueError
+from .queueing import enqueue_scan, reconcile_scan_state, cancel_queued_scan, ScanQueueError
 from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
 
@@ -85,6 +85,8 @@ def get_scan_status(user, scan_id):
     if not scan:
         return jsonify({'code': 'NOT_FOUND', 'message': 'Scan not found or access denied.'}), 404
 
+    reconcile_scan_state(scan)
+
     info = {}
     try:
         if redis_client:
@@ -120,6 +122,43 @@ def get_scan_status(user, scan_id):
             response_data['error'] = 'Failed to parse results.'
 
     return jsonify(response_data)
+
+
+@api_bp.route('/scans/<scan_id>/abort', methods=['POST'])
+@api_auth_required
+def abort_scan(user, scan_id):
+    scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first()
+    if not scan:
+        return jsonify({'code': 'NOT_FOUND', 'message': 'Scan not found or access denied.'}), 404
+    if scan.status in ('completed', 'error', 'aborted'):
+        return jsonify({'code': 'ALREADY_FINISHED', 'status': scan.status}), 409
+    if not redis_client:
+        return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
+
+    try:
+        if cancel_queued_scan(scan_id):
+            scan.status = 'aborted'
+            scan.results = json.dumps({
+                'scan_id': scan_id,
+                'target': scan.target_url,
+                'vulnerabilities': [],
+                'risk_score': 0,
+                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+            })
+            db.session.commit()
+            redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+            return jsonify({'scan_id': scan_id, 'status': 'aborted'})
+
+        redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+        redis_client.rpush(
+            f"scan_log:{scan_id}",
+            "[API ACTION] Cooperative cancellation requested."
+        )
+        redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+        return jsonify({'scan_id': scan_id, 'status': 'aborting'})
+    except Exception as exc:
+        current_app.logger.exception("API abort request failed for %s: %s", scan_id, exc)
+        return jsonify({'code': 'ABORT_FAILED', 'message': 'Unable to request cancellation.'}), 503
 
 
 @api_bp.route('/scans/<scan_id>/report', methods=['GET'])
