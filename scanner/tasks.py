@@ -144,3 +144,30 @@ def run_scan_job(scan_id: str):
             connection.delete(payload_key(scan_id))
         except Exception:
             logger.exception("Unable to remove encrypted scan payload for %s", scan_id)
+
+
+def run_worker_health_check(nonce: str):
+    """Minimal real-worker smoke task used by deployment checks.
+
+    It exercises the isolated RQ process, Flask app factory, PostgreSQL session,
+    and Redis client without opening any target connection or creating a scan.
+    """
+    import scanner
+    from sqlalchemy import text
+    from . import create_app
+
+    if not isinstance(nonce, str) or not nonce or len(nonce) > 128:
+        raise ValueError("Worker health nonce is invalid.")
+
+    app = create_app()
+    with app.app_context():
+        result = scanner.db.session.execute(text("SELECT 1")).scalar_one()
+        if result != 1:
+            raise RuntimeError("PostgreSQL health query returned an unexpected result.")
+
+    if scanner.redis_client is None:
+        raise RuntimeError("Redis client is unavailable inside the RQ worker.")
+
+    marker = f"worker:health:{nonce}"
+    scanner.redis_client.setex(marker, 120, "ok")
+    return {"nonce": nonce, "status": "ok", "database": "ok", "redis": "ok"}
