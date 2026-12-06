@@ -142,7 +142,10 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
         completed_job = queue.fetch_job(scan_id)
         assert completed_job is not None
         completed_status = completed_job.get_status(refresh=True)
-        assert getattr(completed_status, "value", str(completed_status)).lower() == "finished"
+        status_value = getattr(completed_status, "value", str(completed_status)).lower()
+        assert status_value == "finished", (
+            f"RQ worker status was {status_value}; exception: {completed_job.exc_info}"
+        )
         assert completed_job.return_value() == {"scan_id": scan_id, "status": "completed"}
 
         with app.app_context():
