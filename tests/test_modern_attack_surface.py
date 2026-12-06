@@ -11,6 +11,13 @@ class FakeResponse:
         self.headers = headers or {}
         self.text = text
         self.request = SimpleNamespace(headers=request_headers or {})
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    def iter_content(self, chunk_size=8192):
+        yield self.text.encode("utf-8")
 
     def json(self):
         import json
@@ -94,7 +101,7 @@ def test_cors_requires_two_reflected_origins_and_credentials():
     finding = context.findings[0]
     assert finding["name"] == "CORS Trusts Arbitrary Origins with Credentials"
     assert finding["severity"] == "Medium"
-    assert finding["confidence"] == 0.86
+    assert finding["confidence"] == 0.90
     assert len(finding["evidence"]["probes"]) == 2
 
 
@@ -166,3 +173,15 @@ def test_websocket_and_source_map_signatures_are_detected():
     assert not ModernAttackSurfaceModule.WS_RE.search(
         'const socket = new WebSocket("wss://socket.example.test/live");'
     )
+
+
+def test_bounded_response_reader_rejects_oversized_content_length_and_closes():
+    context = FakeContext()
+    module = _module(context)
+    response = FakeResponse(
+        headers={"Content-Length": "100"},
+        text="x" * 100,
+    )
+
+    assert module._read_bounded_text(response, max_bytes=16) is None
+    assert response.closed is True
