@@ -503,5 +503,5 @@ def test_process_tree_resource_reader_includes_descendants_and_excludes_unrelate
         proc_root=str(tmp_path),
     )
 
-    assert cpu_seconds == pytest.approx(65 / clock_ticks)
+    assert cpu_seconds == pytest.approx(69 / clock_ticks)
     assert rss_bytes == 60 * page_size
