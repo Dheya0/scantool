@@ -5,45 +5,72 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
 
+def _redact_worker_error(message: str) -> str:
+    """Remove common secret-bearing values before an error enters reports or logs."""
+    value = str(message or "")[:1000]
+    value = re.sub(
+        r"(?i)(password|passwd|token|secret|authorization|api[_-]?key)(\\s*[=:]\\s*)([^&\\s,;]+)",
+        r"\\1\\2[REDACTED]",
+        value,
+    )
+    value = re.sub(r"(://)[^/@\\s]+:[^/@\\s]+@", r"\\1[REDACTED]@", value)
+    return value[:500]
+
+
 def _set_scan_error(app, scan_id: str, message: str):
+    """Mark a failed worker without overwriting any snapshots/findings already saved."""
     import scanner
     from .models import Scan
 
+    safe_message = _redact_worker_error(message)
     try:
         with app.app_context():
             scan = scanner.db.session.get(Scan, scan_id)
             if scan:
+                try:
+                    results = json.loads(scan.results or "{}")
+                    if not isinstance(results, dict):
+                        results = {}
+                except (json.JSONDecodeError, TypeError):
+                    results = {}
+
+                results.setdefault("scan_id", scan_id)
+                results.setdefault("target", scan.target_url)
+                results.setdefault("scan_time", datetime.now(timezone.utc).isoformat())
+                results.setdefault("vulnerabilities", [])
+                results.setdefault("risk_score", 0)
+                stats = results.get("scan_stats")
+                if not isinstance(stats, dict):
+                    stats = {}
+                stats["status"] = "error"
+                stats["worker_error"] = safe_message
+                results["scan_stats"] = stats
+
                 scan.status = "error"
-                scan.results = json.dumps({
-                    "scan_id": scan_id,
-                    "target": scan.target_url,
-                    "scan_time": datetime.now(timezone.utc).isoformat(),
-                    "vulnerabilities": [],
-                    "risk_score": 0,
-                    "scan_stats": {
-                        "status": "error",
-                        "worker_error": message[:500],
-                    },
-                })
+                scan.results = json.dumps(results, ensure_ascii=False)
                 scanner.db.session.commit()
     except Exception:
         logger.exception("Unable to persist worker error for scan %s", scan_id)
 
     try:
         if scanner.redis_client:
-            scanner.redis_client.hset(f"scan:{scan_id}", mapping={
+            pipe = scanner.redis_client.pipeline()
+            pipe.hset(f"scan:{scan_id}", mapping={
                 "status": "error",
                 "phase": "Worker Error",
             })
-            scanner.redis_client.rpush(
+            pipe.rpush(
                 f"scan_log:{scan_id}",
-                f"[WORKER ERROR] {message[:300]}"
+                f"[WORKER ERROR] {safe_message[:300]}"
             )
+            pipe.ltrim(f"scan_log:{scan_id}", -200, -1)
+            pipe.execute()
     except Exception:
         logger.exception("Unable to publish worker error for scan %s", scan_id)
 
