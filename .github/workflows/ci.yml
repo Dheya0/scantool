@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Compile Python sources
+        run: python -m compileall -q scanner run.py
+
+      - name: Run automated tests
+        run: python -m pytest tests/ -v --tb=short
+
+      - name: Application factory smoke check
+        env:
+          FLASK_SECRET_KEY: ci-only-test-secret-not-for-production
+          REDIS_URL: ""
+        run: |
+          python -c "import pkgutil; setattr(pkgutil, 'ImpImporter', None) if not hasattr(pkgutil, 'ImpImporter') else None; from scanner import create_app; app = create_app(); print('create_app OK')"
