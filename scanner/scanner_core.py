@@ -231,6 +231,28 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to update network-operation budget counter.")
         return True
 
+    def _bounded_http_timeout(self, supplied=None):
+        """Clamp connect/read timeouts to the remaining per-scan wall-clock budget."""
+        remaining = max(0.05, self.remaining_scan_seconds())
+        default_read = float(self.options.get("timeout", 20))
+
+        if supplied is None:
+            connect_timeout, read_timeout = 5.0, default_read
+        elif isinstance(supplied, (int, float)):
+            connect_timeout, read_timeout = 5.0, float(supplied)
+        elif isinstance(supplied, (tuple, list)) and len(supplied) == 2:
+            connect_timeout = 5.0 if supplied[0] is None else float(supplied[0])
+            read_timeout = default_read if supplied[1] is None else float(supplied[1])
+        else:
+            # Preserve supported Requests timeout objects while still having
+            # already checked the scan's remaining budget at the call boundary.
+            return supplied
+
+        return (
+            max(0.05, min(connect_timeout, remaining)),
+            max(0.05, min(read_timeout, remaining)),
+        )
+
     def _create_scoped_session(self) -> requests.Session:
         pool_size = min(max(4, int(self.options.get('thread_count', 20))), 32)
         session = _ScopedSession(self._is_in_scope)
@@ -533,7 +555,7 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to update Redis request counter.")
         try:
-            kwargs.setdefault('timeout', (5.0, float(self.options.get('timeout', 20))))
+            kwargs['timeout'] = self._bounded_http_timeout(kwargs.get('timeout'))
             kwargs.setdefault('allow_redirects', False)
             response = session.request(method.upper(), url, **kwargs)
             self._observe_response(response)
@@ -577,12 +599,7 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to update Redis request counter.")
 
         try:
-            timeout = kwargs.pop('timeout', None)
-            if timeout is None:
-                timeout = (5.0, float(self.options.get('timeout', 20)))
-            elif isinstance(timeout, (int, float)):
-                timeout = (5.0, float(timeout))
-
+            timeout = self._bounded_http_timeout(kwargs.pop('timeout', None))
             response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
             self._observe_response(response)
             return response
@@ -929,7 +946,16 @@ class EthicalSecurityScannerV7:
         return {
             "scan_id": self.scan_id, "target": self.target_url,
             "scan_time": datetime.now(timezone.utc).isoformat(), "vulnerabilities": [], "risk_score": 0,
-            "scan_stats": {"start_time": time.time(), "requests_made": 0, "requests_blocked": 0, "errors_encountered": 0},
+            "scan_stats": {
+                "start_time": time.time(),
+                "requests_made": 0,
+                "requests_blocked": 0,
+                "errors_encountered": 0,
+                "network_operations": 0,
+                "network_operations_by_type": {},
+                "max_network_operations": self._max_network_operations,
+                "max_duration_seconds": self._max_duration_seconds,
+            },
             "context": {"urls_found": set(), "forms_found": [], "technologies": {}, "interesting_paths": set()}
         }
 
