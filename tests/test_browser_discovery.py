@@ -70,6 +70,8 @@ def make_crawler(shared=None):
     crawler._browser_session_id = "scan-session-test"
     crawler._browser_frame_pages = {}
     crawler._browser_frame_loaders = {}
+    crawler._browser_websocket_requests = {}
+    crawler.assets_found = set()
     crawler._browser_inflight_requests = {}
     crawler._browser_observation_sequence = 0
     crawler._normalize_url = lambda value, _base: value
@@ -381,3 +383,152 @@ def test_scan_context_transient_replay_store_delegates_to_scanner_engine():
     assert len(context.browser_replay_forms) == 1
     context.clear_browser_replay_forms()
     assert scanner._browser_replay_forms == []
+
+
+
+def test_captures_websocket_handshake_metadata_without_recording_frames():
+    crawler = make_crawler()
+    driver = FakeBrowserDriver([
+        {
+            "method": "Network.webSocketCreated",
+            "params": {
+                "requestId": "ws-1",
+                "url": "wss://app.example.test/live?access_token=very-secret",
+                "initiator": {"type": "script"},
+            },
+        },
+        {
+            "method": "Network.webSocketHandshakeResponseReceived",
+            "params": {
+                "requestId": "ws-1",
+                "response": {"status": 101, "headers": {"Upgrade": "websocket"}},
+            },
+        },
+        {
+            "method": "Network.webSocketFrameReceived",
+            "params": {
+                "requestId": "ws-1",
+                "response": {"payloadData": "private websocket message"},
+            },
+        },
+        {
+            "method": "Network.webSocketClosed",
+            "params": {"requestId": "ws-1"},
+        },
+    ])
+
+    crawler._extract_network_logs(driver, "https://app.example.test/dashboard")
+
+    observations = crawler.context.shared["browser_network_observations"]
+    websocket = next(item for item in observations if item["resource_type"] == "WebSocket")
+    assert websocket["method"] == "WEBSOCKET"
+    assert websocket["response_status"] == 101
+    assert websocket["handshake_observed"] is True
+    assert websocket["closed"] is True
+    assert websocket["websocket_frames_recorded"] is False
+    assert "very-secret" not in repr(observations)
+    assert "private websocket message" not in repr(observations)
+
+
+def test_ignores_out_of_scope_websocket_handshakes():
+    crawler = make_crawler()
+    driver = FakeBrowserDriver([{
+        "method": "Network.webSocketCreated",
+        "params": {
+            "requestId": "ws-outside",
+            "url": "wss://outside.example.org/live",
+            "initiator": {"type": "script"},
+        },
+    }])
+
+    crawler._extract_network_logs(driver, "https://app.example.test/")
+
+    assert not any(
+        item.get("resource_type") == "WebSocket"
+        for item in crawler.context.shared.get("browser_network_observations", [])
+    )
+
+
+def test_captures_sse_message_counts_without_storing_event_data():
+    crawler = make_crawler()
+    driver = FakeBrowserDriver([
+        {
+            "method": "Network.requestWillBeSent",
+            "params": {
+                "requestId": "event-source-1",
+                "type": "EventSource",
+                "timestamp": 1.0,
+                "frameId": "main-frame",
+                "loaderId": "loader-home",
+                "documentURL": "https://app.example.test/",
+                "request": {
+                    "url": "https://app.example.test/events",
+                    "method": "GET",
+                    "headers": {"Accept": "text/event-stream"},
+                },
+            },
+        },
+        {
+            "method": "Network.responseReceived",
+            "params": {
+                "requestId": "event-source-1",
+                "response": {"status": 200, "mimeType": "text/event-stream"},
+            },
+        },
+        {
+            "method": "Network.eventSourceMessageReceived",
+            "params": {
+                "requestId": "event-source-1",
+                "timestamp": 2.0,
+                "eventName": "account-update",
+                "eventId": "private-id",
+                "data": "private account details",
+            },
+        },
+    ])
+
+    crawler._extract_network_logs(driver, "https://app.example.test/")
+
+    event = next(
+        item for item in crawler.context.shared["browser_network_observations"]
+        if item["resource_type"] == "EventSource"
+    )
+    assert event["protocol"] == "server_sent_events"
+    assert event["response_status"] == 200
+    assert event["response_mime_type"] == "text/event-stream"
+    assert event["eventsource_messages_seen"] == 1
+    serialized = repr(crawler.context.shared["browser_network_observations"])
+    assert "private account details" not in serialized
+    assert "private-id" not in serialized
+
+
+def test_captures_css_asset_references_without_queueing_assets_as_pages():
+    from urllib.parse import urljoin
+
+    crawler = make_crawler()
+    crawler._normalize_url = lambda value, base: urljoin(base, value)
+    links, scripts = crawler._extract_from_content(
+        """
+        @import url('/theme/rtl.css');
+        @font-face { src: url('/assets/fonts/app.woff2'); }
+        .hero { background: url('https://outside.example.org/pixel.png'); }
+        """,
+        "https://app.example.test/css/site.css",
+        "text/css; charset=utf-8",
+    )
+
+    assert links == set()
+    assert scripts == set()
+    assert "https://app.example.test/theme/rtl.css" in crawler.assets_found
+    assert "https://app.example.test/assets/fonts/app.woff2" in crawler.assets_found
+    assert all("outside.example.org" not in item for item in crawler.assets_found)
+    assert crawler.urls_found == set()
+
+
+def test_text_content_type_detection_accepts_vendor_json_and_graphql_json():
+    crawler = make_crawler()
+    assert crawler._is_textual_content_type("application/vnd.api+json")
+    assert crawler._is_textual_content_type("application/graphql-response+json")
+    assert crawler._is_textual_content_type("application/problem+json")
+    assert crawler._is_textual_content_type("text/event-stream")
+    assert not crawler._is_textual_content_type("application/octet-stream")

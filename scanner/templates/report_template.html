@@ -114,6 +114,55 @@
         </div>
     </div>
 
+    {% set technology_inventory = results.context.get('technology_inventory', {}) %}
+    {% set technology_map = technology_inventory.get('technologies', {}) %}
+    {% if technology_map %}
+    <section id="technology-inventory">
+        <h2 class="section-title">
+            1.1 {% if lang == 'ar' %}بصمة التقنيات وبيئة التشغيل{% else %}Technology and Runtime Fingerprint{% endif %}
+        </h2>
+        <p class="workflow-note">
+            {% if lang == 'ar' %}
+            هذه مؤشرات تقنية مرصودة من الرؤوس والكوكيز ومحتوى الصفحة ومسارات الأصول. لا تمثل أسماء اللغات والأطر دليلاً قطعياً على بيئة الخادم، وتُعرض درجة الثقة وعدد الإشارات لكل تقنية.
+            {% else %}
+            These technologies are inferred from observed headers, cookie names, page markers, and asset paths. Runtime labels are evidence-based indicators rather than proof of the server implementation.
+            {% endif %}
+        </p>
+        <div class="summary-grid">
+            <div class="summary-card">
+                <div class="value">{{ technology_inventory.get('technology_count', technology_map|length) }}</div>
+                <div class="label">{% if lang == 'ar' %}تقنيات مرصودة{% else %}Technologies observed{% endif %}</div>
+            </div>
+            <div class="summary-card">
+                <div class="value">{{ technology_inventory.get('signal_count', 0) }}</div>
+                <div class="label">{% if lang == 'ar' %}إشارات دليل{% else %}Evidence signals{% endif %}</div>
+            </div>
+        </div>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}التقنية{% else %}Technology{% endif %}</th>
+                <th>{% if lang == 'ar' %}الفئة{% else %}Category{% endif %}</th>
+                <th>{% if lang == 'ar' %}الثقة{% else %}Confidence{% endif %}</th>
+                <th>{% if lang == 'ar' %}الإشارات المرصودة{% else %}Observed indicators{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for technology in technology_map.values()|sort(attribute='confidence', reverse=true) %}
+                <tr>
+                    <td>{{ technology.name }}</td>
+                    <td>{{ technology.category }}</td>
+                    <td>{{ '%.0f'|format((technology.confidence|default(0, true)|float) * 100) }}%</td>
+                    <td>
+                        {% for signal in technology.signals[:5] %}
+                            {{ signal.indicator }}{% if signal.path %} ({{ signal.path }}){% endif %}{% if not loop.last %}; {% endif %}
+                        {% endfor %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endif %}
+
     <div class="page-break"></div>
 
     <!-- Detailed Findings -->
@@ -209,6 +258,8 @@
             <div class="summary-card"><div class="value">{{ workflow_summary.observed_steps }}</div><div class="label">{% if lang == 'ar' %}خطوات طلب{% else %}Request steps{% endif %}</div></div>
             <div class="summary-card"><div class="value">{{ workflow_summary.unique_endpoints }}</div><div class="label">{% if lang == 'ar' %}نقاط API{% else %}API endpoints{% endif %}</div></div>
             <div class="summary-card"><div class="value">{{ workflow_summary.state_changing_endpoints }}</div><div class="label">{% if lang == 'ar' %}نقاط تغيّر الحالة{% else %}State-changing endpoints{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ workflow_summary.websocket_observations|default(0) }}</div><div class="label">WebSocket</div></div>
+            <div class="summary-card"><div class="value">{{ workflow_summary.sse_streams_observed|default(0) }}</div><div class="label">SSE</div></div>
         </div>
 
         {% for flow in workflow_graph.get('flows', [])[:20] %}
@@ -220,6 +271,8 @@
                 <th>{% if lang == 'ar' %}المسار{% else %}Endpoint{% endif %}</th>
                 <th>{% if lang == 'ar' %}الحالة{% else %}Status{% endif %}</th>
                 <th>{% if lang == 'ar' %}المصدر{% else %}Initiator{% endif %}</th>
+                <th>{% if lang == 'ar' %}النقل{% else %}Transport{% endif %}</th>
+                <th>{% if lang == 'ar' %}تدفق/مصافحة{% else %}Stream / handshake{% endif %}</th>
             </tr></thead>
             <tbody>
             {% for step in flow.steps %}
@@ -229,6 +282,14 @@
                     <td>{{ step.endpoint }}</td>
                     <td>{{ step.status if step.status is not none else '—' }}</td>
                     <td>{{ step.initiator_type or '—' }}</td>
+                    <td>{{ step.protocol or 'http_api' }}</td>
+                    <td>
+                        {% if step.protocol == 'server_sent_events' %}
+                            {{ step.eventsource_messages_seen }} {% if lang == 'ar' %}رسالة{% else %}messages{% endif %}
+                        {% elif step.protocol == 'websocket' %}
+                            {{ 'Handshake observed' if step.websocket_handshake_observed else 'Handshake not observed' }}
+                        {% else %}—{% endif %}
+                    </td>
                 </tr>
             {% endfor %}
             </tbody>

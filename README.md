@@ -21,6 +21,9 @@
 | 🚦 تحكم موزع في المعدل | Token Bucket ذري في Redis لكل مستخدم وهدف وفحص؛ افتراضيًا 5 اتصالات/ثانية، وحد أعلى للمشغّل 20/ثانية |
 | 📦 حدود التشغيل | قيود CPU/Memory/PIDs مستقلة لخدمات Web وWorker وPostgreSQL وRedis في Docker Compose |
 | 🛡️ 27+ وحدة كشف | من SQLi/XSS/SSRF/XXE/SSTI/LFI إلى GraphQL و JWT وتهريب الطلبات وتسميم الذاكرة المؤقتة و DOM XSS |
+| 🧩 بصمة تقنية متعددة الإشارات | مؤشرات للغات وبيئات PHP وPython وJava و.NET وNode.js وRuby وGo وRust وElixir وKotlin وScala، مع أطر الواجهة الأمامية وCMS والخوادم والبوابات الطرفية |
+| 🔌 جرد البروتوكولات | REST/JSON وGraphQL وgRPC وgRPC-Web وSSE وWebSocket وSOAP وXML-RPC وJSON-RPC، مع التقاط بيانات المصافحة دون تسجيل محتوى الرسائل |
+| 🎨 تغطية الأصول | استخراج مراجع CSS والأصول من النطاق المصرح به، وفهم أنواع MIME ذات JSON المخصص وملفات النص متعددة الترميزات |
 | 🧠 ثقة كل ثغرة | كل نتيجة تحمل `confidence` (0..1) ودرجة CVSS تقريبية — لا ضجيج أصفر بلا تمييز |
 | 🗄️ إدارة مخاطر RBVM | كل ثغرة تُحفظ في جدول `vulnerability` قابل للتتبع (first_seen/last_seen/status) |
 | 🔐 حماية بيانات المهام | إعدادات الحسابات تُشفّر باستخدام Fernet قبل وضعها في Redis، ولا تمر كلمات المرور ضمن معاملات RQ |
@@ -179,3 +182,15 @@ confidence score and an approximate CVSS value, and is persisted to a trackable
 `vulnerability` table (RBVM). Ships with Docker Compose, an RQ worker process, encrypted scan-job options, PostgreSQL/Redis, per-scan network and wall-clock budgets, container resource ceilings, GitHub Actions CI and pytest.
 
 **Legal:** Use only against systems you own or have written authorization to test.
+
+
+## تغطية المنصات والبروتوكولات وحدود الاستدلال
+
+تعمل طبقة الاكتشاف على مستوى HTTP وHTML وJavaScript وCSS وJSON وXML ومواصفات API، لذلك لا تعتمد اختبارات الإدخال على لغة خادم واحدة. تستخدم بصمة التقنية عدة مؤشرات مستقلة (الرؤوس، أسماء الكوكيز، علامات الإطار، ومسارات الأصول) وتعرض درجة ثقة بدلاً من الادعاء بأن إشارة واحدة تثبت لغة الخادم.
+
+- **بيئات التشغيل والأطر:** مؤشرات شائعة لـ PHP/Laravel/Symfony، Python/Django/FastAPI/Werkzeug/Uvicorn، Java/Servlet/Spring/Tomcat/Jetty/Quarkus/Ktor، ASP.NET/.NET/Kestrel، Node.js/Express/Next/Nuxt/Fastify/NestJS، Ruby/Rails/Puma، Go، Rust، Elixir/Phoenix، وKotlin/Scala.
+- **الواجهة الأمامية وCMS:** React وVue وAngular وSvelte وAstro وEmber وAlpine وjQuery وVite؛ وWordPress وDrupal وJoomla وMagento.
+- **واجهات وبروتوكولات:** اكتشاف API قائم على OpenAPI/Swagger وGraphQL، مع جرد الاستجابات/التدفقات التي تشير إلى gRPC وgRPC-Web وServer-Sent Events وWebSocket وSOAP وXML-RPC وJSON-RPC. يُرصد WebSocket handshake وعداد رسائل SSE دون تخزين الإطارات أو بيانات الأحداث.
+- **الأصول والترميز:** تتبع مراجع CSS والأصول داخل النطاق فقط، والاعتماد على charset المستجيب بدلاً من افتراض UTF-8 عند استخدام aiohttp.
+
+**حدود مهمة:** لا يمكن ضمان معرفة لغة الخادم عندما تُخفى البصمات خلف reverse proxy أو CDN أو عندما تكون التطبيقات مخصصة/مجمعة/مموهة. كما أن جرد بروتوكول مثل gRPC أو WebSocket لا يعني أن كل دلالات التطبيق قد اختُبرت. تتطلب اختبارات الصلاحيات بين الأدوار، والتدفقات المسجلة الدخول، ورسائل البروتوكولات الثنائية، والتطبيقات الأصلية أو بروتوكولات مثل MQTT/Kafka/WebRTC موصلات أو سيناريوهات مصرحاً بها مستقلة. يبقى الوضع الافتراضي رصدياً، ولا تُنفّذ عمليات تغيّر حالة التطبيق لمجرد اكتشافها.

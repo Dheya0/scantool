@@ -33,7 +33,12 @@ from ..scan_context import ScanContext
 from ..network_policy import AiohttpScopeResolver
 
 # --- Module Constants ---
-TEXT_MIME_PREFIXES = ("text/", "application/javascript", "application/json", "application/xml")
+TEXT_MIME_PREFIXES = (
+    "text/", "application/javascript", "application/json", "application/xml",
+    "application/graphql", "application/yaml", "application/x-yaml",
+)
+CSS_URL_RE = re.compile(r"""url\(\s*['"]?(?P<url>[^)'"]+)""", re.I)
+CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?['"](?P<url>[^'"]+)""", re.I)
 BINARY_EXT_BLACKLIST = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".mp4", ".mp3", ".wav", ".pdf",
                         ".zip", ".rar", ".woff", ".woff2", ".ttf"}
 JS_ENDPOINT_REGEXES = [
@@ -88,8 +93,10 @@ class UniversalCrawlerModule(ScannerModule):
         self.forms_found: list = self.context.get_shared_data('forms_found', [])
         self.js_endpoints: Set[str] = self.context.get_shared_data('js_endpoints', set())
         self.apis_found: Set[str] = self.context.get_shared_data('apis_found', set())
+        self.assets_found: Set[str] = self.context.get_shared_data('asset_references', set())
         self.scripts_parsed: Set[str] = set()
         self._browser_inflight_requests: Dict[str, int] = {}
+        self._browser_websocket_requests: Dict[str, int] = {}
         self._browser_observation_sequence = 0
         self._browser_session_id = uuid.uuid4().hex
         self._browser_frame_pages: Dict[str, str] = {}
@@ -127,6 +134,7 @@ class UniversalCrawlerModule(ScannerModule):
         self.context.set_shared_data('forms_found', self.forms_found)
         self.context.set_shared_data('js_endpoints', self.js_endpoints)
         self.context.set_shared_data('apis_found', self.apis_found)
+        self.context.set_shared_data('asset_references', self.assets_found)
 
     # ==========================================
     #             DYNAMIC CRAWLING
@@ -231,7 +239,7 @@ class UniversalCrawlerModule(ScannerModule):
         try:
             full_url = urljoin(base_url or "", str(raw_url or "").strip())
             parsed = urlparse(full_url)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname:
                 return ""
             host = parsed.hostname.lower().rstrip(".")
             if ":" in host and not host.startswith("["):
@@ -486,6 +494,18 @@ class UniversalCrawlerModule(ScannerModule):
             })
             self.context.set_shared_data("browser_dom_transitions", transitions)
 
+    def _sanitize_browser_websocket_url(self, raw_url, base_url):
+        """Validate WebSocket host/port against HTTP(S) scope without opening a socket."""
+        normalized = self._normalize_url(str(raw_url or ""), base_url)
+        parsed = urlparse(normalized or "")
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+            return ""
+        scope_scheme = "https" if parsed.scheme == "wss" else "http"
+        scope_url = urlunparse(parsed._replace(scheme=scope_scheme))
+        if not self.context.is_in_scope(scope_url):
+            return ""
+        return self._sanitize_browser_url(normalized, base_url)
+
     def _record_browser_navigation(self, raw_url, frame_id, loader_id, event_type, timestamp=0.0):
         """Record an in-scope main-frame navigation with redacted URL values."""
         normalized = self._normalize_url(str(raw_url or ""), self.context.target_url)
@@ -569,7 +589,7 @@ class UniversalCrawlerModule(ScannerModule):
                         request = params.get("request") or {}
                         req_url = str(request.get("url", ""))
                         resource_type = str(params.get("type", ""))
-                        if resource_type not in {"XHR", "Fetch"} or not self._is_valid_target(req_url):
+                        if resource_type not in {"XHR", "Fetch", "EventSource"} or not self._is_valid_target(req_url):
                             continue
 
                         normalized_url = self._normalize_url(req_url, base_url)
@@ -610,6 +630,8 @@ class UniversalCrawlerModule(ScannerModule):
                             "url": safe_url,
                             "method": str(request.get("method", "GET")).upper()[:12],
                             "resource_type": resource_type,
+                            "protocol": "server_sent_events" if resource_type == "EventSource" else "http_api",
+                            "eventsource_messages_seen": 0,
                             "initiator_type": str(initiator.get("type", ""))[:40],
                             "frame_id": str(params.get("frameId", ""))[:160],
                             "loader_id": str(params.get("loaderId", ""))[:160],
@@ -628,6 +650,68 @@ class UniversalCrawlerModule(ScannerModule):
                         self._store_browser_request_form(
                             safe_url, request.get("method"), request, source_page=source_page
                         )
+
+                    elif method == "Network.webSocketCreated":
+                        ws_url = self._sanitize_browser_websocket_url(
+                            params.get("url"), base_url
+                        )
+                        if not ws_url:
+                            continue
+                        frame_id = next(reversed(self._browser_frame_pages), "unknown-frame")
+                        source_page = self._browser_frame_pages.get(
+                            frame_id, self._sanitize_browser_url(base_url, base_url)
+                        )
+                        loader_id = self._browser_frame_loaders.get(frame_id, "")
+                        self._browser_observation_sequence += 1
+                        ws_record = {
+                            "sequence_index": self._browser_observation_sequence,
+                            "timestamp": float(params.get("timestamp", 0.0) or 0.0),
+                            "browser_session_id": self._browser_session_id,
+                            "source_page": source_page,
+                            "url": ws_url,
+                            "method": "WEBSOCKET",
+                            "resource_type": "WebSocket",
+                            "protocol": "websocket",
+                            "initiator_type": str((params.get("initiator") or {}).get("type", ""))[:40],
+                            "frame_id": frame_id,
+                            "loader_id": loader_id,
+                            "response_status": None,
+                            "response_mime_type": "",
+                            "failed": False,
+                            "loading_finished": False,
+                            "websocket_frames_recorded": False,
+                        }
+                        observations.append(ws_record)
+                        if request_id:
+                            self._browser_websocket_requests[request_id] = len(observations) - 1
+
+                    elif method == "Network.webSocketHandshakeResponseReceived":
+                        index = self._browser_websocket_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            handshake = params.get("response") or {}
+                            observations[index]["response_status"] = int(
+                                handshake.get("status", 0) or 0
+                            )
+                            observations[index]["handshake_observed"] = True
+
+                    elif method == "Network.webSocketClosed":
+                        index = self._browser_websocket_requests.pop(request_id, None)
+                        if index is not None and index < len(observations):
+                            observations[index]["closed"] = True
+                            observations[index]["loading_finished"] = True
+
+                    elif method == "Network.eventSourceMessageReceived":
+                        index = self._browser_inflight_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            record = observations[index]
+                            if record.get("resource_type") == "EventSource":
+                                record["eventsource_messages_seen"] = min(
+                                    10000, int(record.get("eventsource_messages_seen", 0)) + 1
+                                )
+                                record["last_event_timestamp"] = float(
+                                    params.get("timestamp", 0.0) or 0.0
+                                )
+                                # Event name, ID, and data are deliberately not persisted.
 
                     elif method == "Network.responseReceived":
                         index = self._browser_inflight_requests.get(request_id)
@@ -663,6 +747,11 @@ class UniversalCrawlerModule(ScannerModule):
                 self._browser_inflight_requests = {
                     request_id: index - trim_count
                     for request_id, index in self._browser_inflight_requests.items()
+                    if index >= trim_count
+                }
+                self._browser_websocket_requests = {
+                    request_id: index - trim_count
+                    for request_id, index in self._browser_websocket_requests.items()
                     if index >= trim_count
                 }
 
@@ -802,10 +891,13 @@ class UniversalCrawlerModule(ScannerModule):
                         continue
 
                     content_type = response.headers.get('Content-Type', '')
-                    if response.status == 200 and any(
-                        content_type.startswith(prefix) for prefix in TEXT_MIME_PREFIXES
-                    ):
-                        return await response.text(encoding='utf-8', errors='ignore'), content_type
+                    if response.status == 200 and self._is_textual_content_type(content_type):
+                        # Let aiohttp honor the response charset (including non-UTF-8 pages).
+                        try:
+                            body = await response.text()
+                        except (UnicodeDecodeError, LookupError):
+                            body = await response.text(encoding="utf-8", errors="replace")
+                        return body, content_type
                     return None, ""
             except Exception as exc:
                 self.logger.debug("Async fetch blocked or failed for %s: %s", current_url, exc)
@@ -831,8 +923,8 @@ class UniversalCrawlerModule(ScannerModule):
 
             # [فحص 2026-12 — C4] got_response: استجابة 4xx قد تحمل روابط تستحق التحليل
             if got_response(response) and response.text:
-                ct = response.headers.get('Content-Type', '')
-                if any(ct.startswith(p) for p in TEXT_MIME_PREFIXES):
+                ct = response.headers.get('Content-Type', '').lower()
+                if self._is_textual_content_type(ct):
                     new_links, _ = self._extract_from_content(response.text, current_url, ct)
                     self.urls_found.update(new_links)
 
@@ -846,6 +938,14 @@ class UniversalCrawlerModule(ScannerModule):
     # ==========================================
     #             UTILITY & PARSING
     # ==========================================
+    @staticmethod
+    def _is_textual_content_type(content_type: str) -> bool:
+        value = str(content_type or "").lower().split(";", 1)[0].strip()
+        return (
+            any(value.startswith(prefix) for prefix in TEXT_MIME_PREFIXES)
+                        or bool(re.match(r"application/[^/;]+\+(?:json|xml|yaml)$", value))
+        )
+
     def _parse_and_store_from_content(self, content: str, base_url: str, content_type: str):
         """وظيفة مركزية لتحليل المحتوى وتخزين البيانات في الوحدة."""
         links, scripts = self._extract_from_content(content, base_url, content_type)
@@ -855,7 +955,27 @@ class UniversalCrawlerModule(ScannerModule):
         """[إصلاح النقص 4] يستخرج البيانات ويعيدها دون تعديل الحالة العامة مباشرة."""
         links, scripts = set(), set()
 
-        # [إصلاح النقص 4] التعامل مع JSON
+        content_type = str(content_type or "").lower()
+        if "css" in content_type:
+            # CSS assets are inventoried separately; they are not queued as pages
+            # and never cause the crawler to fetch external font/image URLs.
+            references = set()
+            for match in CSS_URL_RE.finditer(content):
+                reference = (match.group("url") or "").strip()
+                if reference and not reference.lower().startswith(("data:", "blob:", "javascript:", "#")):
+                    references.add(reference)
+            for match in CSS_IMPORT_RE.finditer(content):
+                reference = (match.group("url") or "").strip()
+                if reference and not reference.lower().startswith(("data:", "blob:", "javascript:", "#")):
+                    references.add(reference)
+            for reference in list(references)[:200]:
+                normalized = self._normalize_url(reference, base_url)
+                if normalized and self.context.is_in_scope(normalized) and len(self.assets_found) < 500:
+                    self.assets_found.add(normalized)
+            self.context.set_shared_data("asset_references", self.assets_found)
+            return set(), set()
+
+        # JSON, JSON:API, GraphQL JSON and vendor +json documents.
         if 'json' in content_type:
             try:
                 self._extract_apis_from_json(json.loads(content), base_url)

@@ -233,3 +233,41 @@ def test_page_navigation_edges_are_observations_not_causal_claims():
     edge = context.data["browser_workflow_graph"]["page_navigation_edges"][0]
     assert edge["relationship"] == "observed_navigation_only"
     assert edge["causality_proven"] is False
+
+
+
+def test_workflow_report_inventory_includes_websocket_and_sse_without_payloads():
+    ws = observation(
+        1, "WEBSOCKET", "wss://app.example.test/live", 101,
+        browser_session_id="session-streams", frame_id="main-frame", loader_id="loader-home",
+    )
+    ws.update({
+        "resource_type": "WebSocket",
+        "protocol": "websocket",
+        "handshake_observed": True,
+        "closed": True,
+        "websocket_frames_recorded": False,
+    })
+    sse = observation(
+        2, "GET", "https://app.example.test/events", 200,
+        browser_session_id="session-streams", frame_id="main-frame", loader_id="loader-home",
+    )
+    sse.update({
+        "resource_type": "EventSource",
+        "protocol": "server_sent_events",
+        "eventsource_messages_seen": 7,
+        "response_mime_type": "text/event-stream",
+    })
+    context = WorkflowContext([ws, sse])
+
+    make_module(context).run()
+
+    summary = context.data["browser_workflow_summary"]
+    graph = context.data["browser_workflow_graph"]
+    assert summary["websocket_observations"] == 1
+    assert summary["websocket_handshakes_observed"] == 1
+    assert summary["sse_streams_observed"] == 1
+    assert summary["sse_messages_observed"] == 7
+    steps = graph["flows"][0]["steps"]
+    assert {step["protocol"] for step in steps} == {"websocket", "server_sent_events"}
+    assert all(step.get("websocket_frames_recorded") is not True for step in steps)

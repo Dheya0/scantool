@@ -148,6 +148,10 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
                     "status": normalized_status,
                     "status_class": self._status_class(normalized_status),
                     "resource_type": str(item.get("resource_type") or "")[:20],
+                    "protocol": str(item.get("protocol") or "http_api")[:40],
+                    "eventsource_messages_seen": min(10000, int(item.get("eventsource_messages_seen", 0) or 0)),
+                    "websocket_handshake_observed": bool(item.get("handshake_observed", False)),
+                    "websocket_closed": bool(item.get("closed", False)),
                     "initiator_type": str(item.get("initiator_type") or "")[:40],
                     "response_mime_type": str(item.get("response_mime_type") or "")[:100],
                     "failed": bool(item.get("failed")),
@@ -363,6 +367,20 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
             "page_navigation_events": len(navigation_events),
             "cross_page_transition_count": len(page_navigation_edges),
             "cross_page_session_journeys": len(browser_sessions),
+            "websocket_observations": sum(
+                1 for item in observations if item.get("resource_type") == "WebSocket"
+            ),
+            "websocket_handshakes_observed": sum(
+                1 for item in observations
+                if item.get("resource_type") == "WebSocket" and item.get("handshake_observed")
+            ),
+            "sse_streams_observed": sum(
+                1 for item in observations if item.get("resource_type") == "EventSource"
+            ),
+            "sse_messages_observed": sum(
+                min(10000, int(item.get("eventsource_messages_seen", 0) or 0))
+                for item in observations if item.get("resource_type") == "EventSource"
+            ),
             "state_changing_requests_executed_by_analyzer": 0,
             "causality_proven": False,
         }

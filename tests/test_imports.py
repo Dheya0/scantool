@@ -63,6 +63,12 @@ def test_registry_loads_wave1_modules():
         assert name in modules.MODULES, f"وحدة {name} غير مسجلة!"
 
 
+def test_passive_technology_fingerprint_module_is_registered():
+    cls = modules.MODULES.get("FingerprintModule")
+    assert cls is not None
+    assert getattr(cls, "IS_PASSIVE", False) is True
+
+
 def test_phases_are_valid():
     for name, cls in modules.MODULES.items():
         assert 1 <= getattr(cls, 'PHASE', 4) <= 5, f"{name}: PHASE خارج مراحل المحرك"

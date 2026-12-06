@@ -712,6 +712,16 @@ class EthicalSecurityScannerV7:
                 else:
                     active_modules.append(cls)
 
+            # Always observe technology fingerprints unless explicitly disabled.
+            # This passive observer sends no requests and preserves only safe indicator metadata.
+            if self.options.get("technology_fingerprinting", True):
+                fingerprint_cls = all_classes.get("FingerprintModule")
+                if fingerprint_cls is not None and not any(
+                    isinstance(instance, fingerprint_cls) for instance in self.passive_instances
+                ):
+                    self.passive_instances.append(fingerprint_cls(self.context))
+                    self.logger.info("Passive technology fingerprinting enabled.")
+
             # Add a bounded, signature-independent behavior pass to every configured scan.
             # Operators can disable it explicitly; non-idempotent methods remain gated
             # inside the module and are never enabled by this default.
