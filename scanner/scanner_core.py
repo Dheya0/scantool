@@ -185,12 +185,15 @@ class EthicalSecurityScannerV7:
                     )
                     self._cancel_event.set()
                 exhausted = True
+                count = self._network_operations
+                type_counts = dict(self._network_operations_by_type)
             else:
                 self._network_operations += 1
                 self._network_operations_by_type[operation_type] = (
                     self._network_operations_by_type.get(operation_type, 0) + 1
                 )
                 count = self._network_operations
+                type_counts = dict(self._network_operations_by_type)
 
         if exhausted:
             with self.vulnerability_lock:
@@ -217,7 +220,7 @@ class EthicalSecurityScannerV7:
         with self.vulnerability_lock:
             stats = self.results.setdefault("scan_stats", {})
             stats["network_operations"] = count
-            stats["network_operations_by_type"] = dict(self._network_operations_by_type)
+            stats["network_operations_by_type"] = type_counts
             stats["max_network_operations"] = self._max_network_operations
             stats["max_duration_seconds"] = self._max_duration_seconds
 
