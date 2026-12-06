@@ -53,7 +53,7 @@ def test_confidence_accepts_valid_probabilities_and_named_levels(value, expected
 def test_invalid_confidence_falls_back_to_conservative_estimate(value):
     assert EthicalSecurityScannerV7._coerce_confidence(
         value, "Potential SQL injection"
-    ) == 0.60
+    ) == 0.55
 
 
 def test_unknown_severity_is_normalized_to_info_without_inflating_risk(monkeypatch):
@@ -134,3 +134,170 @@ def test_duplicate_finding_is_not_added_twice_even_with_legacy_bad_entries(monke
     ]
     assert len(matching) == 1
     assert engine.results["risk_score"] == 15
+    assert matching[0]["corroboration_count"] == 1
+
+
+def test_confidence_is_capped_when_only_a_location_is_supplied(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.add_vulnerability(
+        name="Critical SQL Injection",
+        severity="Critical",
+        description="test",
+        cwe="CWE-89",
+        remediation="test",
+        evidence={
+            "url": "https://target.example.test/search",
+            "parameter": "q",
+        },
+        confidence=0.99,
+    )
+
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["confidence_before_evidence_cap"] == 0.99
+    assert finding["confidence"] == 0.60
+    assert finding["confidence_source"] == "module_numeric"
+    assert finding["evidence_assessment"]["level"] == "location_only"
+    assert finding["evidence_review_required"] is True
+
+
+def test_response_backed_finding_has_a_higher_evidence_ceiling(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.add_vulnerability(
+        name="Reflected Input Injection",
+        severity="High",
+        description="test",
+        cwe="CWE-79",
+        remediation="test",
+        evidence={
+            "url": "https://target.example.test/search",
+            "parameter": "q",
+            "payload_sent": "<probe-unique>",
+            "status_code": 200,
+            "response_marker": "<probe-unique>",
+            "reflected": True,
+        },
+        confidence=0.99,
+    )
+
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["evidence_assessment"]["level"] == "response_verified"
+    assert finding["confidence"] == 0.90
+    assert finding["evidence_review_required"] is False
+
+
+def test_static_source_to_sink_evidence_is_classified_separately(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.add_vulnerability(
+        name="Potential DOM XSS",
+        severity="Medium",
+        description="test",
+        cwe="CWE-79",
+        remediation="test",
+        evidence={
+            "source_url": "https://target.example.test/app.js",
+            "source": "location.hash",
+            "sink": "innerHTML",
+            "snippet": "element.innerHTML = location.hash",
+            "line": 42,
+        },
+        confidence=0.99,
+    )
+
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["evidence_assessment"]["level"] == "static_data_flow"
+    assert finding["confidence"] == 0.80
+
+
+def test_two_origin_cors_matrix_is_structured_evidence(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.add_vulnerability(
+        name="CORS Misconfiguration",
+        severity="Medium",
+        description="test",
+        cwe="CWE-942",
+        remediation="test",
+        evidence={
+            "url": "https://target.example.test/api",
+            "probes": [
+                {
+                    "origin": "https://one.invalid",
+                    "allow_origin": "https://one.invalid",
+                    "allow_credentials": "true",
+                },
+                {
+                    "origin": "https://two.invalid",
+                    "allow_origin": "https://two.invalid",
+                    "allow_credentials": "true",
+                },
+            ],
+        },
+        confidence=0.99,
+    )
+
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["evidence_assessment"]["level"] == "cross_origin_matrix"
+    assert finding["confidence"] == 0.92
+
+
+def test_duplicate_finding_merges_distinct_evidence_without_double_counting_risk(monkeypatch):
+    engine = _engine(monkeypatch)
+    identity = {
+        "name": "SQL Injection",
+        "severity": "Critical",
+        "description": "test",
+        "cwe": "CWE-89",
+        "remediation": "test",
+    }
+    engine.add_vulnerability(
+        **identity,
+        evidence={
+            "url": "https://target.example.test/search",
+            "parameter": "q",
+        },
+        confidence=0.99,
+    )
+    engine.add_vulnerability(
+        **identity,
+        evidence={
+            "url": "https://target.example.test/search",
+            "parameter": "q",
+            "payload_sent": "' OR '1'='1",
+            "status_code": 500,
+            "response_marker": "SQL syntax error",
+        },
+        confidence=0.95,
+    )
+
+    findings = engine.results["vulnerabilities"]
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["evidence_assessment"]["level"] == "response_verified"
+    assert finding["confidence"] == 0.90
+    assert finding["corroboration_count"] == 2
+    assert len(finding["evidence"]["corroborating_observations"]) == 1
+    assert engine.results["risk_score"] == 15
+
+
+def test_same_title_location_and_parameter_with_different_cwe_are_distinct(monkeypatch):
+    engine = _engine(monkeypatch)
+    base = {
+        "name": "Injection Finding",
+        "severity": "High",
+        "description": "test",
+        "remediation": "test",
+        "evidence": {
+            "url": "https://target.example.test/endpoint",
+            "parameter": "value",
+        },
+    }
+    engine.add_vulnerability(**base, cwe="CWE-89")
+    engine.add_vulnerability(**base, cwe="CWE-943")
+
+    assert len(engine.results["vulnerabilities"]) == 2
+    assert engine.results["risk_score"] == 20
+
+
+def test_name_words_do_not_raise_default_confidence():
+    assert EthicalSecurityScannerV7._estimate_confidence(
+        "Blind SQL Injection Confirmed"
+    ) == 0.55
