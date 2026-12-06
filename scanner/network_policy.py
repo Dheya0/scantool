@@ -224,3 +224,111 @@ class AiohttpScopeResolver:
 
     def close(self):
         return None
+
+
+# Requests/urllib3 transport integration: DNS is resolved and validated once by
+# the policy, then the socket connects to that numeric address (no second DNS
+# lookup at the transport layer). TLS still uses the original hostname for SNI
+# and certificate verification.
+import socket as _socket
+import urllib3.connection as _urllib3_connection
+import urllib3.connectionpool as _urllib3_connectionpool
+from urllib3.exceptions import NewConnectionError
+from requests.adapters import HTTPAdapter
+
+
+def _connect_to_validated_ip(connection, validated_ip: str):
+    timeout = connection.timeout
+    if hasattr(timeout, "connect_timeout"):
+        timeout = timeout.connect_timeout
+    try:
+        sock = _socket.create_connection(
+            (validated_ip, connection.port),
+            timeout=timeout,
+            source_address=connection.source_address,
+        )
+        for option in connection.socket_options or ():
+            sock.setsockopt(*option)
+        return sock
+    except OSError as exc:
+        raise NewConnectionError(
+            connection, f"Failed to connect to validated address {validated_ip}:{connection.port}"
+        ) from exc
+
+
+class _PinnedHTTPConnection(_urllib3_connection.HTTPConnection):
+    def __init__(self, *args, validated_ip=None, **kwargs):
+        self._validated_ip = validated_ip
+        if not self._validated_ip:
+            raise ValueError("A validated numeric IP is required.")
+        super().__init__(*args, **kwargs)
+
+    def _new_conn(self):
+        return _connect_to_validated_ip(self, self._validated_ip)
+
+
+class _PinnedHTTPSConnection(_urllib3_connection.HTTPSConnection):
+    def __init__(self, *args, validated_ip=None, **kwargs):
+        self._validated_ip = validated_ip
+        if not self._validated_ip:
+            raise ValueError("A validated numeric IP is required.")
+        super().__init__(*args, **kwargs)
+
+    def _new_conn(self):
+        return _connect_to_validated_ip(self, self._validated_ip)
+
+
+class _PinnedHTTPConnectionPool(_urllib3_connectionpool.HTTPConnectionPool):
+    ConnectionCls = _PinnedHTTPConnection
+
+
+class _PinnedHTTPSConnectionPool(_urllib3_connectionpool.HTTPSConnectionPool):
+    ConnectionCls = _PinnedHTTPSConnection
+
+
+class PinnedScopeHTTPAdapter(HTTPAdapter):
+    """Requests adapter that pins each request to a validated DNS result."""
+
+    def __init__(self, policy: NetworkScopePolicy, *args, **kwargs):
+        self.policy = policy
+        super().__init__(*args, **kwargs)
+
+    def _pool_for_url(self, url: str):
+        endpoint = self.policy.authorize_url(url)
+        parsed = urlsplit(url)
+        pool_class = (
+            _PinnedHTTPSConnectionPool if parsed.scheme.lower() == "https"
+            else _PinnedHTTPConnectionPool
+        )
+        return pool_class(
+            host=endpoint.host,
+            port=endpoint.port,
+            maxsize=1,
+            block=True,
+            _validated_ip=endpoint.addresses[0],
+        )
+
+    def get_connection(self, url, proxies=None):
+        if proxies and any(proxies.values()):
+            raise ScopeViolation(
+                "Unmanaged proxy routing is disabled; configure an egress policy proxy at the worker boundary."
+            )
+        return self._pool_for_url(url)
+
+    # requests 2.32+ uses this method; requests 2.31 uses get_connection().
+    def get_connection_with_tls_context(self, request, verify, proxies=None, cert=None):
+        return self.get_connection(request.url, proxies=proxies)
+
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        if proxies and any(proxies.values()):
+            raise ScopeViolation(
+                "Unmanaged proxy routing is disabled; configure an egress policy proxy at the worker boundary."
+            )
+        return super().send(
+            request,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies={},
+        )
