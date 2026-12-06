@@ -26,6 +26,7 @@ class ScanProgressManager {
             statErrors: document.getElementById('stat-errors'),
             statBlocked: document.getElementById('stat-blocked'),
             statModuleSummary: document.getElementById('stat-module-summary'),
+            networkRateText: document.getElementById('network-rate-text'),
             networkBudgetBar: document.getElementById('network-budget-bar'),
             networkBudgetText: document.getElementById('network-budget-text'),
             resourceBudgetAlert: document.getElementById('resource-budget-alert'),
@@ -82,12 +83,15 @@ class ScanProgressManager {
         const completed = numeric(live.modules_completed);
         const active = numeric(live.modules_active);
         const failed = numeric(live.modules_failed);
+        const ratePerSecond = numeric(live.network_rate_per_second) || 5;
+        const rateWaits = numeric(live.rate_limit_waits);
 
         this.elements.statRequests.textContent = numeric(live.requests_made).toLocaleString();
         this.elements.statVulns.textContent = numeric(live.vulnerabilities_found).toLocaleString();
         this.elements.statErrors.textContent = numeric(live.errors_encountered).toLocaleString();
         this.elements.statBlocked.textContent = blocked.toLocaleString();
         this.elements.statModuleSummary.textContent = `${completed} / ${active} / ${failed}`;
+        this.elements.networkRateText.textContent = `${ratePerSecond} req/s · ${rateWaits.toLocaleString()} waits`;
         this.elements.networkBudgetText.textContent = `${operations.toLocaleString()} / ${operationLimit.toLocaleString()}`;
 
         const budgetPercent = operationLimit > 0
