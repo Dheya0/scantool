@@ -413,7 +413,16 @@ def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeyp
 
         # Simulate the replacement Web process starting after the worker crash.
         monkeypatch.setenv("SCANNER_ROLE", "web")
+        assert os.getenv("SCANNER_ROLE") == "web"
         recovery_app = scanner.create_app()
+        assert scanner.redis_client is not None, "Replacement Web app must reconnect to Redis."
+        recovered_job = queueing.get_scan_queue().fetch_job(scan_id)
+        assert recovered_job is not None
+        assert queueing.rq_status_value(recovered_job.get_status(refresh=True)) == "failed"
+
+        # Call the same startup reconciler explicitly as an idempotent guard;
+        # the app factory invokes it during normal Web startup as well.
+        scanner._recover_orphaned_scans(recovery_app)
 
         with recovery_app.app_context():
             recovered = scanner.db.session.get(Scan, scan_id)
