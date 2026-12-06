@@ -97,6 +97,7 @@ class ModernAttackSurfaceModule(ScannerModule):
             self.context.target_url,
             headers={"Accept": "text/html, application/xhtml+xml"},
             stream=True,
+            observe_passive=False,
         )
         if not got_response(response) or response.status_code != 200:
             if response is not None:
@@ -197,6 +198,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                 "get", endpoint,
                 headers={"Accept": "application/json, text/plain, */*"},
                 stream=True,
+                observe_passive=False,
             )
             if not got_response(response) or response.status_code != 200:
                 if response is not None:
@@ -339,7 +341,7 @@ class ModernAttackSurfaceModule(ScannerModule):
         seen_ws, seen_maps = set(), set()
 
         for js_url in js_urls:
-            response = self.context.make_request("get", js_url, stream=True)
+            response = self.context.make_request("get", js_url, stream=True, observe_passive=False)
             if not got_response(response) or response.status_code != 200:
                 if response is not None:
                     self._close_response(response)
@@ -382,7 +384,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                 if map_url in seen_maps or not self.context.is_in_scope(map_url):
                     continue
                 seen_maps.add(map_url)
-                map_response = self.context.make_request("get", map_url, stream=True)
+                map_response = self.context.make_request("get", map_url, stream=True, observe_passive=False)
                 if not got_response(map_response) or map_response.status_code != 200:
                     if map_response is not None:
                         self._close_response(map_response)
