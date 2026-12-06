@@ -15,7 +15,7 @@ def test_setup_retry_policy_is_bounded_and_expands_backoff_intervals(monkeypatch
 
     assert policy is not None
     assert policy.max == 5
-    assert policy.interval == [5, 20, 20, 20, 20]
+    assert policy.intervals == [5, 20, 20, 20, 20]
 
 
 def test_setup_retry_policy_can_be_disabled_by_operator(monkeypatch):
@@ -42,4 +42,4 @@ def test_invalid_retry_environment_values_fall_back_to_safe_defaults(monkeypatch
 
     assert policy is not None
     assert policy.max == 2
-    assert policy.interval == [15, 60]
+    assert policy.intervals == [15, 60]
