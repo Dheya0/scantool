@@ -430,6 +430,10 @@ def _recover_orphaned_scans(app: Flask):
                 candidate_count,
                 recovered,
             )
+            app.extensions["scan_recovery"] = {
+                "candidate_count": candidate_count,
+                "recovered": recovered,
+            }
             return recovered
     except Exception as exc:
         app.logger.exception("Durable scan recovery failed: %s", exc)
