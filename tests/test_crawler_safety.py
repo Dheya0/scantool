@@ -1,0 +1,70 @@
+"""Regression tests for safe crawler behavior and redirect scope enforcement."""
+
+import logging
+
+from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
+
+
+def build_crawler(allowed_domains=None):
+    crawler = object.__new__(UniversalCrawlerModule)
+    crawler.allowed_domains = set(allowed_domains or {"example.test"})
+    crawler.logger = logging.getLogger("crawler-safety-tests")
+    # Keep tests offline and deterministic; robots policy is covered separately.
+    crawler._respect_robots = lambda _url: True
+    return crawler
+
+
+def test_crawler_accepts_target_host_and_explicit_subdomains():
+    crawler = build_crawler({"example.test"})
+
+    assert crawler._is_valid_target("https://example.test/")
+    assert crawler._is_valid_target("https://app.example.test/account")
+
+
+def test_crawler_rejects_unlisted_external_hosts():
+    crawler = build_crawler({"example.test"})
+
+    assert not crawler._is_valid_target("https://example.org/")
+    assert not crawler._is_valid_target("https://example.test.attacker.org/")
+
+
+def test_crawler_rejects_non_web_schemes_and_binary_assets():
+    crawler = build_crawler({"example.test"})
+
+    assert not crawler._is_valid_target("file:///etc/passwd")
+    assert not crawler._is_valid_target("https://example.test/image.png")
+
+
+def test_scoped_redirect_allows_in_scope_destination():
+    crawler = build_crawler({"example.test"})
+
+    result = crawler._resolve_scoped_redirect(
+        "https://example.test/start",
+        "/account/profile"
+    )
+
+    assert result == "https://example.test/account/profile"
+
+
+def test_scoped_redirect_blocks_external_destination():
+    crawler = build_crawler({"example.test"})
+
+    result = crawler._resolve_scoped_redirect(
+        "https://example.test/start",
+        "https://outside.example.org/landing"
+    )
+
+    assert result is None
+
+
+def test_crawler_source_does_not_auto_click_page_controls():
+    # Regression guard: Selenium discovery must not execute buttons/forms.
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / "scanner" / "modules" / "UniversalCrawlerModule.py"
+    content = source.read_text(encoding="utf-8")
+
+    assert "arguments[0].click()" not in content
+    assert "_click_and_explore_recursively" not in content
+    assert "allow_redirects=False" in content
+    assert "TCPConnector(ssl=True" in content
