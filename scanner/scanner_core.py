@@ -451,6 +451,89 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to update blocked redirect counter.")
 
+    def _record_job_resource_usage(
+        self,
+        *,
+        cpu_seconds: float,
+        memory_delta_mb: float,
+        memory_peak_delta_mb: float,
+        max_cpu_seconds: int,
+        max_memory_mb: int,
+    ) -> None:
+        """Publish per-job process CPU and incremental RSS measurements."""
+        metrics = {
+            "job_cpu_seconds": round(max(0.0, float(cpu_seconds)), 3),
+            "job_memory_delta_mb": round(max(0.0, float(memory_delta_mb)), 2),
+            "job_memory_peak_delta_mb": round(max(0.0, float(memory_peak_delta_mb)), 2),
+            "max_job_cpu_seconds": int(max_cpu_seconds),
+            "max_job_memory_mb": int(max_memory_mb),
+        }
+        with self.vulnerability_lock:
+            self.results.setdefault("scan_stats", {}).update(metrics)
+
+        if redis_client:
+            try:
+                redis_client.hset(
+                    f"scan:{self.scan_id}",
+                    mapping={key: value for key, value in metrics.items()},
+                )
+            except Exception:
+                self.logger.exception("Unable to publish per-job resource measurements.")
+
+    def _stop_for_job_resource_budget(
+        self,
+        *,
+        reason: str,
+        cpu_seconds: float,
+        memory_peak_delta_mb: float,
+        max_cpu_seconds: int,
+        max_memory_mb: int,
+    ) -> bool:
+        """Request cooperative cancellation when a per-job CPU/RSS budget is exceeded."""
+        # Preserve an explicit user abort if it arrived at the same time as a sample.
+        if self._is_abort_requested():
+            return False
+
+        with self._budget_lock:
+            if self._cancel_event.is_set():
+                return False
+            self._budget_exhausted = True
+            self._fatal_error = RuntimeError(
+                f"Per-job {reason} resource budget exceeded."
+            )
+            self._cancel_event.set()
+
+        metrics = {
+            "resource_budget_exhausted": f"job_{reason}",
+            "job_resource_limit_exceeded": reason,
+            "job_cpu_seconds": round(max(0.0, float(cpu_seconds)), 3),
+            "job_memory_peak_delta_mb": round(max(0.0, float(memory_peak_delta_mb)), 2),
+            "max_job_cpu_seconds": int(max_cpu_seconds),
+            "max_job_memory_mb": int(max_memory_mb),
+        }
+        with self.vulnerability_lock:
+            self.results.setdefault("scan_stats", {}).update(metrics)
+
+        if redis_client:
+            try:
+                pipe = redis_client.pipeline()
+                pipe.hset(f"scan:{self.scan_id}", mapping=metrics)
+                pipe.rpush(
+                    f"scan_log:{self.scan_id}",
+                    f"[BUDGET] Per-job {reason} limit reached; cooperative cancellation requested."
+                )
+                pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                pipe.execute()
+            except Exception:
+                self.logger.exception("Unable to publish per-job resource-limit event.")
+
+        self.logger.error(
+            "Per-job %s resource budget exceeded for scan %s; stopping at the next cooperative checkpoint.",
+            reason,
+            self.scan_id,
+        )
+        return True
+
     def _bounded_http_timeout(self, supplied=None):
         """Clamp connect/read timeouts to the remaining per-scan wall-clock budget."""
         remaining = max(0.05, self.remaining_scan_seconds())
@@ -896,6 +979,15 @@ class EthicalSecurityScannerV7:
                 self.logger.warning("Double finalization attempt detected.")
                 return
             self._finalized = True
+
+        # Stop the per-job sampler before freezing the final report so its
+        # last CPU/RSS sample is included in the PostgreSQL snapshot.
+        resource_monitor = getattr(self, "_resource_monitor", None)
+        if resource_monitor is not None:
+            try:
+                resource_monitor.stop()
+            except Exception:
+                self.logger.exception("Unable to stop per-job resource monitor.")
 
         self._finalize_passive()
 
