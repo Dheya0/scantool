@@ -28,7 +28,7 @@ class ModernAttackSurfaceModule(ScannerModule):
         "https://cors-audit-b.invalid",
     )
     SOURCE_MAP_RE = re.compile(r"//[#@]\s*sourceMappingURL\s*=\s*([^\s*]+)", re.I)
-    WS_RE = re.compile(r"""(?:new\s+WebSocket\s*\(\s*["']ws://|wss?://[^\s"']+)""", re.I)
+    WS_RE = re.compile(r"ws://[^\s\"']+", re.I)
     GIT_HEAD_RE = re.compile(r"^\s*ref:\s+refs/heads/[A-Za-z0-9._/-]+\s*$")
 
     DOC_PATHS = (
