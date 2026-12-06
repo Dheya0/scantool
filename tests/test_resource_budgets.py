@@ -505,3 +505,37 @@ def test_process_tree_resource_reader_includes_descendants_and_excludes_unrelate
 
     assert cpu_seconds == pytest.approx(69 / clock_ticks)
     assert rss_bytes == 60 * page_size
+
+
+def test_streamed_browser_request_can_skip_passive_body_consumers(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch, max_operations=2)
+    response = SimpleNamespace(status_code=200)
+    request = Mock(return_value=response)
+    scanner.session = SimpleNamespace(request=request)
+    scanner.passive_instances = []
+    scanner._observe_response = Mock()
+
+    result = scanner.make_request(
+        "GET",
+        "http://authorized.example.test/",
+        stream=True,
+        observe_passive=False,
+    )
+
+    assert result is response
+    request.assert_called_once()
+    assert request.call_args.kwargs["stream"] is True
+    scanner._observe_response.assert_not_called()
+
+
+def test_normal_request_keeps_passive_response_observation_enabled(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch, max_operations=2)
+    response = SimpleNamespace(status_code=200)
+    scanner.session = SimpleNamespace(request=Mock(return_value=response))
+    scanner.passive_instances = []
+    scanner._observe_response = Mock()
+
+    result = scanner.make_request("GET", "http://authorized.example.test/")
+
+    assert result is response
+    scanner._observe_response.assert_called_once_with(response)
