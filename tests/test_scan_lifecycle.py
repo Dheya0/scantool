@@ -21,7 +21,16 @@ def bare_scanner(monkeypatch, redis_status=None):
     scanner.scan_id = "test-scan"
     scanner.logger = __import__("logging").getLogger("scan-lifecycle-tests")
     scanner._cancel_event = threading.Event()
+    scanner._budget_lock = threading.Lock()
+    scanner._scan_monotonic_start = __import__("time").monotonic()
+    scanner._max_duration_seconds = 3600
+    scanner._max_network_operations = 2000
+    scanner._network_operations = 0
+    scanner._network_operations_by_type = {}
+    scanner._budget_exhausted = False
     scanner._finalized = False
+    scanner.vulnerability_lock = threading.Lock()
+    scanner.results = {"scan_stats": {}}
     scanner.app = SimpleNamespace(app_context=lambda: _NullContext())
     scanner._fatal_error = None
     scanner._module_failures = []
