@@ -2,69 +2,100 @@
 
 ## Release strategy
 
-Work is performed on `release/hardening-v1`. The `main` branch remains unchanged until a phase passes its acceptance tests and receives review.
+Development is isolated on `release/hardening-v1`. The `main` branch remains unchanged until the phase gates are verified and reviewed.
 
-The objective is a dependable, evidence-driven web application security assessment platform. A module being present or importable is not proof that its detection works.
+The goal is a safe, evidence-driven web application security assessment platform. A module being present or importable is not proof that its detection works.
 
-## Phase 0 — Baseline and branch protection
+## Phase 0 — Baseline and engineering controls
 
 - [x] Preserve the current `main` branch as the baseline.
-- [x] Create `release/hardening-v1`.
-- [x] Put GitHub Actions workflow under `.github/workflows/`.
+- [x] Create the isolated `release/hardening-v1` branch.
+- [x] Place GitHub Actions under `.github/workflows/`.
 - [ ] Protect `main` and require passing checks before merge.
-- [ ] Add versioned release tags and a reproducible build process.
+- [ ] Add signed versioned releases and a reproducible build/SBOM.
 
-## Phase 1 — Core engine and safe execution
+## Phase 1 — Core engine, scope enforcement, and durable execution
 
-- [x] Preserve deployment-provided `REDIS_URL`; use localhost only as a local default.
-- [x] Remove automatic clicking of page controls from the dynamic crawler.
-- [x] Make Selenium-based dynamic crawling opt-in.
+### Implemented on the hardening branch
+
+- [x] Preserve the deployment-provided `REDIS_URL`; do not overwrite Docker/managed Redis configuration in `run.py`.
+- [x] Remove automatic clicks on page controls from the dynamic crawler.
+- [x] Make browser-based dynamic analysis opt-in and read-only by default.
 - [x] Re-enable TLS certificate verification in the aiohttp crawler.
-- [x] Validate every crawler redirect destination against the crawler scope.
-- [x] Add regression tests for crawler scope and redirect behavior.
-- [ ] Centralize all network egress behind one policy enforcement layer.
-- [ ] Enforce DNS/IP and port scope on every connection, including sockets, Selenium, and custom sessions.
-- [ ] Replace in-process daemon scan threads with a durable worker queue.
-- [ ] Implement cooperative cancellation, timeouts, retry policy, and worker recovery.
-- [ ] Introduce a typed scan state machine; never mark a fatal/partial scan as completed.
-- [ ] Persist scan events and result snapshots transactionally.
-- [ ] Add real per-module and per-request progress events.
-- [ ] Add resource budgets per scan, tenant, and worker.
+- [x] Validate crawler redirect destinations and disable automatic cross-host redirect following.
+- [x] Add a central `NetworkScopePolicy` for host, scheme, port, DNS resolution, and IP classification.
+- [x] Pin Requests/urllib3 outbound connections to a policy-validated numeric IP while preserving the original hostname for TLS/SNI.
+- [x] Route aiohttp crawler DNS through a scope-validating resolver.
+- [x] Route Access Control identity sessions through the scoped HTTP transport.
+- [x] Route TLS certificate checks and raw Request Smuggling sockets to policy-validated numeric addresses.
+- [x] Require an explicit port list and separate authorization before port scanning; no implicit default port sweep.
+- [x] Gate Selenium/Chrome behind an explicitly configured egress proxy declaration.
+- [x] Move Web UI and REST API scan submission away from Flask daemon threads to a durable Redis/RQ queue.
+- [x] Encrypt scan options (including submitted account credentials) with Fernet before storing them in Redis; RQ job arguments contain only the scan ID.
+- [x] Add a separate RQ worker entry point and separate binary Redis connection for RQ serialization.
+- [x] Add queue-state reconciliation so web startup does not mark active durable jobs as orphaned.
+- [x] Replace finalization from request/module cancellation paths with a cooperative cancellation signal and orchestration-owned finalization.
+- [x] Distinguish completed, aborted, module-failed, and fatal/timeout outcomes; do not turn a fatal orchestration error into `completed`.
+- [x] Add per-module state and progress events, request/blocked/error counters, and bounded live logs in Redis.
+- [x] Require a non-placeholder production Flask secret of at least 32 characters.
+- [x] Require password plus current TOTP before disabling 2FA.
+- [x] Use POST + CSRF for logout and require confirmed email at login.
+- [x] Render target-derived scan log content with `textContent` rather than HTML injection.
+- [x] Add PostgreSQL + persistent, password-protected Redis + separate web/worker Docker Compose services.
+- [x] Apply Alembic migrations before the production web service starts.
+- [x] Update README and environment templates for the worker-based operating model.
 
-### Phase 1 acceptance gates
+### Still required to close Phase 1
 
-1. No request reaches an unapproved host, IP, or port in the egress test suite.
-2. The crawler does not click controls or submit forms in its default mode.
-3. An out-of-scope redirect is blocked and recorded.
-4. Stopping a scan halts its workers and prevents late writes after finalization.
-5. Worker restart does not silently convert incomplete scans into completed scans.
-6. Live status reports real completed, failed, skipped, and active module counts.
-7. All automated tests and application smoke checks pass.
+- [ ] Add a real end-to-end integration test with Redis, PostgreSQL, the RQ worker, job enqueue, job execution, status polling, cancellation, and result persistence.
+- [ ] Run and verify the complete Docker Compose stack; this environment has validated CI, not a live Compose deployment.
+- [ ] Prove egress controls at the container/network firewall boundary, including DNS rebinding and all supported socket/browser paths.
+- [ ] Configure and independently validate a real scope-enforcing browser egress proxy; the current Selenium gate trusts the operator's proxy declaration and does not itself prove proxy enforcement.
+- [ ] Add hard per-scan CPU, memory, request-rate, wall-clock, and total-request budgets; current worker concurrency is capped, but resource budgets are not complete.
+- [ ] Add retry/backoff/dead-letter behavior for transient queue/worker infrastructure faults.
+- [ ] Prove that cancellation of every supported module type leaves no worker making requests or writing results after finalization.
+- [ ] Make the scan lifecycle and event persistence fully transactional/idempotent across PostgreSQL and Redis. Current snapshots and queue state are separate persistence operations.
+- [ ] Add end-to-end worker crash/restart tests to prove interrupted scans become `error` with partial results preserved and never appear completed.
+- [ ] Hash and rotate API keys; the current `User.api_key` storage model still needs a migration and lifecycle redesign.
+- [ ] Add production log redaction and retention controls for secrets, cookies, evidence, and personal data.
+
+### Phase 1 verification evidence
+
+The GitHub Actions run for commit `d24c4cfeb787e68903088953d0dd3e7b44d6c54e` completed successfully on Python 3.12:
+
+- Python compile check: passed.
+- Automated tests: **53 passed, 0 failed**.
+- Flask Application Factory smoke check: passed.
+
+The test suite includes crawler scope/redirect regressions, a real local HTTP transport test proving that Requests connects to the validated numeric IP, private/mixed DNS rejection, explicit port-scan authorization, encrypted queue payloads, Redis binary-connection contract, cancellation-state behavior, production-secret policy, account-security regressions, and safe log rendering.
+
+These are unit/regression and smoke checks. They do not replace the outstanding Redis/PostgreSQL/RQ integration run, Docker Compose validation, external egress/firewall assessment, or full module benchmark.
 
 ## Phase 2 — Discovery and crawling
 
-- [ ] Build a normalized URL and asset model.
+- [ ] Build a normalized URL, asset, and input-point model.
 - [ ] Improve static HTML, JavaScript, sitemap, robots, and API discovery.
-- [ ] Add safe dynamic rendering with network-level scope enforcement.
-- [ ] Extract query, form, JSON, XML, GraphQL, and API parameters.
 - [ ] Add authenticated crawling with isolated identity contexts.
+- [ ] Extract query, form, JSON, XML, GraphQL, and API parameters.
 - [ ] Record crawl coverage, exclusions, redirect blocks, and discovery gaps.
+- [ ] Add dynamic browser discovery behind a verified, scope-enforcing egress proxy.
 
 ## Phase 3 — Detection engine
 
-- [ ] Define a common module contract and result schema.
+- [ ] Define a common module contract and normalized finding schema.
 - [ ] Separate passive, active, authenticated, intrusive, and experimental modules.
 - [ ] Rework SQLi, XSS/DOM XSS, SSRF, XXE, SSTI, command injection, IDOR/BAC, JWT, GraphQL, and misconfiguration checks.
-- [ ] Require evidence and reproducible verification for confirmed findings.
+- [ ] Require reproducible evidence for confirmed findings.
 - [ ] Distinguish confirmed, probable, informational, and inconclusive outcomes.
-- [ ] Ensure module failures never disappear silently.
+- [ ] Ensure module failures and skipped coverage are visible in reports.
+- [ ] Validate modules independently against version-pinned vulnerable and clean fixtures.
 
 ## Phase 4 — Advanced security testing
 
-- [ ] Add opt-in test profiles for state-changing and high-impact checks.
+- [ ] Add opt-in profiles for state-changing and high-impact checks.
 - [ ] Require per-target authorization and explicit test accounts for authenticated workflows.
 - [ ] Use isolated test data and cleanup/rollback procedures.
-- [ ] Exercise race conditions, request smuggling, cache behavior, and business logic only in controlled test environments by default.
+- [ ] Run race-condition, request-smuggling, cache-behavior, and business-logic checks only in controlled test environments by default.
 
 ## Phase 5 — Reporting and risk intelligence
 
@@ -90,11 +121,11 @@ The objective is a dependable, evidence-driven web application security assessme
 - [ ] Measure precision, recall, false-positive rate, false-negative rate, and coverage per module.
 - [ ] Compare against reference scanners using equivalent scope and configurations.
 - [ ] Run security tests against the scanner platform itself.
-- [ ] Run load, cancellation, recovery, and long-duration tests.
+- [ ] Run load, cancellation, crash-recovery, and long-duration tests.
 - [ ] Lock dependencies and generate an SBOM.
 - [ ] Validate container images, migrations, backups, and disaster recovery.
 - [ ] Publish signed release artifacts and operator documentation.
 
-## Current implementation note
+## Release decision
 
-The Phase 1 changes already made on this branch are an initial hardening slice, not completion of Phase 1 and not a commercial release approval. The egress policy, durable worker model, authentication hardening, and full integration benchmark remain release blockers.
+Phase 1 has a substantial implementation slice and passing automated regression checks, but remains **in progress** until the end-to-end infrastructure, egress boundary, recovery, and resource-budget gates above are demonstrated. Do not merge this branch to `main` or market it as commercially production-ready until those gates pass.
