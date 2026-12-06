@@ -11,6 +11,7 @@ import os
 from typing import Any, Dict
 
 from cryptography.fernet import Fernet, InvalidToken
+import redis
 from rq import Queue
 
 import scanner
@@ -67,13 +68,33 @@ def payload_key(scan_id: str) -> str:
     return f"{PAYLOAD_PREFIX}{scan_id}"
 
 
+_RQ_CONNECTION = None
+_RQ_CONNECTION_URL = None
+
+
+def _rq_connection():
+    """RQ needs a binary Redis connection; the web status client decodes UTF-8."""
+    global _RQ_CONNECTION, _RQ_CONNECTION_URL
+    redis_url = (os.getenv("REDIS_URL") or "").strip()
+    if not redis_url:
+        raise ScanQueueError("REDIS_URL is required for the durable scan queue.")
+    if _RQ_CONNECTION is None or _RQ_CONNECTION_URL != redis_url:
+        _RQ_CONNECTION = redis.Redis.from_url(redis_url, decode_responses=False)
+        _RQ_CONNECTION_URL = redis_url
+    try:
+        _RQ_CONNECTION.ping()
+    except Exception as exc:
+        raise ScanQueueError("RQ Redis connection is unavailable.") from exc
+    return _RQ_CONNECTION
+
+
 def get_scan_queue() -> Queue:
     timeout = int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "5400"))
     if timeout < 300 or timeout > 24 * 60 * 60:
         raise ScanQueueError("SCAN_JOB_TIMEOUT_SECONDS must be between 300 and 86400.")
     return Queue(
         name=os.getenv("SCAN_QUEUE_NAME", "scans"),
-        connection=_redis(),
+        connection=_rq_connection(),
         default_timeout=timeout,
     )
 
