@@ -487,10 +487,7 @@ class EthicalSecurityScannerV7:
             self.logger.error(f"Snapshot save failed: {e}")
 
     def _is_abort_requested(self) -> bool:
-        """Read the user's cancellation request without performing finalization."""
-        if self._cancel_event.is_set():
-            return True
-
+        """Read only an explicit user cancellation request; never finalize here."""
         try:
             if redis_client:
                 status = redis_client.hget(f"scan:{self.scan_id}", "status")
@@ -511,8 +508,8 @@ class EthicalSecurityScannerV7:
         return False
 
     def _check_if_aborted(self) -> bool:
-        """Compatibility alias used by modules; it never finalizes the scan."""
-        return self._is_abort_requested()
+        """Return true for user cancellation or an internal cooperative stop signal."""
+        return self._cancel_event.is_set() or self._is_abort_requested()
 
     def _finalize_scan(self, status_override: Optional[str] = None):
         """Persist results once, after orchestration has stopped all module workers."""
