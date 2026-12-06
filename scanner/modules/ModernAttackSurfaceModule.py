@@ -100,7 +100,7 @@ class ModernAttackSurfaceModule(ScannerModule):
         )
         if not got_response(response) or response.status_code != 200:
             if response is not None:
-                response.close()
+                self._close_response(response)
             return []
 
         html = self._read_bounded_text(response, self.MAX_SOURCE_MAP_BYTES)
@@ -292,7 +292,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                     "status": response.status_code,
                     "cookie_sent": bool(request_headers.get("Cookie")),
                 })
-                response.close()
+                self._close_response(response)
             if len(observed) != 2:
                 continue
 
@@ -343,7 +343,7 @@ class ModernAttackSurfaceModule(ScannerModule):
             response = self.context.make_request("get", js_url, stream=True)
             if not got_response(response) or response.status_code != 200:
                 if response is not None:
-                    response.close()
+                    self._close_response(response)
                 continue
             code = self._read_bounded_text(response, self.MAX_SOURCE_MAP_BYTES)
             if code is None:
