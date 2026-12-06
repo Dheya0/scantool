@@ -58,11 +58,23 @@ class RequestSmugglingModule(ScannerModule):
                     b'User-Agent: v8\r\n'
                     b'X-Smuggle-Probe: ' + SMUGGLE_PROBE_TOKEN + b'\r\n\r\n')
 
+        try:
+            endpoint = self.context.resolve_outbound_endpoint(host, port, parsed.scheme, "http")
+        except Exception as exc:
+            self.logger.warning("RequestSmuggling blocked by scope policy: %s", exc)
+            return
+
         for variant, request in (
                 ('CL.TE', self._build_cl_te(host, cl_te_body.encode('latin-1', 'ignore'), smuggled)),
                 ('TE.CL', self._build_te_cl(host, smuggled))):
             try:
-                buffer = self._send_raw(parsed.scheme, host, port, request)
+                buffer = b''
+                for approved_ip in endpoint.addresses:
+                    buffer = self._send_raw(
+                        parsed.scheme, approved_ip, host, port, request
+                    )
+                    if buffer:
+                        break
                 self._evaluate(parsed, variant, buffer)
             except Exception as e:
                 self.logger.debug(f"RequestSmuggling probe {variant} error: {e}")
@@ -122,13 +134,14 @@ class RequestSmugglingModule(ScannerModule):
 
     # ----------------------------------------------------------------- الشبكة
 
-    def _send_raw(self, scheme: str, host: str, port: int, raw_request: bytes) -> bytes:
-        """يرسل بايتات خاماً ويعيد كل ما وصل حتى المهلة/EOF (بحد أقصى)."""
+    def _send_raw(self, scheme: str, connect_ip: str, server_hostname: str,
+                  port: int, raw_request: bytes) -> bytes:
+        """Connect to the validated numeric IP while preserving the original TLS SNI."""
         try:
-            sock = socket.create_connection((host, port), timeout=self.SOCKET_TIMEOUT)
+            sock = socket.create_connection((connect_ip, port), timeout=self.SOCKET_TIMEOUT)
             if scheme == 'https':
                 context = ssl.create_default_context()
-                sock = context.wrap_socket(sock, server_hostname=host)
+                sock = context.wrap_socket(sock, server_hostname=server_hostname)
         except (OSError, ssl.SSLError) as e:
             self.logger.debug(f"RequestSmuggling connect failed: {e}")
             return b''
