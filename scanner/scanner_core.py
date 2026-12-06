@@ -1258,9 +1258,16 @@ class EthicalSecurityScannerV7:
             if self._selenium_driver:
                 try:
                     self._selenium_driver.quit()
-                except:
-                    pass
+                except Exception:
+                    self.logger.exception("Unable to close Selenium driver cleanly.")
                 self._selenium_driver = None
+
+            if self._browser_proxy is not None:
+                try:
+                    self._browser_proxy.close()
+                except Exception:
+                    self.logger.exception("Unable to stop the scoped browser proxy cleanly.")
+                self._browser_proxy = None
 
     def _perform_automated_logins(self):
         """تسجيل الدخول للمستخدم والضحية لتفعيل فحص IDOR."""
