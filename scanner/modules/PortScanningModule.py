@@ -46,16 +46,19 @@ class PortScanningModule(ScannerModule):
             self.logger.debug(f"Unexpected error scanning port {port}: {e}")
             return None
 
-    async def _run_async_scan(self, target_ip: str) -> List[int]:
-        """يُنشئ ويدير جميع مهام فحص المنافذ بالتوازي."""
+    async def _run_async_scan(self, target_ip: str, authorized_ports: List[int]) -> List[int]:
+        """Scan only ports that were individually authorized by NetworkScopePolicy."""
         self.logger.info(
-            f"Asynchronously scanning {len(self.ports_to_scan)} ports on {target_ip} (Timeout: {self.timeout}s)...")
+            "Asynchronously scanning %s explicitly authorized ports on %s (Timeout: %ss)...",
+            len(authorized_ports), target_ip, self.timeout
+        )
 
-        tasks = [self._scan_port_async(target_ip, port) for port in self.ports_to_scan]
+        tasks = [
+            self._scan_port_async(target_ip, port)
+            for port in authorized_ports
+        ]
         results = await asyncio.gather(*tasks)
-
-        open_ports = [port for port in results if port is not None]
-        return open_ports
+        return [port for port in results if port is not None]
 
     def _execute_async_safely(self, coro):
         """
@@ -102,18 +105,32 @@ class PortScanningModule(ScannerModule):
         scheme = parsed.scheme.lower()
         target_port = parsed.port or (443 if scheme == 'https' else 80)
 
-        try:
-            endpoint = self.context.resolve_outbound_endpoint(host, target_port, scheme, "http")
-        except Exception as exc:
-            self.logger.warning("Port scanning blocked by scope policy: %s", exc)
+        # Authorize every (host, port) pair through the same policy before
+        # opening any socket. The actual TCP connection uses the returned
+        # numeric IP, so asyncio cannot perform a second DNS lookup.
+        approved_ports_by_ip = {}
+        for port in self.ports_to_scan:
+            try:
+                endpoint = self.context.resolve_outbound_endpoint(
+                    host, port, scheme, "port_scan"
+                )
+            except Exception as exc:
+                self.logger.warning("Port %s blocked by scope policy: %s", port, exc)
+                continue
+            for approved_ip in endpoint.addresses:
+                approved_ports_by_ip.setdefault(approved_ip, set()).add(port)
+
+        if not approved_ports_by_ip:
+            self.logger.warning("No explicitly authorized host/port pairs passed the scope policy.")
             return
 
         open_ports = []
-        scanned_addresses = []
-        for target_ip in endpoint.addresses:
-            scanned_addresses.append(target_ip)
+        scanned_addresses = sorted(approved_ports_by_ip)
+        for target_ip, approved_ports in approved_ports_by_ip.items():
             open_ports.extend(
-                self._execute_async_safely(self._run_async_scan(target_ip))
+                self._execute_async_safely(
+                    self._run_async_scan(target_ip, sorted(approved_ports))
+                )
             )
 
         open_ports = sorted(set(open_ports))
