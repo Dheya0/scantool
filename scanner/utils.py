@@ -225,6 +225,36 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
     except (ValueError, TypeError):
         raise ValueError("Resource budgets must be valid integer values.")
 
+    # Per-job process resource ceilings. The UI/API can lower the budget,
+    # but the operator's hard ceiling always wins.
+    try:
+        hard_cpu_seconds = min(
+            max(int(os.getenv("SCAN_HARD_MAX_CPU_SECONDS", "900")), 1),
+            24 * 60 * 60,
+        )
+        hard_memory_mb = min(
+            max(int(os.getenv("SCAN_HARD_MAX_MEMORY_MB", "1024")), 64),
+            16 * 1024,
+        )
+        default_cpu_seconds = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_CPU_SECONDS", "600")), 1),
+            hard_cpu_seconds,
+        )
+        default_memory_mb = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_MEMORY_MB", "512")), 64),
+            hard_memory_mb,
+        )
+        options['max_cpu_seconds'] = min(
+            max(int(form_data.get('max_cpu_seconds', default_cpu_seconds)), 1),
+            hard_cpu_seconds,
+        )
+        options['max_memory_mb'] = min(
+            max(int(form_data.get('max_memory_mb', default_memory_mb)), 64),
+            hard_memory_mb,
+        )
+    except (ValueError, TypeError):
+        raise ValueError("CPU and memory resource budgets must be valid integer values.")
+
     options['scope_domains'] = form_data.get('scope_domains', '').strip()
 
     # Port scanning is a separate, explicit authorization. Merely selecting the
