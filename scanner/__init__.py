@@ -352,10 +352,10 @@ def _recover_orphaned_scans(app: Flask):
     scan states because it cannot prove that the durable job is absent.
     """
     if os.getenv("SCANNER_ROLE", "web").strip().lower() == "worker":
-        return
+        return 0
     if redis_client is None:
         app.logger.warning("Scan recovery skipped: Redis is unavailable; job ownership cannot be verified.")
-        return
+        return 0
 
     try:
         from .queueing import get_scan_queue, payload_key, rq_status_value
@@ -369,6 +369,7 @@ def _recover_orphaned_scans(app: Flask):
             ).all()
             recovered = 0
             recovered_ids = []
+            candidate_count = len(candidates)
             active_statuses = {"queued", "started", "deferred", "scheduled"}
 
             for scan in candidates:
@@ -424,6 +425,12 @@ def _recover_orphaned_scans(app: Flask):
                 # active durable worker. Result snapshots remain in PostgreSQL.
                 redis_client.delete(*(payload_key(scan_id) for scan_id in recovered_ids))
                 app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
+            app.logger.info(
+                "Startup scan recovery inspected %s queued/running row(s); recovered %s orphan(s).",
+                candidate_count,
+                recovered,
+            )
+            return recovered
     except Exception as exc:
         app.logger.exception("Durable scan recovery failed: %s", exc)
         try:
@@ -431,3 +438,4 @@ def _recover_orphaned_scans(app: Flask):
                 db.session.rollback()
         except Exception:
             pass
+        return 0
