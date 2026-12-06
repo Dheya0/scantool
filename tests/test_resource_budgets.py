@@ -44,7 +44,7 @@ def bare_budget_scanner(monkeypatch, *, max_operations=2, max_duration=60, elaps
         "requests_blocked": 0,
         "errors_encountered": 0,
     }}
-    scanner._check_if_aborted = lambda: scanner._cancel_event.is_set()
+    scanner._is_abort_requested = lambda: False
     return scanner
 
 
