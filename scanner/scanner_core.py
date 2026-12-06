@@ -201,6 +201,10 @@ class EthicalSecurityScannerV7:
         self._browser_proxy = None
         self._driver_lock = threading.Lock()
 
+        # Browser request bodies remain transient and are never serialized into report context.
+        self._browser_replay_forms = []
+        self._browser_replay_forms_lock = threading.Lock()
+
         # سياق الفحص والمراقبين
         self.context = ScanContext(self)
         self.passive_instances = []
@@ -213,6 +217,40 @@ class EthicalSecurityScannerV7:
         self._module_lock = threading.Lock()
         self._finalize_lock = threading.Lock()
         self._finalized = False
+
+    def add_browser_replay_form(self, form: dict) -> bool:
+        """Store a bounded browser-derived request body in worker memory only."""
+        if not isinstance(form, dict):
+            return False
+        with self._browser_replay_forms_lock:
+            if len(self._browser_replay_forms) >= 150:
+                return False
+            identity = (
+                str(form.get("url", "")),
+                str(form.get("method", "")).lower(),
+                str(form.get("body_content_type", "")),
+            )
+            if any(
+                (
+                    str(item.get("url", "")),
+                    str(item.get("method", "")).lower(),
+                    str(item.get("body_content_type", "")),
+                ) == identity
+                for item in self._browser_replay_forms
+            ):
+                return False
+            self._browser_replay_forms.append(form)
+            return True
+
+    def get_browser_replay_forms(self) -> list:
+        """Return an isolated snapshot for bounded input-point collection."""
+        with self._browser_replay_forms_lock:
+            return list(self._browser_replay_forms)
+
+    def clear_browser_replay_forms(self):
+        """Erase transient request values after adaptive analysis or scan termination."""
+        with self._browser_replay_forms_lock:
+            self._browser_replay_forms.clear()
 
     def remaining_scan_seconds(self) -> float:
         """Wall-clock time remaining under the per-scan hard budget."""
