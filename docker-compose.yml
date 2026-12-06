@@ -1,8 +1,8 @@
-# ============================================================
-# تشغيل كامل: التطبيق + Redis (طابور التقدم/الإيقاف + حدود المعدل)
-#   docker compose up --build
-#   http://127.0.0.1:5003
-# ============================================================
+# Production-oriented local stack:
+# - Flask web process accepts requests only.
+# - RQ worker executes scans in a separate process.
+# - PostgreSQL persists users/scans; Redis stores queue state and encrypted scan options.
+# Create a .env file from .env.example and replace every placeholder before starting.
 services:
   scanner:
     build: .
@@ -11,25 +11,75 @@ services:
       - "5003:5003"
     environment:
       FLASK_ENV: production
-      REDIS_URL: redis://redis:6379/0
-      # انسخ قيمك من .env هنا أو استخدم env_file:
-      # env_file: .env
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:?Set FLASK_SECRET_KEY in .env}
+      DATABASE_URL: postgresql+psycopg://scanner:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/scanner
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      SCANNER_JOB_ENCRYPTION_KEY: ${SCANNER_JOB_ENCRYPTION_KEY:?Set SCANNER_JOB_ENCRYPTION_KEY in .env}
+      SCAN_QUEUE_NAME: scans
+      SCAN_JOB_TIMEOUT_SECONDS: ${SCAN_JOB_TIMEOUT_SECONDS:-5400}
+      SCANNER_ROLE: web
+      FLASK_RUN_HOST: 0.0.0.0
+      FLASK_RUN_PORT: 5003
     depends_on:
+      db:
+        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
+
+  scanner-worker:
+    build: .
+    container_name: ethical-scanner-worker
+    command: ["sh", "-c", "rq worker --url \"$${REDIS_URL}\" $${SCAN_QUEUE_NAME:-scans}"]
+    environment:
+      FLASK_ENV: production
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY:?Set FLASK_SECRET_KEY in .env}
+      DATABASE_URL: postgresql+psycopg://scanner:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/scanner
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379/0
+      SCANNER_JOB_ENCRYPTION_KEY: ${SCANNER_JOB_ENCRYPTION_KEY:?Set SCANNER_JOB_ENCRYPTION_KEY in .env}
+      SCAN_QUEUE_NAME: scans
+      SCAN_JOB_TIMEOUT_SECONDS: ${SCAN_JOB_TIMEOUT_SECONDS:-5400}
+      SCANNER_ROLE: worker
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      scanner:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    container_name: ethical-scanner-db
+    environment:
+      POSTGRES_DB: scanner
+      POSTGRES_USER: scanner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
-      - scanner_instance:/app/instance
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scanner -d scanner"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
     container_name: ethical-scanner-redis
+    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    volumes:
+      - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
     restart: unless-stopped
 
 volumes:
-  scanner_instance:
+  postgres_data:
+  redis_data:
