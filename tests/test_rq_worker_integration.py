@@ -319,3 +319,151 @@ def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(mo
         decoded_connection.close()
         monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
         monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
+
+
+@pytest.mark.skipif(
+    not os.getenv("REDIS_URL") or os.name != "posix",
+    reason="A Redis service and POSIX fork support are required for a real RQ work-horse crash test",
+)
+def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeypatch):
+    """Crash a forked RQ work-horse after its partial DB commit, then run startup recovery."""
+    from rq import Worker
+
+    scan_id = str(uuid.uuid4())
+    redis_url = os.environ["REDIS_URL"]
+    database_url = os.getenv("DATABASE_URL")
+    queue_name = "scans-real-workhorse-crash"
+
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+    monkeypatch.setenv("DATABASE_URL", database_url or "sqlite://")
+    monkeypatch.setenv("SCAN_QUEUE_NAME", queue_name)
+    monkeypatch.setenv("SCANNER_JOB_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
+    monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
+
+    decoded_connection = redis.Redis.from_url(redis_url, decode_responses=True)
+    monkeypatch.setattr(scanner, "redis_client", decoded_connection)
+    worker_app = scanner.create_app()
+
+    with worker_app.app_context():
+        owner = User(
+            username=f"rq-crash-{scan_id[:8]}",
+            email=f"rq-crash-{scan_id[:8]}@example.test",
+            password_hash="not-used-by-this-integration-test",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.commit()
+        scan = Scan(
+            id=scan_id,
+            target_url="https://authorized.example.test/",
+            user_id=owner.id,
+            status="queued",
+        )
+        scanner.db.session.add(scan)
+        scanner.db.session.commit()
+
+    decoded_connection.hset(f"scan:{scan_id}", mapping={
+        "status": "queued",
+        "progress": 0,
+        "target_url": "https://authorized.example.test/",
+    })
+    encrypted_options = queueing.encrypt_scan_options({
+        "target_url": "https://authorized.example.test/",
+        "authorization": True,
+        "password_value": "preserve-until-recovery",
+    })
+    decoded_connection.set(queueing.payload_key(scan_id), encrypted_options)
+
+    queue = queueing.get_scan_queue()
+    raw_connection = queueing._rq_connection()
+    job = queue.enqueue_call(
+        func="tests.rq_crash_fixture.crash_after_persisting_partial_scan",
+        args=(scan_id,),
+        job_id=scan_id,
+        result_ttl=600,
+        failure_ttl=600,
+        description="Integration fixture: terminate the real RQ work-horse after a partial report commit",
+    )
+    worker = Worker([queue], connection=raw_connection)
+
+    try:
+        # Worker (not SimpleWorker) forks a child process to execute the job.
+        # The child commits a partial report then os._exit(73) bypasses all task cleanup.
+        worker.work(burst=True, logging_level="WARNING")
+
+        failed_job = queue.fetch_job(scan_id)
+        assert failed_job is not None
+        status_value = queueing.rq_status_value(failed_job.get_status(refresh=True))
+        assert status_value == "failed", (
+            f"Expected a failed RQ job after work-horse exit, got {status_value}"
+        )
+        assert scan_id in queue.failed_job_registry
+
+        with worker_app.app_context():
+            crashed_scan = scanner.db.session.get(Scan, scan_id)
+            assert crashed_scan.status == "running"
+            partial = json.loads(crashed_scan.results)
+            assert partial["vulnerabilities"][0]["name"] == "Persisted before worker crash"
+            assert partial["scan_stats"]["requests_made"] == 17
+
+        # An abrupt process exit bypasses the task's finally block. The
+        # encrypted options must remain available until startup reconciliation.
+        assert decoded_connection.get(queueing.payload_key(scan_id)) is not None
+
+        # Simulate the replacement Web process starting after the worker crash.
+        monkeypatch.setenv("SCANNER_ROLE", "web")
+        recovery_app = scanner.create_app()
+
+        with recovery_app.app_context():
+            recovered = scanner.db.session.get(Scan, scan_id)
+            assert recovered.status == "error"
+            report = json.loads(recovered.results)
+            assert report["scan_stats"]["status"] == "error"
+            assert "startup" in report["scan_stats"]["recovery_reason"].lower()
+            assert report["vulnerabilities"][0]["name"] == "Persisted before worker crash"
+            assert report["risk_score"] == 7
+            assert report["scan_stats"]["requests_made"] == 17
+
+        assert decoded_connection.hget(f"scan:{scan_id}", "status") == "error"
+        assert decoded_connection.get(queueing.payload_key(scan_id)) is None
+        assert scan_id in queue.failed_job_registry
+
+    finally:
+        try:
+            worker.register_death()
+        except Exception:
+            pass
+        try:
+            queue.failed_job_registry.remove(queue.fetch_job(scan_id))
+        except Exception:
+            pass
+        try:
+            remaining_job = queue.fetch_job(scan_id)
+            if remaining_job is not None:
+                remaining_job.delete()
+        except Exception:
+            pass
+        try:
+            with worker_app.app_context():
+                persisted = scanner.db.session.get(Scan, scan_id)
+                if persisted is not None:
+                    owner = scanner.db.session.get(User, persisted.user_id)
+                    scanner.db.session.delete(persisted)
+                    if owner is not None:
+                        scanner.db.session.delete(owner)
+                    scanner.db.session.commit()
+        except Exception:
+            try:
+                with worker_app.app_context():
+                    scanner.db.session.rollback()
+            except Exception:
+                pass
+        decoded_connection.delete(
+            f"scan:{scan_id}",
+            f"scan_log:{scan_id}",
+            queueing.payload_key(scan_id),
+        )
+        decoded_connection.close()
+        raw_connection.close()
+        monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
+        monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
