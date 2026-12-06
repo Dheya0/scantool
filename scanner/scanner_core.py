@@ -134,22 +134,21 @@ class EthicalSecurityScannerV7:
         with self._driver_lock:
             if self._selenium_driver is None:
                 try:
-                    import chromedriver_autoinstaller
-                    import undetected_chromedriver as uc
-                    chromedriver_autoinstaller.install()
-
-                    chrome_options = uc.ChromeOptions()
                     proxy_url = os.getenv('SCANNER_EGRESS_PROXY', '').strip()
                     proxy_enforces_scope = (
                         os.getenv('SCANNER_EGRESS_PROXY_ENFORCES_SCOPE', '0').strip() == '1'
                     )
                     if not proxy_url or not proxy_enforces_scope:
                         self.logger.warning(
-                            "Selenium disabled: configure SCANNER_EGRESS_PROXY and set "
-                            "SCANNER_EGRESS_PROXY_ENFORCES_SCOPE=1 only for a scope-enforcing proxy."
+                            "Selenium disabled before driver installation: configure "
+                            "SCANNER_EGRESS_PROXY and set SCANNER_EGRESS_PROXY_ENFORCES_SCOPE=1 "
+                            "only for a scope-enforcing proxy."
                         )
                         return None
 
+                    import chromedriver_autoinstaller
+                    import undetected_chromedriver as uc
+                    chrome_options = uc.ChromeOptions()
                     chrome_options.add_argument("--headless=new")
                     chrome_options.add_argument("--no-sandbox")
                     chrome_options.add_argument("--disable-dev-shm-usage")
