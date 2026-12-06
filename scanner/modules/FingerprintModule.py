@@ -358,14 +358,19 @@ class FingerprintModule(ScannerModule):
             )
             for signal in signals:
                 name = signal["name"]
-                if name not in technologies and len(technologies) >= self.MAX_TECHNOLOGIES:
-                    continue
-                entry = technologies.setdefault(name, {
-                    "name": name,
-                    "category": signal["category"],
-                    "confidence": signal["confidence"],
-                    "signals": [],
-                })
+                entry = technologies.get(name)
+                if entry is None:
+                    # Do not create empty technology entries after the evidence budget
+                    # is exhausted; an inventory item must always have supporting data.
+                    if len(technologies) >= self.MAX_TECHNOLOGIES or accepted >= self.MAX_TOTAL_SIGNALS:
+                        continue
+                    entry = {
+                        "name": name,
+                        "category": signal["category"],
+                        "confidence": signal["confidence"],
+                        "signals": [],
+                    }
+                    technologies[name] = entry
                 if entry.get("category") != signal["category"]:
                     continue
                 identity = (signal["source"], signal["indicator"], signal["path"])
