@@ -459,6 +459,15 @@ def scan_status_route(scan_id):
         'results_url': results_url,
         'live_stats': {
             'requests_made': info.get('requests_made', '0'),
+            'requests_blocked': info.get('requests_blocked', '0'),
+            'network_operations': info.get('network_operations', '0'),
+            'max_network_operations': info.get('max_network_operations', '0'),
+            'max_duration_seconds': info.get('max_duration_seconds', '0'),
+            'resource_budget_exhausted': info.get('resource_budget_exhausted', ''),
+            'modules_total': info.get('modules_total', '0'),
+            'modules_completed': info.get('modules_completed', '0'),
+            'modules_failed': info.get('modules_failed', '0'),
+            'modules_active': info.get('modules_active', '0'),
             'vulnerabilities_found': info.get('vulnerabilities_found', '0'),
             'errors_encountered': info.get('errors_encountered', '0')
         }
