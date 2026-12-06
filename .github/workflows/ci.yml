@@ -146,6 +146,7 @@ jobs:
               "RequestSmugglingModule",
               "CachePoisoningModule",
               "DOMXSSModule",
+              "ModernAttackSurfaceModule",
           }
           missing = sorted(required - set(modules.MODULES))
           assert not missing, f"Production module registry is incomplete: {missing}"
