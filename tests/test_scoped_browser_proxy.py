@@ -38,15 +38,17 @@ class _ProxyScanner:
         self.scan_id = "browser-proxy-test"
         self.logger = logging.getLogger("scoped-browser-proxy-test")
         self.network_operations = 0
+        self.http_requests = 0
+        self.resolver_calls = []
+        def resolver(name, target_port, **_kwargs):
+            self.resolver_calls.append(name)
+            return socket.getaddrinfo("127.0.0.1", target_port, type=socket.SOCK_STREAM)
+
         self.network_policy = NetworkScopePolicy(
             target_url=target_url,
             allowed_hosts=[host],
             allow_internal=True,
-            resolver=lambda name, target_port, **_kwargs: socket.getaddrinfo(
-                "127.0.0.1",
-                target_port,
-                type=socket.SOCK_STREAM,
-            ),
+            resolver=resolver,
         )
         self.session = requests.Session()
         self.session.trust_env = False
@@ -60,6 +62,7 @@ class _ProxyScanner:
         )
 
     def make_request(self, method, url, **kwargs):
+        self.http_requests += 1
         return self.session.request(method, url, **kwargs)
 
     def resolve_outbound_endpoint(self, host, port, scheme="https", purpose="http"):
@@ -93,6 +96,16 @@ def _read_proxy_response(sock):
     return bytes(response)
 
 
+def _read_all(sock):
+    response = bytearray()
+    while True:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        response.extend(chunk)
+    return bytes(response)
+
+
 def test_browser_http_request_uses_pinned_scope_transport():
     server = ThreadingHTTPServer(("127.0.0.1", 0), _HttpHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -112,11 +125,12 @@ def test_browser_http_request_uses_pinned_scope_transport():
                 f"Host: authorized.example.test:{port}\r\n"
                 "Connection: close\r\n\r\n".encode("ascii")
             )
-            response = client.recv(16384)
+            response = _read_all(client)
 
         assert response.startswith(b"HTTP/1.1 200")
         assert b"authorized browser fixture" in response
-        assert scanner.network_operations == 0
+        assert scanner.http_requests == 1
+        assert scanner.resolver_calls == ["authorized.example.test"]
     finally:
         proxy.close()
         server.shutdown()
@@ -146,7 +160,8 @@ def test_browser_http_request_outside_scope_is_denied_before_network_io():
             response = _read_proxy_response(client)
 
         assert response.startswith(b"HTTP/1.1 403")
-        assert scanner.network_operations == 0
+        assert scanner.http_requests == 1
+        assert scanner.resolver_calls == []
     finally:
         proxy.close()
         server.shutdown()
