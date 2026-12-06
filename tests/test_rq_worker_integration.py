@@ -224,6 +224,23 @@ def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(mo
     decoded_connection = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
     monkeypatch.setattr(scanner, "redis_client", decoded_connection)
     app = scanner.create_app()
+    queue = queueing.get_scan_queue()
+    from rq.job import JobStatus
+
+    # Model an RQ work-horse crash/abandonment: the job is in FailedJobRegistry,
+    # while the PostgreSQL row still says running and contains a partial snapshot.
+    failed_job = queue.enqueue_call(
+        func="scanner.tasks.run_worker_health_check",
+        args=("abandoned-crash-fixture",),
+        job_id=scan_id,
+        result_ttl=600,
+        failure_ttl=600,
+    )
+    failed_job.set_status(JobStatus.FAILED)
+    failed_job.exc_info = "rq.exceptions.AbandonedJobError: worker process terminated unexpectedly"
+    failed_job.save()
+    queue.failed_job_registry.add(failed_job, ttl=600)
+    assert scan_id in queue.failed_job_registry
 
     snapshot = {
         "scan_id": scan_id,
@@ -277,6 +294,13 @@ def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(mo
         assert decoded_connection.hget(f"scan:{scan_id}", "status") == "error"
         assert decoded_connection.get(queueing.payload_key(scan_id)) is None
     finally:
+        try:
+            failed_job = queue.fetch_job(scan_id)
+            if failed_job is not None:
+                queue.failed_job_registry.remove(failed_job)
+                failed_job.delete()
+        except Exception:
+            pass
         try:
             with app.app_context():
                 persisted = scanner.db.session.get(Scan, scan_id)
