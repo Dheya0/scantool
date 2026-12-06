@@ -96,6 +96,7 @@ jobs:
         run: |
           cat > .env <<'EOF'
           FLASK_SECRET_KEY=ci-only-long-session-secret-not-for-production-0123456789
+          SCANNER_FORCE_HTTPS=0
           POSTGRES_PASSWORD=ci-postgres-password
           REDIS_PASSWORD=ci-redis-password
           SCANNER_JOB_ENCRYPTION_KEY=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
