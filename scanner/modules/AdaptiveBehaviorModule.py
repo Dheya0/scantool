@@ -50,6 +50,13 @@ class AdaptiveBehaviorModule(ScannerModule):
             "skipped_out_of_scope": 0,
             "unstable_baselines": 0,
             "request_budget": self.MAX_REQUESTS,
+            "browser_network_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
+            "browser_dom_transitions": len(self.context.get_shared_data("browser_dom_transitions", []) or []),
+            "browser_derived_form_inputs": sum(
+                len(item.get("inputs", []))
+                for item in (self.context.get_shared_data("forms_found", []) or [])
+                if isinstance(item, dict) and item.get("source") == "browser_network"
+            ),
         }
 
         points = self._collect_injection_points()
@@ -232,9 +239,14 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @staticmethod
     def _safe_probe_label(value):
-        if isinstance(value, str):
-            return value[:64]
-        return value
+        """Store a reproducible digest rather than echoing real application data."""
+        serialized = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        encoded = serialized.encode("utf-8", "replace")
+        return {
+            "value_type": type(value).__name__,
+            "length": len(encoded),
+            "sha256": hashlib.sha256(encoded).hexdigest(),
+        }
 
     @classmethod
     def _json_shape(cls, value, prefix="", output=None):
@@ -332,6 +344,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             "url": point.get("url"),
             "parameter": point.get("param"),
             "input_location": location,
+            "input_discovery_source": point.get("context", {}).get("source", "crawler_or_api_discovery"),
             "method": str(point.get("method", "get")).upper(),
             "payload_sent": anomaly["probe_value"],
             "probe_kind": anomaly["probe_kind"],

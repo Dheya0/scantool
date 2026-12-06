@@ -33,3 +33,14 @@ Each candidate contains the baseline and probe status, body lengths and digests,
 ## Known limitations
 
 Unusual behavior that is stable across probes may remain undiscovered. Dynamic front ends, rate limiting, anti-automation controls, personalized responses, and highly stateful workflows can produce noise. Complex objects and file inputs are not mutated. The first release focuses on bounded request/response differentials; future work can add browser-side state transitions, multi-step workflow inference, and feedback-driven probe selection.
+
+
+## Browser-derived discovery (second increment)
+
+When dynamic analysis is enabled, the Selenium crawler now records in-scope XHR/Fetch request and response metadata rather than retaining only the endpoint URL. Safe metadata includes method, initiator type, content type, response status and response MIME type. Request bodies are not copied wholesale into the observation log.
+
+For JSON and URL-encoded request bodies, bounded primitive fields are converted into typed input points. Bodies containing field names associated with credentials, tokens, session state, or authentication challenges are excluded from this generic replay path. Multipart, file, XML, binary, and opaque bodies remain unmodified and are not guessed.
+
+The crawler also takes read-only DOM structure snapshots before and after its existing scroll pass. It records changed structural features and a digest of visible text, not the page text or input values. It does not click controls, submit forms, or trigger purchase/delete/transfer actions.
+
+These browser-derived fields flow into the same adaptive behavioral module. Stateful methods remain skipped unless the operator explicitly enables them; observations themselves are passive. Probe values in findings are represented by type, byte length, and SHA-256 digest, not echoed from application data.

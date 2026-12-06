@@ -1,13 +1,14 @@
 # /scanner/modules/UniversalCrawlerModule.py
 
 import asyncio
+import hashlib
 import json
 import random
 import re
 import time
 from collections import deque
 from typing import Dict, Optional, Set, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -156,8 +157,14 @@ class UniversalCrawlerModule(ScannerModule):
                 # [إصلاح النقص 9] استخدام WebDriverWait بشكل صحيح
                 WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.TAG_NAME, 'body')))
 
+                # Capture passive DOM state on both sides of loading more content.
+                # These snapshots contain structure and digests only, never form values.
+                dom_before = self._capture_dom_state(driver, current_url, "before_scroll")
+
                 # 1. التمرير العميق [إصلاح النقص 7]
                 self._scroll_to_bottom(driver)
+                dom_after = self._capture_dom_state(driver, current_url, "after_scroll")
+                self._record_dom_transition(current_url, dom_before, dom_after)
 
                 # 2. Safe dynamic discovery: never click controls or submit forms.
                 # Buttons may perform purchases, deletions, transfers, or other state changes.
@@ -208,22 +215,301 @@ class UniversalCrawlerModule(ScannerModule):
         except Exception:
             pass
 
-    def _extract_network_logs(self, driver, base_url: str):
-        """[إصلاح الخطأ 3 و النقص 8] استخراج بأمان بعد اكتمال التفاعل."""
-        try:
-            logs = driver.get_log('performance')
-            if not logs: return
+    NETWORK_OBSERVATION_LIMIT = 500
+    BROWSER_FORM_LIMIT = 150
+    MAX_BROWSER_POST_DATA = 65536
 
+    @staticmethod
+    def _is_sensitive_browser_field(name):
+        normalized = re.sub(r"[^a-z0-9]", "", str(name).lower())
+        sensitive = (
+            "password", "passwd", "secret", "token", "csrf", "xsrf",
+            "session", "authorization", "credential", "apikey",
+            "privatekey", "signature", "otp", "mfa", "totp",
+        )
+        return any(part in normalized for part in sensitive)
+
+    @classmethod
+    def _contains_sensitive_browser_field(cls, value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if cls._is_sensitive_browser_field(key):
+                    return True
+                if cls._contains_sensitive_browser_field(item):
+                    return True
+        elif isinstance(value, list):
+            return any(cls._contains_sensitive_browser_field(item) for item in value)
+        return False
+
+    @classmethod
+    def _flatten_browser_json(cls, value, path=None, output=None, max_fields=80, max_depth=5):
+        """Convert JSON leaves to typed input points; never descend without bounds."""
+        path = list(path or [])
+        output = output if output is not None else []
+        if len(output) >= max_fields or len(path) > max_depth:
+            return output
+
+        if isinstance(value, dict):
+            for key, child in list(value.items())[:40]:
+                if cls._is_sensitive_browser_field(key):
+                    continue
+                cls._flatten_browser_json(
+                    child, path + [str(key)], output, max_fields, max_depth
+                )
+                if len(output) >= max_fields:
+                    break
+        elif isinstance(value, list):
+            for index, child in enumerate(value[:20]):
+                cls._flatten_browser_json(
+                    child, path + [index], output, max_fields, max_depth
+                )
+                if len(output) >= max_fields:
+                    break
+        elif path:
+            name = ".".join(str(part) for part in path)
+            if not cls._is_sensitive_browser_field(name):
+                if isinstance(value, bool):
+                    field_type = "boolean"
+                elif isinstance(value, (int, float)):
+                    field_type = "number"
+                elif isinstance(value, str):
+                    field_type = "string"
+                else:
+                    return output
+                output.append({
+                    "name": name,
+                    "type": "api_json",
+                    "in": "body",
+                    "value": value,
+                    "json_path": path,
+                })
+        return output
+
+    def _store_browser_request_form(self, url, method, request):
+        """Retain safe typed request structure for later opt-in stateful analysis."""
+        method = str(method or "").upper()
+        if method not in {"POST", "PUT", "PATCH"}:
+            return
+        headers = request.get("headers") or {}
+        headers = {str(key).lower(): value for key, value in headers.items()}
+        content_type = str(headers.get("content-type", "")).split(";", 1)[0].strip().lower()
+        post_data = request.get("postData")
+        if not isinstance(post_data, str) or not post_data or len(post_data) > self.MAX_BROWSER_POST_DATA:
+            return
+
+        body_template = {}
+        inputs = []
+        body_kind = None
+
+        if content_type == "application/json" or content_type.endswith("+json"):
+            try:
+                body_template = json.loads(post_data)
+            except (TypeError, ValueError):
+                return
+            # Do not retain or replay a request body containing credentials/session state.
+            if self._contains_sensitive_browser_field(body_template):
+                return
+            inputs = self._flatten_browser_json(body_template)
+            body_kind = "json"
+        elif content_type == "application/x-www-form-urlencoded":
+            parsed = parse_qs(post_data, keep_blank_values=True, max_num_fields=100)
+            if any(self._is_sensitive_browser_field(key) for key in parsed):
+                return
+            for name, values in parsed.items():
+                if not self._is_sensitive_browser_field(name):
+                    inputs.append({
+                        "name": name,
+                        "type": "api_form",
+                        "in": "body",
+                        "value": values[0] if values else "",
+                    })
+            body_kind = "form"
+        else:
+            # Multipart, file, XML and opaque bodies require format-specific handling.
+            return
+
+        if not inputs:
+            return
+
+        form = {
+            "url": url,
+            "method": method.lower(),
+            "inputs": inputs,
+            "source": "browser_network",
+            "content_type": body_kind,
+            "body_content_type": content_type,
+            "body_template": body_template,
+        }
+        existing_browser_forms = [
+            item for item in self.forms_found
+            if isinstance(item, dict) and item.get("source") == "browser_network"
+        ]
+        if not any(
+            item.get("url") == url
+            and str(item.get("method", "")).upper() == method
+            for item in existing_browser_forms
+        ) and len(existing_browser_forms) < self.BROWSER_FORM_LIMIT:
+            self.forms_found.append(form)
+
+    def _capture_dom_state(self, driver, page_url, stage):
+        """Capture low-sensitivity DOM structure and a digest of visible text."""
+        script = r"""
+            const forms = Array.from(document.forms || []).slice(0, 25).map(form => ({
+                method: (form.method || 'get').toLowerCase(),
+                action: (() => { try { return new URL(form.action || location.href, location.href).pathname; } catch (_) { return ''; } })(),
+                fields: Array.from(form.elements || []).slice(0, 20).map(field => ({
+                    name: String(field.name || '').slice(0, 100),
+                    type: String(field.type || field.tagName || '').toLowerCase().slice(0, 40)
+                }))
+            }));
+            return {
+                title: String(document.title || '').slice(0, 160),
+                ready_state: document.readyState,
+                element_count: document.getElementsByTagName('*').length,
+                link_count: document.querySelectorAll('a[href]').length,
+                form_count: (document.forms || []).length,
+                control_count: document.querySelectorAll('input,textarea,select,button').length,
+                forms: forms,
+                visible_text: document.body ? String(document.body.innerText || '').slice(0, 8000) : ''
+            };
+        """
+        try:
+            raw = driver.execute_script(script)
+            if not isinstance(raw, dict):
+                return None
+            safe_forms = []
+            for form in raw.get("forms", [])[:25]:
+                if not isinstance(form, dict):
+                    continue
+                safe_forms.append({
+                    "method": str(form.get("method", "get"))[:12],
+                    "action": str(form.get("action", ""))[:200],
+                    "fields": [
+                        {
+                            "name": str(field.get("name", ""))[:100],
+                            "type": str(field.get("type", ""))[:40],
+                        }
+                        for field in form.get("fields", [])[:20]
+                        if isinstance(field, dict)
+                    ],
+                })
+            visible_text = str(raw.get("visible_text", ""))[:8000]
+            return {
+                "url": page_url,
+                "stage": stage,
+                "title": str(raw.get("title", ""))[:160],
+                "ready_state": str(raw.get("ready_state", ""))[:20],
+                "element_count": int(raw.get("element_count", 0) or 0),
+                "link_count": int(raw.get("link_count", 0) or 0),
+                "form_count": int(raw.get("form_count", 0) or 0),
+                "control_count": int(raw.get("control_count", 0) or 0),
+                "forms": safe_forms,
+                "visible_text_sha256": hashlib.sha256(
+                    visible_text.encode("utf-8", "replace")
+                ).hexdigest(),
+            }
+        except Exception as exc:
+            self.logger.debug("DOM state capture unavailable: %s", type(exc).__name__)
+            return None
+
+    def _record_dom_transition(self, page_url, before, after):
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return
+        tracked = (
+            "title", "ready_state", "element_count", "link_count",
+            "form_count", "control_count", "forms", "visible_text_sha256",
+        )
+        changed = [key for key in tracked if before.get(key) != after.get(key)]
+        if not changed:
+            return
+
+        transitions = self.context.get_shared_data("browser_dom_transitions", [])
+        if not isinstance(transitions, list):
+            transitions = []
+        if len(transitions) < 250:
+            transitions.append({
+                "url": page_url,
+                "from_stage": before.get("stage"),
+                "to_stage": after.get("stage"),
+                "changed_features": changed,
+                "before": {key: before.get(key) for key in tracked},
+                "after": {key: after.get(key) for key in tracked},
+            })
+            self.context.set_shared_data("browser_dom_transitions", transitions)
+
+    def _extract_network_logs(self, driver, base_url: str):
+        """Capture scoped browser request/response metadata and safe typed API inputs."""
+        try:
+            logs = driver.get_log("performance")
+            if not logs:
+                return
+
+            pending = {}
             for entry in logs:
-                message = json.loads(entry['message'])['message']
-                if message['method'] == 'Network.requestWillBeSent':
-                    req_url = message['params']['request']['url']
-                    if self._is_valid_target(req_url):
+                try:
+                    message = json.loads(entry["message"]).get("message", {})
+                    method = message.get("method")
+                    params = message.get("params") or {}
+                    request_id = str(params.get("requestId", ""))
+
+                    if method == "Network.requestWillBeSent":
+                        request = params.get("request") or {}
+                        req_url = str(request.get("url", ""))
+                        resource_type = str(params.get("type", ""))
+                        if resource_type not in {"XHR", "Fetch"} or not self._is_valid_target(req_url):
+                            continue
                         norm_url = self._normalize_url(req_url, base_url)
-                        if norm_url:
-                            self.urls_found.add(norm_url)
-                            if message['params'].get('type') in ['XHR', 'Fetch']:
-                                self.apis_found.add(norm_url)
+                        if not norm_url:
+                            continue
+                        self.urls_found.add(norm_url)
+                        self.apis_found.add(norm_url)
+                        record = {
+                            "url": norm_url,
+                            "method": str(request.get("method", "GET")).upper()[:12],
+                            "resource_type": resource_type,
+                            "initiator_type": str((params.get("initiator") or {}).get("type", ""))[:40],
+                            "request_content_type": "",
+                            "response_status": None,
+                            "response_mime_type": "",
+                            "failed": False,
+                        }
+                        request_headers = request.get("headers") or {}
+                        for key, value in request_headers.items():
+                            if str(key).lower() == "content-type":
+                                record["request_content_type"] = str(value)[:120]
+                                break
+                        pending[request_id or f"{norm_url}:{len(pending)}"] = record
+                        self._store_browser_request_form(norm_url, request.get("method"), request)
+
+                    elif method == "Network.responseReceived":
+                        record = pending.get(request_id)
+                        response = params.get("response") or {}
+                        if record is not None:
+                            record["response_status"] = int(response.get("status", 0) or 0)
+                            record["response_mime_type"] = str(response.get("mimeType", ""))[:120]
+                            record["from_service_worker"] = bool(response.get("fromServiceWorker", False))
+
+                    elif method == "Network.loadingFailed":
+                        record = pending.get(request_id)
+                        if record is not None:
+                            record["failed"] = True
+                            record["failure_reason"] = str(params.get("blockedReason") or params.get("errorText") or "")[:120]
+
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+
+            observations = self.context.get_shared_data("browser_network_observations", [])
+            if not isinstance(observations, list):
+                observations = []
+            for record in pending.values():
+                if len(observations) >= self.NETWORK_OBSERVATION_LIMIT:
+                    break
+                observations.append(record)
+            self.context.set_shared_data("browser_network_observations", observations)
+            self.context.set_shared_data("forms_found", self.forms_found)
+            self.context.set_shared_data("urls_found", self.urls_found)
+            self.context.set_shared_data("apis_found", self.apis_found)
+
         except Exception as e:
             self.logger.debug(f"Performance logging not available or failed: {e}")
 

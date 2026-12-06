@@ -157,6 +157,7 @@ class ScannerModule:
                 "body_template": deepcopy(form.get("body_template", {})),
                 "body_content_type": form.get("body_content_type", ""),
                 "content_type": content_type,
+                "source": form.get("source", "crawler_or_api_discovery"),
             }
 
             for field in inputs:
