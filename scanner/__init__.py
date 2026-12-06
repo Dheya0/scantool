@@ -178,6 +178,12 @@ def _initialize_extensions(app: Flask):
     limiter.init_app(app)
 
     is_production = os.getenv('FLASK_ENV') == 'production'
+    force_https_setting = os.getenv("SCANNER_FORCE_HTTPS")
+    force_https = (
+        is_production
+        if force_https_setting is None
+        else force_https_setting.strip().lower() in {"1", "true", "yes", "on"}
+    )
 
     # تحديث سياسة أمان المحتوى (CSP) لتتوافق مع متطلبات الواجهة الحديثة
     csp = {
@@ -203,7 +209,7 @@ def _initialize_extensions(app: Flask):
 
     talisman.init_app(
         app,
-        force_https=is_production,
+        force_https=force_https,
         content_security_policy=csp,
         permissions_policy={},
         # في بيئة التطوير، قد لا نحتاج إلى فرض Nonce صارم لتسهيل العمل
