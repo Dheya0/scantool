@@ -68,7 +68,31 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 docker compose up --build
 ```
 
-يرفع هذا الإعداد خدمة الويب، وعامل RQ منفصلًا، وPostgreSQL، وRedis مع تخزين دائم. لا تُعرض خدمة Redis أو قاعدة البيانات على منافذ عامة.
+يرفع هذا الإعداد خدمة الويب، وعامل RQ منفصلًا، وPostgreSQL، وRedis مع تخزين دائم. يرتبط منفذ الويب بـ `127.0.0.1:5003` فقط، ولا تُعرض خدمة Redis أو قاعدة البيانات على منافذ عامة.
+
+**إعداد HTTPS الإنتاجي:** القيمة الافتراضية هي `SCANNER_FORCE_HTTPS=1` و`SCANNER_TRUST_PROXY=1`. ضع Reverse Proxy موثوقًا على المضيف (مثل Nginx) وأنهِ TLS عنده؛ يمرر Nginx ترويسات `X-Forwarded-Proto` و`X-Forwarded-Host` و`X-Forwarded-For` إلى `127.0.0.1:5003`. التطبيق يثق بقفزة Proxy واحدة فقط. لا تعرض المنفذ 5003 مباشرة للإنترنت.
+
+مثال Nginx مختصر بعد تثبيت شهادة TLS:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name scanner.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/scanner.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/scanner.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:5003;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+للتجربة المحلية المعزولة من دون Reverse Proxy، اضبط في `.env` `SCANNER_FORCE_HTTPS=0` و`SCANNER_TRUST_PROXY=0` قبل التشغيل. لا تستخدم هذا الوضع على نشر مكشوف للإنترنت.
 
 ### 3) قاعدة البيانات (migrations)
 
