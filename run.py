@@ -12,7 +12,10 @@ import sys
 from scanner import create_app
 
 # --- تهيئة التطبيق ---
-os.environ['REDIS_URL'] = 'redis://localhost:6379'
+# Preserve the deployment-provided Redis endpoint (Docker/managed Redis).
+# Only use localhost for an explicitly local development environment.
+if not os.getenv("REDIS_URL"):
+    os.environ["REDIS_URL"] = "redis://localhost:6379/0"
 app = create_app()
 
 # --- قسم التشغيل الرئيسي ---
