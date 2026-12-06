@@ -227,6 +227,9 @@ def reconcile_scan_state(scan) -> bool:
             "[RECOVERY] The durable worker job is missing or no longer active."
         )
         connection.ltrim(f"scan_log:{scan.id}", -200, -1)
+        # The worker is no longer active and no retry is scheduled; remove the
+        # encrypted credentials/options rather than retaining an orphan payload.
+        connection.delete(payload_key(scan.id))
     except Exception:
         pass
     return True
