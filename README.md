@@ -2,11 +2,9 @@
 
 # 🔐 الماسح الأمني الأخلاقي — Ethical Security Scanner
 
-**مُتحقق فحص تطبيقات ويب يعمل بالذكاء البشري الصادق: لا يختلق نتائج، ولا يفوّت الثغرات.**
+**منصة لفحص أمن تطبيقات الويب المصرّح به، مع أدلة قابلة للمراجعة وضوابط نطاق وتنفيذ معزول.**
 
-ماسح ثغرات مبنِيّ على Flask (Python 3.10+)، يعمل بخمس مراحل (استطلاع → اكتشاف → زحف → هجوم → إثراء)،
-مع محرك V7 لتنسيق الوحدات بـ ThreadPoolExecutor، وتنفيذ مركزي للطلبات يفرض النطاق المصرح به (Scope Enforcement)،
-وكشف خارج النطاق (OAST/interactsh) حقيقي مع اختبار ذاتي، وحفظ تدريجي للنتائج لا يضيع ما أنجز عند الانهيار.
+منصة Flask (Python 3.11+) تعمل بمراحل الاستطلاع والاكتشاف والزحف والاختبار والإثراء. تستقبل خدمة الويب مهام الفحص وتضعها في Redis/RQ، بينما ينفذها عامل مستقل. تُشفّر إعدادات الفحص الحساسة قبل تخزينها في Redis، وتُطبق سياسة نطاق على اتصالات الهدف عبر HTTP وaiohttp والمقابس التي جرى ربطها بها.
 
 > ⚠️ **تنبيه قانوني وأخلاقي**: هذه أداة للاختبار المصرح به فقط (Penetration Testing) على أهداف تملكها أو تملك إذنًا كتابيًا بفحصها. أي استخدام ضد أهداف دون تصريح هو مسؤوليتك وحدك.
 
@@ -16,13 +14,13 @@
 
 | الميزة | الوصف |
 |---|---|
-| 🧭 نطاق صارم | كل طلب HTTP يمر عبر `make_request` — أي طلب خارج النطاق يُحجب ويُحصى (`requests_blocked`) |
+| 🧭 سياسة اتصال موحدة | سياسة host/IP/port مع DNS validation وIP pinning في مسارات HTTP وaiohttp والمقابس المدعومة، مع عدّاد للطلبات المحجوبة |
 | 📡 OOB حقيقي | عميل interactsh مدمج (RSA + AES-GCM) مع اختبار ذاتي — عند الفشل يظل الكشف معطلًا بأمانة (لا ثغرات وهمية) |
-| 💾 حفظ تدريجي | Snapshot بعد كل مرحلة + استرداد الفحوص اليتيمة عند إعادة التشغيل |
+| ⚙️ تنفيذ دائم | خدمة ويب مستقلة عن RQ workers، مع إيقاف تعاوني ومصالحة حالات المهام اليتيمة |
 | 🛡️ 27+ وحدة كشف | من SQLi/XSS/SSRF/XXE/SSTI/LFI إلى GraphQL و JWT وتهريب الطلبات وتسميم الذاكرة المؤقتة و DOM XSS |
 | 🧠 ثقة كل ثغرة | كل نتيجة تحمل `confidence` (0..1) ودرجة CVSS تقريبية — لا ضجيج أصفر بلا تمييز |
 | 🗄️ إدارة مخاطر RBVM | كل ثغرة تُحفظ في جدول `vulnerability` قابل للتتبع (first_seen/last_seen/status) |
-| 🌍 موطن عربي | تعليمات وتقارير عربية، وحمولات مخصصة للسياق العربي (Bidi/RTL) |
+| 🔐 حماية بيانات المهام | إعدادات الحسابات تُشفّر باستخدام Fernet قبل وضعها في Redis، ولا تمر كلمات المرور ضمن معاملات RQ |
 
 <div dir="rtl">
 
@@ -30,26 +28,53 @@
 
 ### 1) محليًا (بيئة افتراضية)
 
+المحرك الآن يعتمد على عامل RQ منفصل؛ تشغيل الويب وحده لا ينفذ الفحوص. تحتاج Redis، ومفتاح Fernet صالحًا، وتشغّل العامل في نافذة طرفية أخرى.
+
 ```bash
 git clone https://github.com/Dheya0/scantool.git
 cd scantool
-python -m venv venv && source venv/bin/activate    # Windows: venv\Scripts\activate
+python -m venv venv && source venv/bin/activate    # Windows: venv\\Scripts\\activate
 pip install -r requirements.txt
-cp .env.example .env                                # ثم عدّل القيم
-python run.py                                       # http://127.0.0.1:5003
+cp .env.example .env
+# عدّل REDIS_URL وFLASK_SECRET_KEY وSCANNER_JOB_ENCRYPTION_KEY
+python run.py
+```
+
+في نافذة ثانية:
+
+```bash
+# Linux/macOS:
+SCANNER_ROLE=worker rq worker --url "$REDIS_URL" scans
+
+# Windows PowerShell:
+$env:SCANNER_ROLE = "worker"
+rq worker --url $env:REDIS_URL scans
+```
+
+توليد المفاتيح المطلوبة:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
 ### 2) بـ Docker
 
+انسخ `.env.example` إلى `.env`، ثم عيّن قيمًا حقيقية لـ `FLASK_SECRET_KEY` و`POSTGRES_PASSWORD` و`REDIS_PASSWORD` و`SCANNER_JOB_ENCRYPTION_KEY`.
+
 ```bash
-docker compose up --build       # يرفع التطبيق + Redis معًا
+docker compose up --build
 ```
+
+يرفع هذا الإعداد خدمة الويب، وعامل RQ منفصلًا، وPostgreSQL، وRedis مع تخزين دائم. لا تُعرض خدمة Redis أو قاعدة البيانات على منافذ عامة.
 
 ### 3) قاعدة البيانات (migrations)
 
 ```bash
-flask --app run.py db upgrade     # ينشئ جداول user/scan/vulnerability
+flask --app run.py db upgrade
 ```
+
+استخدم PostgreSQL في النشر متعدد العمليات. SQLite مناسبة للتجارب المحلية أحادية العملية فقط.
 
 </div>
 
@@ -70,13 +95,16 @@ flask --app run.py db upgrade     # ينشئ جداول user/scan/vulnerability
 
 ```bash
 curl -X POST https://your-host/api/v1/scans \
-  -H "X-API-Key: <مفتاحك من الصفحة الشخصية>" \
+  -H "X-API-Key: <API-Key>" \
   -H "Content-Type: application/json" \
-  -d '{"target_url": "https://lab.example.com", "options": {"confirmation": true}}'
+  -d '{"target_url":"https://authorized-lab.example","options":{"authorization":true,"modules":["UniversalCrawlerModule","SQLInjectionModuleV5"]}}'
 
-curl -H "X-API-Key: <مفتاحك>" https://your-host/api/v1/scans/<scan_id>       # الحالة
-curl -H "X-API-Key: <مفتاحك>" https://your-host/api/v1/scans/<scan_id>/report  # التقرير
+curl -H "X-API-Key: <API-Key>" https://your-host/api/v1/scans/<scan_id>           # الحالة
+curl -X POST -H "X-API-Key: <API-Key>" https://your-host/api/v1/scans/<scan_id>/abort # الإيقاف
+curl -H "X-API-Key: <API-Key>" https://your-host/api/v1/scans/<scan_id>/report    # التقرير
 ```
+
+يجب أن يكون `options.authorization=true` تأكيدًا صريحًا بأن الهدف مملوك لك أو أن لديك إذنًا كتابيًا بفحصه. لا تستنتج الأداة التفويض من وجود API Key.
 
 <div dir="rtl">
 
@@ -86,13 +114,12 @@ curl -H "X-API-Key: <مفتاحك>" https://your-host/api/v1/scans/<scan_id>/rep
 pytest tests/ -q
 ```
 
-يتحقق GitHub Actions (`.github/workflows/ci.yml`) عند كل دفعة/PR من: صحة ترسانة الحمولات
-(schema + تكامل الوحدات مع الفئات)، استيراد كل الوحدات، وعمليات JWT الحسابية — على Python 3.10 و3.11.
+يتحقق GitHub Actions (`.github/workflows/ci.yml`) من Compile، واختبارات النطاق وDNS pinning والزاحف ودورة حياة الإيقاف وتشفير إعدادات الطابور، واستيراد الوحدات وملف الحمولات ودوال JWT، ثم ينفذ فحص Application Factory.
 
 ## 🗺️ خارطة الطريق
 
 - **V8 (منجز):** ترسانة حمولات موسعة + 6 وحدات كشف جديدة + RBVM + Docker/CI/اختبارات
-- **التالي:** تقارير SARIF، مختبر دقة ضد Juice Shop/DVWA (قياس FP/FN)، طوابير Celery، PostgreSQL
+- **Commercial hardening:** استمرار اختبارات التكامل الفعلية للعامل وRedis/PostgreSQL، عزل الشبكة على مستوى الحاوية/الجدار الناري، ومصفوفة التغطية ودقة الكشف
 - **لاحقًا (الذكاء الاصطناعي آخرًا كما هو مخطط):** توليد حمولات تجاوز WAF بالتعلّم، وفرز أولي للنتائج
 
 ## 📄 الترخيص
@@ -113,6 +140,6 @@ interactsh OOB client with self-test, progressive result snapshots and orphan-sc
 27+ detection modules including new V8 ones: **GraphQL, JWT, HTTP Request Smuggling, Web Cache
 Poisoning, DOM XSS, Deep Discovery (robots/sitemap/JS mining)**. Every finding carries a
 confidence score and an approximate CVSS value, and is persisted to a trackable
-`vulnerability` table (RBVM). Ships with Docker, docker-compose, GitHub Actions CI and pytest.
+`vulnerability` table (RBVM). Ships with Docker Compose, an RQ worker process, encrypted scan-job options, PostgreSQL/Redis, GitHub Actions CI and pytest.
 
 **Legal:** Use only against systems you own or have written authorization to test.
