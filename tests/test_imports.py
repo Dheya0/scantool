@@ -1,0 +1,67 @@
+"""[V8] اختبار دخان الوحدات — الاستيراد والتسجيل في السجل المركزي.
+
+يتحقق أن:
+  1. حزمة الوحدات تُستورد دون أخطاء (كل التبعيات الحقيقية مغطاة).
+  2. وحدات V8 الجديدة الست مسجلة فعلاً (التحميل الديناميكي يعمل).
+  3. الوحدات الأساسية القديمة سليمة (لم نكسر الأساس).
+"""
+
+import logging
+
+logging.disable(logging.CRITICAL)  # كتم تحذيرات المحمّل الديناميكي أثناء الاختبار
+
+from scanner import modules  # noqa: E402
+
+V8_MODULES = [
+    'DeepDiscoveryModule',
+    'GraphQLSecurityModule',
+    'JWTSecurityModule',
+    'RequestSmugglingModule',
+    'CachePoisoningModule',
+    'DOMXSSModule',
+]
+
+
+WAVE1_MODULES = [
+    'NoSQLInjectionModule',
+    'OpenRedirectModule',
+    'ParameterMiningModule',
+    'RaceConditionModule',
+]
+
+CORE_MODULES = [
+    'SQLInjectionModuleV5',
+    'XSSModuleV5',
+    'SSRFModule',
+    'XXEModule',
+    'SSTIModule',
+    'LFIModule',
+    'CommandInjectionModule',
+    'UniversalCrawlerModule',
+    'AccessControlModule',
+]
+
+
+def test_registry_loads_all_v8_modules():
+    for name in V8_MODULES:
+        assert name in modules.MODULES, f"وحدة {name} غير مسجلة!"
+
+
+def test_registry_preserves_core_modules():
+    for name in CORE_MODULES:
+        assert name in modules.MODULES, f"وحدة أساسية {name} فقدت!"
+
+
+def test_registry_size():
+    # 21 قديمة + 6 موجة V8 + 4 موجة أولى = 31 (AIRecon اختيارية)
+    assert len(modules.MODULES) >= 30, f"عدد الوحدات المسجلة غير متوقع: {len(modules.MODULES)}"
+
+
+def test_registry_loads_wave1_modules():
+    for name in WAVE1_MODULES:
+        assert name in modules.MODULES, f"وحدة {name} غير مسجلة!"
+
+
+def test_phases_are_valid():
+    for name, cls in modules.MODULES.items():
+        assert 1 <= getattr(cls, 'PHASE', 4) <= 5, f"{name}: PHASE خارج مراحل المحرك"
