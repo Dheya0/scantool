@@ -427,6 +427,7 @@ def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeyp
             "status": "completed",
             "candidate_count": 1,
             "recovered": 1,
+            "inspection_errors": 0,
         }, recovery_stats
 
         with recovery_app.app_context():
