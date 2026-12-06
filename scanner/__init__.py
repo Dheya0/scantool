@@ -391,7 +391,10 @@ def _recover_orphaned_scans(app: Flask):
                     try:
                         job_status = rq_status_value(job.get_status(refresh=True))
                     except Exception:
+                        # Unknown is not the same as missing. Preserve the row
+                        # and encrypted payload until RQ can be inspected again.
                         app.logger.exception("Unable to inspect RQ job for scan %s", scan.id)
+                        continue
 
                 if job_status in active_statuses:
                     continue
