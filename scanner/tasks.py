@@ -11,10 +11,6 @@ from datetime import datetime, timezone
 logger = logging.getLogger(__name__)
 
 
-class ScanBootstrapRetryExhausted(RuntimeError):
-    """Raised only when a transient pre-scan dependency fault has no retry budget."""
-
-
 def _setup_retry_policy():
     """Return the bounded RQ retry policy used only before scan execution starts."""
     from rq import Retry
@@ -261,6 +257,10 @@ def run_scan_job(scan_id: str):
         resource_monitor = ScanResourceMonitor.from_options(scanner_instance, options)
         scanner_instance._resource_monitor = resource_monitor
         resource_monitor.start()
+
+        # Clear the UI hint from an earlier preflight retry. This operation is
+        # still before any target traffic, so a Redis failure here is retryable.
+        connection.hdel(f"scan:{scan_id}", "retry_pending", "retry_reason")
 
         # From this point onward the scanner may emit target traffic. A failure
         # is terminal for this job and must never replay the scan automatically.
