@@ -78,6 +78,15 @@ class AIReconModule(ScannerModule):
         if driver:
             try:
                 self.logger.info("AI Recon: Taking screenshot with Selenium...")
+                parsed = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(self.context.target_url)
+                self.context.resolve_outbound_endpoint(
+                    parsed.hostname or "",
+                    parsed.port or (443 if parsed.scheme == "https" else 80),
+                    parsed.scheme,
+                    "http",
+                )
+                if not self.context.consume_network_operation("browser_navigation"):
+                    return None
                 driver.get(self.context.target_url)
                 return Image.open(io.BytesIO(driver.get_screenshot_as_png()))
             except Exception as e:
