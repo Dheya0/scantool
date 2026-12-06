@@ -318,12 +318,9 @@ def _recover_orphaned_scans(app: Flask):
         return
 
     try:
-        from rq import Queue
+        from .queueing import get_scan_queue
 
-        queue = Queue(
-            name=os.getenv("SCAN_QUEUE_NAME", "scans"),
-            connection=redis_client,
-        )
+        queue = get_scan_queue()
         with app.app_context():
             from .models import Scan
 
