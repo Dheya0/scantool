@@ -232,3 +232,40 @@ def test_browser_https_connect_to_unapproved_host_is_denied_before_connect():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_proxy_shutdown_closes_an_active_https_connect_tunnel():
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _EchoHandler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    scanner = _ProxyScanner(
+        f"https://authorized.example.test:{port}/",
+        "authorized.example.test",
+        port,
+    )
+    proxy = ScopedBrowserProxy(scanner).start()
+    client = None
+
+    try:
+        proxy_port = int(proxy.proxy_url.rsplit(":", 1)[1])
+        client = socket.create_connection(("127.0.0.1", proxy_port), timeout=5)
+        client.settimeout(5)
+        client.sendall(
+            f"CONNECT authorized.example.test:{port} HTTP/1.1\r\n"
+            f"Host: authorized.example.test:{port}\r\n\r\n".encode("ascii")
+        )
+        response = _read_proxy_response(client)
+        assert response.startswith(b"HTTP/1.1 200")
+        assert scanner.network_operations == 1
+
+        proxy.close()
+        assert client.recv(1) == b""
+    finally:
+        if client is not None:
+            client.close()
+        proxy.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
