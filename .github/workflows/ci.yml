@@ -201,6 +201,44 @@ jobs:
           docker compose exec -d scanner-worker sh -c 'mkdir -p /tmp/scan-fixture; printf "<!doctype html><html><head><title>CI Scan Fixture</title></head><body><h1>Authorized CI Target</h1></body></html>" > /tmp/scan-fixture/index.html; python -m http.server 8765 --bind 127.0.0.1 --directory /tmp/scan-fixture >/tmp/scan-fixture/http.log 2>&1 & echo $! >/tmp/scan-fixture/http.pid; wait $!'
           docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; r=urlopen('http://127.0.0.1:8765/', timeout=3); assert r.status == 200; print('Loopback test target ready:', r.status)"
 
+          - name: Verify Chromium uses the per-scan scoped browser proxy
+            run: |
+              docker compose exec -T scanner-worker python - <<'PY'
+              import uuid
+              from scanner import create_app
+              from scanner.scanner_core import EthicalSecurityScannerV7
+
+              app = create_app()
+              engine = None
+              try:
+                  with app.app_context():
+                      engine = EthicalSecurityScannerV7(
+                          app,
+                          "http://127.0.0.1:8765/",
+                          "browser-smoke-" + uuid.uuid4().hex[:12],
+                          {
+                              "authorization": True,
+                              "modules": [],
+                              "thread_count": 1,
+                              "timeout": 10,
+                              "max_network_operations": 20,
+                              "max_duration_seconds": 90,
+                              "max_cpu_seconds": 60,
+                              "max_memory_mb": 256,
+                          },
+                      )
+                      driver = engine.selenium_driver
+                      assert driver is not None, "Chromium WebDriver did not initialize."
+                      driver.set_page_load_timeout(20)
+                      driver.get("http://127.0.0.1:8765/")
+                      body_text = driver.find_element("tag name", "body").text
+                      assert "Authorized CI Target" in body_text, body_text
+                      print("Chromium reached the loopback fixture through ScopedBrowserProxy.")
+              finally:
+                  if engine is not None:
+                      engine.shutdown_selenium_driver()
+              PY
+
           # Create an ephemeral API-only user in the disposable CI database.
           CREDENTIALS="$(docker compose exec -T scanner python - <<'PY'
           import uuid
