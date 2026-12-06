@@ -277,10 +277,18 @@ jobs:
           assert report.get("target") == "http://127.0.0.1:8765/", report
           assert stats.get("status") == "completed", stats
           assert int(stats.get("network_operations", 0)) >= 1, stats
+          assert "job_cpu_seconds" in stats, stats
+          assert "job_memory_peak_delta_mb" in stats, stats
+          assert int(stats.get("max_job_cpu_seconds", 0)) == 600, stats
+          assert int(stats.get("max_job_memory_mb", 0)) == 512, stats
           print("End-to-end REST/RQ/PostgreSQL scan passed:",
                 {"status": stats.get("status"),
                  "network_operations": stats.get("network_operations"),
                  "requests_made": stats.get("requests_made"),
+                 "job_cpu_seconds": stats.get("job_cpu_seconds"),
+                 "job_memory_peak_delta_mb": stats.get("job_memory_peak_delta_mb"),
+                 "max_job_cpu_seconds": stats.get("max_job_cpu_seconds"),
+                 "max_job_memory_mb": stats.get("max_job_memory_mb"),
                  "findings": len(report.get("vulnerabilities", []))})
           '
 
