@@ -82,7 +82,10 @@ class EthicalSecurityScannerV7:
         self._network_operations_by_type = {}
         self._budget_exhausted = False
         hard_ops = max(1, int(os.getenv("SCAN_HARD_MAX_NETWORK_OPERATIONS", "5000")))
-        hard_duration = max(60, int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")))
+        hard_duration = min(
+            max(60, int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400"))),
+            86100,
+        )
         self._max_network_operations = min(
             max(1, int(self.options.get("max_network_operations", 2000))),
             hard_ops,
