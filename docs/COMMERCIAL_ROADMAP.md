@@ -57,7 +57,7 @@ The goal is a safe, evidence-driven web application security assessment platform
 - [x] Test orphaned-worker reconciliation against real Redis/PostgreSQL, preserving the partial report and deleting its orphaned encrypted payload.
 - [x] Execute a non-invasive health job through the separate Compose `rq worker`; verify the worker consumes the queued job, connects to PostgreSQL (`SELECT 1`), connects to Redis, and returns a result.
 - [x] Run a small authorized loopback scan through the REST API and separate `rq worker`; verify queue acceptance, authenticated live polling, actual target requests, and final report retrieval from PostgreSQL.
-- [ ] Test live cancellation through Web/API while the separate worker is running; prove no late requests or writes occur after finalization.
+- [x] Test live cancellation through Web/API while the separate worker is running; prove no late requests or writes occur after finalization.
 - [x] Build and start the full Docker Compose stack in CI; verify Web health, run `flask db current`, verify the RQ worker is registered in Redis, and tear down all containers/volumes.
 - [x] Bind the Compose Web port to loopback and default production HTTPS enforcement on; support exactly one explicitly trusted TLS reverse-proxy hop via `ProxyFix`.
 - [ ] Prove egress controls at the container/network firewall boundary, including DNS rebinding and all supported socket/browser paths.
@@ -75,22 +75,23 @@ The goal is a safe, evidence-driven web application security assessment platform
 
 ### Phase 1 verification evidence
 
-The latest verified GitHub Actions run is [run 47657261493](https://github.com/Dheya0/scantool/actions/runs/47657261493) for commit `54ea31ebf667a009c5903449a10c12fccc00d5d3`. Both jobs completed successfully:
+The latest verified GitHub Actions run is [run 47657935755](https://github.com/Dheya0/scantool/actions/runs/47657935755) for commit `d8afb5c15ab24db1205a6c6fe5eeecff6badcf3b`. Both jobs completed successfully:
 
 - Python 3.12 compile and application checks: passed.
-- Automated regression suite: **89 passed, 0 failed**.
+- Automated regression suite: **90 passed, 0 failed**.
 - Docker Compose configuration validation: passed.
-- Production Docker image build on Python 3.11, including `compileall` across the scanner source: passed.
+- Production Docker image build on Python 3.11, including `compileall` across scanner source: passed.
 - Full Docker Compose stack: Web health, PostgreSQL migrations, Redis, and the separate RQ worker all passed.
 - Production module registry inside the Python 3.11 worker: **33 modules**, including GraphQL, Deep Discovery, JWT, Request Smuggling, Cache Poisoning, and DOM XSS.
 - Separate RQ worker health job: passed; the worker connected to PostgreSQL and Redis and returned its result.
-- End-to-end authorized scan: submitted through `POST /api/v1/scans`, executed by the separate RQ worker against a loopback-only HTTP fixture, observed through the authenticated status endpoint, and retrieved through the report endpoint backed by PostgreSQL. Final result: `completed`, **3 network operations**, **3 requests**, and a persisted report.
+- End-to-end authorized scan: submitted through `POST /api/v1/scans`, executed by the separate RQ worker against a loopback-only HTTP fixture, observed through the authenticated status endpoint, and retrieved through the PostgreSQL-backed report endpoint. Final result: `completed`, **3 network operations**, **3 requests**, and a persisted report.
+- End-to-end live cancellation: a second scan was aborted through the REST API while the worker was processing a deliberately slow request. The PostgreSQL-backed report finalized with `status=aborted`; the controlled target recorded **4 requests before cancellation finalization**, and its request count remained unchanged afterwards. The follow-on `/late` path was never requested.
 
-The 89-test suite covers DNS/IP pinning, host/port scope, per-port authorization, actual local HTTP transport, redirect accounting, crawler/TLS/raw-socket budget refusal, hard-capped network and duration budgets, distributed token-bucket rate limits with real Redis, encrypted RQ payloads, real Redis/PostgreSQL scan-task execution through `SimpleWorker`, orphan recovery, partial-report preservation, production-secret and trusted-proxy policy, account-security regressions, the direct-network-sink inventory guard, and safe scan-log rendering.
+The 90-test suite covers DNS/IP pinning, host/port scope, per-port authorization, actual local HTTP transport, redirect accounting, crawler/TLS/raw-socket budget refusal, hard-capped network and duration budgets, cancellation at the central outbound-operation gate, distributed token-bucket rate limits with real Redis, encrypted RQ payloads, real Redis/PostgreSQL scan-task execution through `SimpleWorker`, orphan recovery, partial-report preservation, production-secret and trusted-proxy policy, account-security regressions, the direct-network-sink inventory guard, and safe scan-log rendering.
 
 The GraphQL dynamic-import failure on the production Python 3.11 interpreter was corrected. The Docker image now compiles scanner code using Python 3.11 at build time, and the Compose smoke test asserts that every required V8 module is present in the production worker registry.
 
-Phase 1 still remains **in progress**. Live cancellation through the real Web/API-to-worker path, independent firewall/browser-subresource enforcement, per-job CPU/memory measurement, queue retry/dead-letter policy, worker crash/restart proof, and transactional consistency between PostgreSQL and Redis remain outstanding. The full detection benchmark and independent browser egress-proxy validation are not covered by the successful smoke scan. Do not merge this branch to `main` or market it as commercially production-ready until the remaining gates pass.
+Phase 1 still remains **in progress**. Independent firewall/browser-subresource enforcement, per-job CPU/memory measurement, queue retry/dead-letter policy, worker crash/restart proof, and transactional consistency between PostgreSQL and Redis remain outstanding. The full detection benchmark and independent browser egress-proxy validation are not covered by the successful loopback smoke scans. Do not merge this branch to `main` or market it as commercially production-ready until the remaining gates pass.
 
 ## Phase 2 — Discovery and crawling
 
