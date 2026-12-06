@@ -231,6 +231,7 @@ class AiohttpScopeResolver:
 # lookup at the transport layer). TLS still uses the original hostname for SNI
 # and certificate verification.
 import socket as _socket
+import functools
 import urllib3.connection as _urllib3_connection
 import urllib3.connectionpool as _urllib3_connectionpool
 from urllib3.exceptions import NewConnectionError
@@ -300,13 +301,24 @@ class PinnedScopeHTTPAdapter(HTTPAdapter):
             _PinnedHTTPSConnectionPool if parsed.scheme.lower() == "https"
             else _PinnedHTTPConnectionPool
         )
-        return pool_class(
+        pool = pool_class(
             host=endpoint.host,
             port=endpoint.port,
             maxsize=1,
             block=True,
-            _validated_ip=endpoint.addresses[0],
         )
+        # urllib3 2.x treats private connection keyword arguments differently
+        # across minor releases. Bind the validated address directly to the
+        # connection factory on this pool instance so it cannot be dropped.
+        connection_class = (
+            _PinnedHTTPSConnection if parsed.scheme.lower() == "https"
+            else _PinnedHTTPConnection
+        )
+        pool.ConnectionCls = functools.partial(
+            connection_class,
+            validated_ip=endpoint.addresses[0],
+        )
+        return pool
 
     def get_connection(self, url, proxies=None):
         if proxies and any(proxies.values()):
