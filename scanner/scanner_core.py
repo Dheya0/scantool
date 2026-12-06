@@ -22,6 +22,7 @@ from .base_module import OOBInteractionManager
 from .models import Scan, Vulnerability
 from .utils import clean_for_json
 from .scan_context import ScanContext
+from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
 
 # إعدادات ثابتة
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -53,7 +54,7 @@ class EthicalSecurityScannerV7:
     def __init__(self, app_context, target_url: str, scan_id: str, scan_options: Dict):
         self.app = app_context
         self.target_url = target_url if '://' in target_url else 'https://' + target_url
-        self.domain = urlparse(self.target_url).netloc
+        self.domain = (urlparse(self.target_url).hostname or '').lower()
         self.scan_id = scan_id
         self.logger = logging.getLogger(f"ScannerCore-{scan_id[:8]}")
 
@@ -71,6 +72,16 @@ class EthicalSecurityScannerV7:
                 d = (urlparse(d).hostname or '').lower()
             if d:
                 self.allowed_hosts.add(d)
+
+        # Policy shared by all target-facing network paths. DNS is resolved
+        # and checked before a socket is opened; HTTP transport pins the socket
+        # to the validated numeric address.
+        self.network_policy = NetworkScopePolicy(
+            target_url=self.target_url,
+            allowed_hosts=self.allowed_hosts,
+            scope_ports=self.options.get('scope_ports', []),
+            port_scan_authorized=self.options.get('port_scan_authorized', False),
+        )
 
         # الجلسة وأدوات الـ OOB
         self.session = self._create_session()
@@ -93,15 +104,27 @@ class EthicalSecurityScannerV7:
         # Flag to prevent double finalization
         self._finalized = False
 
+    def _create_scoped_session(self) -> requests.Session:
+        pool_size = min(max(4, int(self.options.get('thread_count', 20))), 32)
+        session = _ScopedSession(self._is_in_scope)
+        session.trust_env = False
+        adapter = PinnedScopeHTTPAdapter(
+            self.network_policy,
+            pool_connections=pool_size,
+            pool_maxsize=pool_size,
+            max_retries=0,
+        )
+        session.mount('http://', adapter)
+        session.mount('https://', adapter)
+        session.headers.update({'User-Agent': os.getenv('SCANNER_USER_AGENT', 'EthicalScanner/12.0')})
+        return session
+
     def _create_session(self) -> requests.Session:
-        pool_size = max(50, int(self.options.get('thread_count', 50)))
-        s = _ScopedSession(self._is_in_scope)
-        adapter = requests.adapters.HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size, max_retries=2)
-        s.mount('http://', adapter)
-        s.mount('https://', adapter)
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        s.headers.update({'User-Agent': os.getenv('SCANNER_USER_AGENT', 'EthicalScanner/11.0')})
-        return s
+        return self._create_scoped_session()
+
+    def create_scoped_session(self) -> requests.Session:
+        """Create an isolated cookie jar that retains the central scope policy."""
+        return self._create_scoped_session()
 
     @property
     def selenium_driver(self):
@@ -208,50 +231,79 @@ class EthicalSecurityScannerV7:
             self.logger.error(f"Phase {phase_name} execution error: {e}")
 
     def _is_in_scope(self, url: str) -> bool:
-        """[فحص 2026-12 — نتيجة H2] هل هذا العنوان ضمن نطاق الهدف المصرح به؟"""
-        host = (urlparse(url).hostname or '').lower()
-        if not host:
-            return False
-        for allowed in self.allowed_hosts:
-            if host == allowed or host.endswith('.' + allowed):
-                return True
-        return False
+        """Return True only when host, scheme, port and resolved IP are approved."""
+        return self.network_policy.is_url_allowed(url)
 
-    def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
-        """المركز الموحد للطلبات: فرض النطاق + دمج timeout المتصل + تمرير للمراقبين السلبيين."""
-        if self._check_if_aborted(): return None
+    def resolve_outbound_endpoint(self, host: str, port: int, scheme: str = "https",
+                                  purpose: str = "http"):
+        """Resolve a socket destination through the same policy used by HTTP."""
+        return self.network_policy.resolve_endpoint(host, port, scheme, purpose)
 
-        # [فحص 2026-12 — نتيجة H2] لا طلبات خارج النطاق المصرح به
-        if not self._is_in_scope(url):
+    def make_scoped_session_request(self, session: requests.Session, method: str,
+                                    url: str, **kwargs) -> Optional[requests.Response]:
+        """Run an isolated-auth request through scan accounting and the pinned adapter."""
+        if self._check_if_aborted():
+            return None
+        with self.vulnerability_lock:
+            self.results['scan_stats']['requests_made'] += 1
+        try:
+            kwargs.setdefault('timeout', (5.0, float(self.options.get('timeout', 20))))
+            kwargs.setdefault('allow_redirects', False)
+            response = session.request(method.upper(), url, **kwargs)
+            self._observe_response(response)
+            return response
+        except ScopeViolation as exc:
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
-            self.logger.debug(f"Blocked out-of-scope request: {url}")
+            self.logger.warning("Blocked scoped-session request: %s", exc)
+            return None
+        except requests.RequestException as exc:
+            with self.vulnerability_lock:
+                self.results['scan_stats']['errors_encountered'] = (
+                    self.results['scan_stats'].get('errors_encountered', 0) + 1
+                )
+            self.logger.debug("Scoped-session request failed: %s", exc)
+            return None
+
+    def _observe_response(self, response):
+        if response is None or response.status_code == 0:
+            return
+        for passive_module in self.passive_instances:
+            try:
+                passive_module.analyze_response(response)
+            except Exception:
+                self.logger.exception("Passive response observer failed: %s",
+                                      type(passive_module).__name__)
+
+    def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
+        """Central target request path with DNS-pinned transport and scan accounting."""
+        if self._check_if_aborted():
             return None
 
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
 
         try:
-            user_timeout = float(self.options.get('timeout', 20))
-            # [فحص 2026-12 — نتيجة C2] دمج timeout المتصل بدلاً من التعارض (TypeError كان
-            # يُعطّل DirectoryBruteforce/APIDiscovery/XXE بالكامل). رقم = read timeout.
             timeout = kwargs.pop('timeout', None)
             if timeout is None:
-                timeout = (5.0, user_timeout)
+                timeout = (5.0, float(self.options.get('timeout', 20)))
             elif isinstance(timeout, (int, float)):
                 timeout = (5.0, float(timeout))
 
             response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
-
-            # تحليل سلبي تلقائي وفوري
-            if response is not None and response.status_code != 0:
-                for p_mod in self.passive_instances:
-                    try:
-                        p_mod.analyze_response(response)
-                    except:
-                        pass
+            self._observe_response(response)
             return response
-        except:
+        except ScopeViolation as exc:
+            with self.vulnerability_lock:
+                self.results['scan_stats']['requests_blocked'] += 1
+            self.logger.warning("Blocked out-of-scope request to %s: %s", url, exc)
+            return None
+        except requests.RequestException as exc:
+            with self.vulnerability_lock:
+                self.results['scan_stats']['errors_encountered'] = (
+                    self.results['scan_stats'].get('errors_encountered', 0) + 1
+                )
+            self.logger.debug("HTTP request failed for %s: %s", url, exc)
             return None
 
     def _snapshot_results(self):
@@ -527,7 +579,7 @@ class EthicalSecurityScannerV7:
         return {
             "scan_id": self.scan_id, "target": self.target_url,
             "scan_time": datetime.now(timezone.utc).isoformat(), "vulnerabilities": [], "risk_score": 0,
-            "scan_stats": {"start_time": time.time(), "requests_made": 0, "requests_blocked": 0},
+            "scan_stats": {"start_time": time.time(), "requests_made": 0, "requests_blocked": 0, "errors_encountered": 0},
             "context": {"urls_found": set(), "forms_found": [], "technologies": {}, "interesting_paths": set()}
         }
 
