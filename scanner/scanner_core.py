@@ -37,10 +37,11 @@ APPROX_CVSS_SCORES = {'Critical': 9.3, 'High': 7.5, 'Medium': 5.4, 'Low': 3.1, '
 class _ScopedSession(requests.Session):
     """Session that enforces scope and accounts for every followed redirect."""
 
-    def __init__(self, is_in_scope, consume_operation=None):
+    def __init__(self, is_in_scope, consume_operation=None, record_blocked=None):
         super().__init__()
         self._scope_check = is_in_scope
         self._consume_operation = consume_operation
+        self._record_blocked = record_blocked
 
     def get_redirect_target(self, resp):
         target = super().get_redirect_target(resp)
@@ -48,6 +49,8 @@ class _ScopedSession(requests.Session):
             return None
         absolute_target = urljoin(resp.url, target)
         if not self._scope_check(absolute_target):
+            if self._record_blocked:
+                self._record_blocked()
             return None
         # Requests follows redirects inside Session.send(); each redirect must
         # consume a new operation because it opens another outbound connection.
@@ -239,6 +242,31 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to update network-operation budget counter.")
         return True
 
+    def consume_http_redirect(self, operation_type: str = "http_redirect") -> bool:
+        """Count a Requests-managed redirect as a distinct HTTP attempt."""
+        if not self.consume_network_operation(operation_type):
+            return False
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["requests_made"] = stats.get("requests_made", 0) + 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+            except Exception:
+                self.logger.exception("Unable to update redirected HTTP request counter.")
+        return True
+
+    def _record_blocked_redirect(self):
+        """Make an out-of-scope automatic redirect visible in scan accounting."""
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+            except Exception:
+                self.logger.exception("Unable to update blocked redirect counter.")
+
     def _bounded_http_timeout(self, supplied=None):
         """Clamp connect/read timeouts to the remaining per-scan wall-clock budget."""
         remaining = max(0.05, self.remaining_scan_seconds())
@@ -263,7 +291,11 @@ class EthicalSecurityScannerV7:
 
     def _create_scoped_session(self) -> requests.Session:
         pool_size = min(max(4, int(self.options.get('thread_count', 20))), 32)
-        session = _ScopedSession(self._is_in_scope, self.consume_network_operation)
+        session = _ScopedSession(
+            self._is_in_scope,
+            self.consume_http_redirect,
+            self._record_blocked_redirect,
+        )
         session.trust_env = False
         adapter = PinnedScopeHTTPAdapter(
             self.network_policy,
