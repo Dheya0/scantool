@@ -1,10 +1,11 @@
-"""Per-job CPU and memory monitoring for the isolated RQ scan process.
+"""Per-job CPU and memory monitoring for an isolated RQ scan process tree.
 
-The worker service also has Docker cgroup limits. This monitor adds a per-job
-budget on the worker process itself: CPU time is measured as a process-usage
-delta, and memory is measured as the peak RSS increase above the baseline
-captured when the scan job starts. Limits are cooperative; they signal the
-scanner to stop at its next cancellation checkpoint.
+CPU time and resident memory are aggregated from the work-horse process and
+its currently visible descendants (for example, Selenium/Chrome child
+processes). RSS is summed conservatively and may count shared pages more than
+once. Docker cgroup limits remain the hard aggregate backstop for the worker
+container. Per-job limits signal cooperative cancellation at the next scanner
+checkpoint.
 """
 
 from __future__ import annotations
@@ -24,7 +25,93 @@ logger = logging.getLogger(__name__)
 _MIB = 1024 * 1024
 
 
+def _read_process_tree_metrics(
+    root_pid: Optional[int] = None,
+    proc_root: str = "/proc",
+) -> tuple[Optional[float], Optional[int]]:
+    """Return aggregate CPU seconds and RSS bytes for root_pid and descendants.
+
+    The Linux procfs stat format places the command name in parentheses; using
+    the final closing parenthesis keeps parsing correct when a process name
+    contains spaces or parentheses. Processes that exit while sampling are
+    simply omitted from that sample.
+    """
+    if root_pid is None:
+        root_pid = os.getpid()
+
+    try:
+        clock_ticks = float(os.sysconf("SC_CLK_TCK"))
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+    except (OSError, ValueError, TypeError):
+        return None, None
+
+    processes: dict[int, tuple[int, int, int]] = {}
+    try:
+        entries = os.scandir(proc_root)
+    except OSError:
+        return None, None
+
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                pid = int(entry.name)
+                with open(os.path.join(entry.path, "stat"), "r", encoding="ascii") as stream:
+                    stat_line = stream.read()
+                command_end = stat_line.rfind(")")
+                if command_end < 0:
+                    continue
+                fields = stat_line[command_end + 2:].split()
+                if len(fields) < 22:
+                    continue
+
+                parent_pid = int(fields[1])       # proc stat field 4
+                user_ticks = int(fields[11])      # proc stat field 14
+                system_ticks = int(fields[12])    # proc stat field 15
+                resident_pages = max(0, int(fields[21]))  # proc stat field 24
+                processes[pid] = (
+                    parent_pid,
+                    user_ticks + system_ticks,
+                    resident_pages * page_size,
+                )
+            except (OSError, ValueError, IndexError):
+                # A process can disappear between scandir() and stat read.
+                continue
+
+    children: dict[int, list[int]] = {}
+    for pid, (parent_pid, _cpu_ticks, _rss_bytes) in processes.items():
+        children.setdefault(parent_pid, []).append(pid)
+
+    total_cpu_ticks = 0
+    total_rss_bytes = 0
+    process_count = 0
+    pending = [int(root_pid)]
+    visited: set[int] = set()
+    while pending:
+        pid = pending.pop()
+        if pid in visited:
+            continue
+        visited.add(pid)
+        metrics = processes.get(pid)
+        if metrics is None:
+            continue
+        _parent_pid, cpu_ticks, rss_bytes = metrics
+        total_cpu_ticks += cpu_ticks
+        total_rss_bytes += rss_bytes
+        process_count += 1
+        pending.extend(children.get(pid, []))
+
+    if process_count == 0:
+        return None, None
+    return total_cpu_ticks / clock_ticks, total_rss_bytes
+
+
 def _read_process_cpu_seconds() -> Optional[float]:
+    """Measure CPU time for the current worker process and its descendants."""
+    cpu_seconds, _rss_bytes = _read_process_tree_metrics()
+    if cpu_seconds is not None:
+        return cpu_seconds
     if resource is None:
         return None
     usage = resource.getrusage(resource.RUSAGE_SELF)
@@ -32,16 +119,10 @@ def _read_process_cpu_seconds() -> Optional[float]:
 
 
 def _read_process_rss_bytes() -> Optional[int]:
-    """Read current RSS from procfs; fall back to the process high-water mark."""
-    try:
-        with open("/proc/self/status", "r", encoding="ascii") as stream:
-            for line in stream:
-                if line.startswith("VmRSS:"):
-                    parts = line.split()
-                    return int(parts[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        pass
-
+    """Measure aggregate descendant RSS; fall back to the current process high-water mark."""
+    _cpu_seconds, rss_bytes = _read_process_tree_metrics()
+    if rss_bytes is not None:
+        return rss_bytes
     if resource is None:
         return None
 
