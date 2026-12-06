@@ -303,7 +303,6 @@ class ModernAttackSurfaceModule(ScannerModule):
             )
             wildcard = all(item["allow_origin"] == "*" for item in observed)
             if reflected:
-                credentialed = any(item["cookie_sent"] for item in observed)
                 inventory["cors_checks"].append({
                     "url": endpoint,
                     "result": "arbitrary_origin_reflection_with_credentials",
