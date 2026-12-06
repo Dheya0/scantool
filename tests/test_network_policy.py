@@ -331,8 +331,11 @@ def test_port_scanner_does_not_open_socket_after_budget_exhaustion(monkeypatch):
     module = object.__new__(PortScanningModule)
     module.context = SimpleNamespace(consume_network_operation=lambda _kind: False)
     module.logger = logging.getLogger("port-budget-test")
+    import importlib
+    port_scanner_module = importlib.import_module("scanner.modules.PortScanningModule")
     monkeypatch.setattr(
-        "scanner.modules.PortScanningModule.asyncio.open_connection",
+        port_scanner_module.asyncio,
+        "open_connection",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("socket must not be opened")
         ),
@@ -350,8 +353,11 @@ def test_request_smuggling_does_not_open_socket_after_budget_exhaustion(monkeypa
     module = object.__new__(RequestSmugglingModule)
     module.context = SimpleNamespace(consume_network_operation=lambda _kind: False)
     module.logger = logging.getLogger("smuggling-budget-test")
+    import importlib
+    smuggling_module = importlib.import_module("scanner.modules.RequestSmugglingModule")
     monkeypatch.setattr(
-        "scanner.modules.RequestSmugglingModule.socket.create_connection",
+        smuggling_module.socket,
+        "create_connection",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("socket must not be opened")
         ),
@@ -375,8 +381,11 @@ def test_https_module_does_not_open_socket_after_budget_exhaustion(monkeypatch):
         resolve_outbound_endpoint=lambda *_args: SimpleNamespace(addresses=("8.8.8.8",)),
         consume_network_operation=lambda _kind: False,
     )
+    import importlib
+    https_module = importlib.import_module("scanner.modules.HttpsModule")
     monkeypatch.setattr(
-        "scanner.modules.HttpsModule.socket.create_connection",
+        https_module.socket,
+        "create_connection",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("socket must not be opened")
         ),
