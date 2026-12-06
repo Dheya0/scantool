@@ -197,6 +197,36 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         raise ValueError("Numeric settings (threads, depth, timeout) must be valid numbers.")
 
     options['scope_domains'] = form_data.get('scope_domains', '').strip()
+
+    # Port scanning is a separate, explicit authorization. Merely selecting the
+    # module must never expand the network scope to a default port list.
+    raw_scope_ports = form_data.get('scope_ports', '')
+    if isinstance(raw_scope_ports, (list, tuple, set)):
+        port_tokens = list(raw_scope_ports)
+    else:
+        port_tokens = str(raw_scope_ports or '').replace(';', ',').split(',')
+    scope_ports = set()
+    for token in port_tokens:
+        token = str(token).strip()
+        if not token:
+            continue
+        try:
+            port = int(token)
+        except (TypeError, ValueError):
+            raise ValueError("scope_ports must contain comma-separated integer port numbers.")
+        if not 1 <= port <= 65535:
+            raise ValueError("Every scope port must be between 1 and 65535.")
+        scope_ports.add(port)
+    if len(scope_ports) > 64:
+        raise ValueError("A maximum of 64 explicitly authorized scan ports is allowed.")
+
+    raw_port_scan_auth = form_data.get('authorize_port_scan') or form_data.get('port_scan_authorized')
+    port_scan_auth = str(raw_port_scan_auth or '').strip().lower() not in ('', '0', 'false', 'off', 'no', 'none')
+    if port_scan_auth and not scope_ports:
+        raise ValueError("List the authorized ports before enabling port scanning.")
+    options['scope_ports'] = sorted(scope_ports)
+    options['port_scan_authorized'] = bool(port_scan_auth and scope_ports)
+
     # [فحص 2026-12] OOB: من النموذج أو من OOB_URL في البيئة — عنوان خادم interactsh
     options['oob_url'] = (form_data.get('oob_url') or os.getenv('OOB_URL') or '').strip()
 
