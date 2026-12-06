@@ -10,6 +10,7 @@ import pytest
 
 import scanner.scanner_core as core_module
 from scanner.scanner_core import EthicalSecurityScannerV7
+from scanner.resource_monitor import ScanResourceMonitor
 import scanner.utils as utils
 
 
@@ -341,3 +342,126 @@ def test_user_cancellation_blocks_the_next_direct_network_operation(monkeypatch)
     assert scanner.consume_network_operation("crawler_http") is False
     assert scanner._cancel_event.is_set()
     assert scanner._network_operations == 0
+
+
+def test_per_job_cpu_limit_signals_cooperative_scan_stop(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch)
+    cpu = [100.0]
+    rss = [200 * 1024 * 1024]
+    monitor = ScanResourceMonitor(
+        scanner,
+        max_cpu_seconds=5,
+        max_memory_mb=128,
+        sample_interval=10,
+        cpu_reader=lambda: cpu[0],
+        rss_reader=lambda: rss[0],
+    )
+    monitor.start()
+
+    cpu[0] = 106.0
+    try:
+        assert monitor.sample(enforce=True) is False
+        assert scanner._cancel_event.is_set()
+        assert isinstance(scanner._fatal_error, RuntimeError)
+        assert scanner.results["scan_stats"]["resource_budget_exhausted"] == "job_cpu_time"
+        assert scanner.results["scan_stats"]["job_resource_limit_exceeded"] == "cpu_time"
+        assert scanner.results["scan_stats"]["job_cpu_seconds"] >= 6.0
+    finally:
+        monitor.stop()
+
+
+def test_per_job_memory_limit_signals_cooperative_scan_stop(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch)
+    cpu = [10.0]
+    rss = [200 * 1024 * 1024]
+    monitor = ScanResourceMonitor(
+        scanner,
+        max_cpu_seconds=100,
+        max_memory_mb=64,
+        sample_interval=10,
+        cpu_reader=lambda: cpu[0],
+        rss_reader=lambda: rss[0],
+    )
+    monitor.start()
+
+    rss[0] += 80 * 1024 * 1024
+    try:
+        assert monitor.sample(enforce=True) is False
+        assert scanner._cancel_event.is_set()
+        assert isinstance(scanner._fatal_error, RuntimeError)
+        assert scanner.results["scan_stats"]["resource_budget_exhausted"] == "job_memory"
+        assert scanner.results["scan_stats"]["job_resource_limit_exceeded"] == "memory"
+        assert scanner.results["scan_stats"]["job_memory_peak_delta_mb"] >= 80
+    finally:
+        monitor.stop()
+
+
+def test_per_job_resource_monitor_publishes_cpu_and_incremental_rss_samples(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch)
+    cpu = [20.0]
+    rss = [256 * 1024 * 1024]
+    monitor = ScanResourceMonitor(
+        scanner,
+        max_cpu_seconds=100,
+        max_memory_mb=256,
+        sample_interval=10,
+        cpu_reader=lambda: cpu[0],
+        rss_reader=lambda: rss[0],
+    )
+    monitor.start()
+    cpu[0] = 22.5
+    rss[0] += 32 * 1024 * 1024
+    try:
+        assert monitor.sample(enforce=True) is True
+        stats = scanner.results["scan_stats"]
+        assert stats["job_cpu_seconds"] == 2.5
+        assert stats["job_memory_delta_mb"] == 32.0
+        assert stats["job_memory_peak_delta_mb"] == 32.0
+        assert stats["max_job_cpu_seconds"] == 100
+        assert stats["max_job_memory_mb"] == 256
+    finally:
+        monitor.stop()
+
+
+def test_client_cpu_and_memory_budgets_cannot_exceed_operator_hard_caps(monkeypatch):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+    monkeypatch.setenv("SCAN_HARD_MAX_CPU_SECONDS", "120")
+    monkeypatch.setenv("SCAN_HARD_MAX_MEMORY_MB", "128")
+
+    options = utils.validate_scan_options({
+        "target_url": "https://authorized.example.test/",
+        "authorization": True,
+        "max_cpu_seconds": "999999",
+        "max_memory_mb": "999999",
+    })
+
+    assert options["max_cpu_seconds"] == 120
+    assert options["max_memory_mb"] == 128
+
+
+def test_default_cpu_and_memory_budgets_are_bounded_by_hard_caps(monkeypatch):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+    monkeypatch.setenv("SCAN_HARD_MAX_CPU_SECONDS", "90")
+    monkeypatch.setenv("SCAN_HARD_MAX_MEMORY_MB", "128")
+
+    options = utils.validate_scan_options({
+        "target_url": "https://authorized.example.test/",
+        "authorization": True,
+    })
+
+    assert options["max_cpu_seconds"] == 90
+    assert options["max_memory_mb"] == 128
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("max_cpu_seconds", "no-cpu"), ("max_memory_mb", "no-memory")],
+)
+def test_invalid_cpu_and_memory_budgets_are_rejected(monkeypatch, field, value):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+    with pytest.raises(ValueError, match="CPU and memory"):
+        utils.validate_scan_options({
+            "target_url": "https://authorized.example.test/",
+            "authorization": True,
+            field: value,
+        })
