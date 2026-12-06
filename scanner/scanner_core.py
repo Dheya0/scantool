@@ -66,12 +66,14 @@ class EthicalSecurityScannerV7:
         # (الهدف + scope_domains). أي طلب خارج النطاق يُحجب ويُحصى.
         base_host = (urlparse(self.target_url).hostname or '').lower()
         self.allowed_hosts = {base_host} if base_host else set()
-        for d in (self.options.get('scope_domains') or '').split(','):
-            d = d.strip().lower()
-            if '://' in d:
-                d = (urlparse(d).hostname or '').lower()
-            if d:
-                self.allowed_hosts.add(d)
+        for entry in (self.options.get('scope_domains') or '').split(','):
+            entry = entry.strip()
+            if not entry:
+                continue
+            parsed_scope = urlparse(entry if '://' in entry else '//' + entry)
+            scope_host = (parsed_scope.hostname or '').lower().rstrip('.')
+            if scope_host:
+                self.allowed_hosts.add(scope_host)
 
         # Policy shared by all target-facing network paths. DNS is resolved
         # and checked before a socket is opened; HTTP transport pins the socket
@@ -137,9 +139,21 @@ class EthicalSecurityScannerV7:
                     chromedriver_autoinstaller.install()
 
                     chrome_options = uc.ChromeOptions()
+                    proxy_url = os.getenv('SCANNER_EGRESS_PROXY', '').strip()
+                    proxy_enforces_scope = (
+                        os.getenv('SCANNER_EGRESS_PROXY_ENFORCES_SCOPE', '0').strip() == '1'
+                    )
+                    if not proxy_url or not proxy_enforces_scope:
+                        self.logger.warning(
+                            "Selenium disabled: configure SCANNER_EGRESS_PROXY and set "
+                            "SCANNER_EGRESS_PROXY_ENFORCES_SCOPE=1 only for a scope-enforcing proxy."
+                        )
+                        return None
+
                     chrome_options.add_argument("--headless=new")
                     chrome_options.add_argument("--no-sandbox")
                     chrome_options.add_argument("--disable-dev-shm-usage")
+                    chrome_options.add_argument(f"--proxy-server={proxy_url}")
                     chrome_options.set_capability('goog:loggingPrefs', {'performance': 'ALL'})
 
                     self._selenium_driver = uc.Chrome(options=chrome_options, enable_performance_log=True)
