@@ -289,6 +289,7 @@ def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(mo
             assert result["vulnerabilities"][0]["name"] == "Previously confirmed finding"
             assert result["risk_score"] == 7
             assert result["scan_stats"]["requests_made"] == 12
+        assert result["scan_stats"]["status"] == "error"
 
         assert decoded_connection.hget(f"scan:{scan_id}", "status") == "error"
         assert decoded_connection.get(queueing.payload_key(scan_id)) is None
@@ -322,8 +323,8 @@ def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(mo
 
 
 @pytest.mark.skipif(
-    not os.getenv("REDIS_URL") or os.name != "posix",
-    reason="A Redis service and POSIX fork support are required for a real RQ work-horse crash test",
+    not os.getenv("REDIS_URL") or not os.getenv("DATABASE_URL") or os.name != "posix",
+    reason="Redis, PostgreSQL, and POSIX fork support are required for a real RQ work-horse crash test",
 )
 def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeypatch):
     """Crash a forked RQ work-horse after its partial DB commit, then run startup recovery."""
@@ -331,11 +332,11 @@ def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeyp
 
     scan_id = str(uuid.uuid4())
     redis_url = os.environ["REDIS_URL"]
-    database_url = os.getenv("DATABASE_URL")
-    queue_name = "scans-real-workhorse-crash"
+    database_url = os.environ["DATABASE_URL"]
+    queue_name = f"scans-real-workhorse-crash-{scan_id[:8]}"
 
     monkeypatch.setenv("SCANNER_ROLE", "worker")
-    monkeypatch.setenv("DATABASE_URL", database_url or "sqlite://")
+    monkeypatch.setenv("DATABASE_URL", database_url)
     monkeypatch.setenv("SCAN_QUEUE_NAME", queue_name)
     monkeypatch.setenv("SCANNER_JOB_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
     monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
