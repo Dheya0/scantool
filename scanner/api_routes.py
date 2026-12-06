@@ -52,7 +52,7 @@ def create_scan(user):
         db.session.add(new_scan)
         db.session.commit()
 
-        enqueue_scan(scan_id, target_url, user.username, options)
+        enqueue_scan(scan_id, target_url, str(user.id), options)
 
         return jsonify({
             'message': 'Scan accepted by the durable worker queue.',
