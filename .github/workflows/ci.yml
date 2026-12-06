@@ -98,6 +98,8 @@ jobs:
           FLASK_SECRET_KEY=ci-only-long-session-secret-not-for-production-0123456789
           SCANNER_FORCE_HTTPS=0
           SCANNER_TRUST_PROXY=0
+          # Loopback-only target access is enabled only in this disposable CI stack.
+          SCANNER_ALLOW_INTERNAL_TARGETS=1
           POSTGRES_PASSWORD=ci-postgres-password
           REDIS_PASSWORD=ci-redis-password
           SCANNER_JOB_ENCRYPTION_KEY=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
@@ -184,6 +186,107 @@ jobs:
               raise TimeoutError("Separate RQ worker did not finish the health job within 45 seconds")
           PY
 
+      - name: Execute an authorized scan through REST API and the separate RQ worker
+        run: |
+          set -euo pipefail
+
+          # Start a loopback-only HTTP fixture inside the worker container.
+          docker compose exec -T scanner-worker sh -c 'mkdir -p /tmp/scan-fixture && printf "<!doctype html><html><head><title>CI Scan Fixture</title></head><body><h1>Authorized CI Target</h1></body></html>" > /tmp/scan-fixture/index.html && (python -m http.server 8765 --bind 127.0.0.1 --directory /tmp/scan-fixture >/tmp/scan-fixture/http.log 2>&1 & echo $! >/tmp/scan-fixture/http.pid)'
+          docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; r=urlopen('http://127.0.0.1:8765/', timeout=3); assert r.status == 200; print('Loopback test target ready:', r.status)"
+
+          # Create an ephemeral API-only user in the disposable CI database.
+          CREDENTIALS="$(docker compose exec -T scanner python - <<'PY'
+          import uuid
+          from scanner import create_app, db
+          from scanner.models import User
+          app = create_app()
+          with app.app_context():
+              username = "ci-worker-e2e-" + uuid.uuid4().hex[:12]
+              user = User(
+                  username=username,
+                  email=username + "@example.test",
+                  password_hash="ci-only-unused-password-hash",
+                  is_email_confirmed=True,
+              )
+              db.session.add(user)
+              db.session.commit()
+              print(username + "\\t" + user.api_key)
+          PY
+          )"
+          IFS=
+\\t' read -r CI_USERNAME API_KEY <<< "$CREDENTIALS"
+          test -n "$CI_USERNAME"
+          test -n "$API_KEY"
+          echo "$CI_USERNAME" > .ci_e2e_username
+          echo "::add-mask::$API_KEY"
+
+          # Submit a small, non-intrusive scan through the public REST API.
+          CREATE_RESPONSE="$(curl --fail-with-body --silent --show-error \\
+            -X POST http://127.0.0.1:5003/api/v1/scans \\
+            -H "X-API-Key: $API_KEY" \\
+            -H "Content-Type: application/json" \\
+            --data-binary @- <<'JSON'
+          {
+            "target_url": "http://127.0.0.1:8765/",
+            "authorization": true,
+            "options": {
+              "modules": ["UniversalCrawlerModule"],
+              "thread_count": 5,
+              "max_depth": 1,
+              "timeout": 5,
+              "max_network_operations": 50,
+              "max_duration_seconds": 120
+            }
+          }
+          JSON
+          )"
+          SCAN_ID="$(printf '%s' "$CREATE_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan_id"])')"
+          test -n "$SCAN_ID"
+          echo "REST API accepted scan: $SCAN_ID"
+
+          # Poll the authenticated status endpoint until the RQ worker finalizes it.
+          FINAL_STATUS=""
+          for attempt in $(seq 1 120); do
+            STATUS_RESPONSE="$(curl --fail --silent --show-error \\
+              -H "X-API-Key: $API_KEY" \\
+              "http://127.0.0.1:5003/api/v1/scans/$SCAN_ID")"
+            FINAL_STATUS="$(printf '%s' "$STATUS_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status", ""))')"
+            case "$FINAL_STATUS" in
+              completed)
+                echo "Separate RQ worker completed scan $SCAN_ID"
+                break
+                ;;
+              error|aborted)
+                echo "Scan finished unexpectedly: $STATUS_RESPONSE"
+                exit 1
+                ;;
+            esac
+            sleep 0.5
+          done
+          test "$FINAL_STATUS" = "completed" || {
+            echo "Scan did not complete within the CI polling window."
+            echo "$STATUS_RESPONSE"
+            exit 1
+          }
+
+          # The report route reads PostgreSQL, so this proves durable final persistence.
+          REPORT="$(curl --fail --silent --show-error \\
+            -H "X-API-Key: $API_KEY" \\
+            "http://127.0.0.1:5003/api/v1/scans/$SCAN_ID/report")"
+          printf '%s' "$REPORT" | python3 -c '
+          import json, sys
+          report = json.load(sys.stdin)
+          stats = report.get("scan_stats") or {}
+          assert report.get("target") == "http://127.0.0.1:8765/", report
+          assert stats.get("status") == "completed", stats
+          assert int(stats.get("network_operations", 0)) >= 1, stats
+          print("End-to-end REST/RQ/PostgreSQL scan passed:",
+                {"status": stats.get("status"),
+                 "network_operations": stats.get("network_operations"),
+                 "requests_made": stats.get("requests_made"),
+                 "findings": len(report.get("vulnerabilities", []))})
+          '
+
       - name: Collect service status on failure
         if: failure()
         run: |
@@ -192,4 +295,23 @@ jobs:
 
       - name: Stop and remove the integration stack
         if: always()
-        run: docker compose down --volumes --remove-orphans
+        run: |
+          if [ -f .ci_e2e_username ]; then
+            CI_USERNAME="$(cat .ci_e2e_username)"
+            docker compose exec -T scanner python - "$CI_USERNAME" <<'PY' || true
+          import sys
+          from scanner import create_app, db, redis_client
+          from scanner.models import User
+          username = sys.argv[1]
+          app = create_app()
+          with app.app_context():
+              user = User.query.filter_by(username=username).first()
+              if user:
+                  if redis_client:
+                      redis_client.delete(f"api_key:{user.api_key}")
+                  db.session.delete(user)
+                  db.session.commit()
+          PY
+          fi
+          docker compose exec -T scanner-worker sh -c 'if [ -f /tmp/scan-fixture/http.pid ]; then kill "$(cat /tmp/scan-fixture/http.pid)" 2>/dev/null || true; fi' || true
+          docker compose down --volumes --remove-orphans
