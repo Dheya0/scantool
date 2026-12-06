@@ -13,11 +13,6 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 import urllib3
-import pkgutil
-
-# إصلاح توافق Python 3.12 مع المكتبات القديمة (undetected_chromedriver)
-if not hasattr(pkgutil, 'ImpImporter'):
-    pkgutil.ImpImporter = None
 
 from . import db, redis_client
 from .base_module import OOBInteractionManager
@@ -594,10 +589,14 @@ class EthicalSecurityScannerV7:
                     if self._browser_proxy is None:
                         self._browser_proxy = ScopedBrowserProxy(self).start()
 
-                    import chromedriver_autoinstaller
-                    import undetected_chromedriver as uc
+                    from selenium import webdriver
+                    from selenium.webdriver.chrome.service import Service
 
-                    chrome_options = uc.ChromeOptions()
+                    chrome_options = webdriver.ChromeOptions()
+                    browser_binary = os.getenv("CHROME_BIN", "").strip()
+                    driver_binary = os.getenv("CHROMEDRIVER_PATH", "").strip()
+                    if browser_binary:
+                        chrome_options.binary_location = browser_binary
                     chrome_options.add_argument("--headless=new")
                     chrome_options.add_argument("--no-sandbox")
                     chrome_options.add_argument("--disable-dev-shm-usage")
@@ -622,9 +621,10 @@ class EthicalSecurityScannerV7:
                         {"performance": "ALL"},
                     )
 
-                    self._selenium_driver = uc.Chrome(
+                    service = Service(executable_path=driver_binary) if driver_binary else Service()
+                    self._selenium_driver = webdriver.Chrome(
+                        service=service,
                         options=chrome_options,
-                        enable_performance_log=True,
                     )
                 except Exception as exc:
                     self.logger.error("Selenium initialization failed: %s", type(exc).__name__)
