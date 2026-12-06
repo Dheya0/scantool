@@ -309,7 +309,6 @@ class UniversalCrawlerModule(ScannerModule):
             await asyncio.sleep(self.polite_delay)
 
         headers = {'User-Agent': random.choice(USER_AGENTS)}
-        timeout = aiohttp.ClientTimeout(total=int(self.context.options.get('timeout', 10)))
         current_url = url
 
         # Follow redirects manually. The connector's resolver independently
@@ -325,10 +324,19 @@ class UniversalCrawlerModule(ScannerModule):
                 )
                 if not self.context.consume_network_operation("crawler_http"):
                     return None, ""
+                request_timeout = aiohttp.ClientTimeout(
+                    total=max(
+                        0.05,
+                        min(
+                            float(self.context.options.get('timeout', 10)),
+                            self.context.remaining_scan_seconds(),
+                        ),
+                    )
+                )
                 async with session.get(
                     current_url,
                     allow_redirects=False,
-                    timeout=timeout,
+                    timeout=request_timeout,
                     headers=headers
                 ) as response:
                     if response.status in (301, 302, 303, 307, 308):
