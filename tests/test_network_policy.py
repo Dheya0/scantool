@@ -159,3 +159,101 @@ def test_http_transport_connects_to_validated_numeric_ip():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_port_scanner_authorizes_each_requested_port_before_connecting():
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from scanner.modules.PortScanningModule import PortScanningModule
+
+    calls = []
+    scanned = []
+
+    class FakeContext:
+        target_url = "https://app.example.test/"
+        port_scan_ports = (443, 8443)
+        options = {"port_scan_timeout": 0.1}
+
+        def update_progress(self, *_args):
+            return None
+
+        def resolve_outbound_endpoint(self, host, port, scheme, purpose):
+            calls.append((host, port, scheme, purpose))
+            assert purpose == "port_scan"
+            assert port in self.port_scan_ports
+            return SimpleNamespace(addresses=("8.8.8.8",))
+
+        def get_shared_data(self, *_args):
+            return {}
+
+        def set_shared_data(self, *_args):
+            return None
+
+        def add_vulnerability(self, **_kwargs):
+            return None
+
+    module = PortScanningModule(FakeContext())
+    module.logger = logging.getLogger("port-policy-test")
+
+    async def fake_scan(target_ip, ports):
+        scanned.extend((target_ip, port) for port in ports)
+        return list(ports)
+
+    module._run_async_scan = fake_scan
+    module._execute_async_safely = asyncio.run
+
+    module.run()
+
+    assert calls == [
+        ("app.example.test", 443, "https", "port_scan"),
+        ("app.example.test", 8443, "https", "port_scan"),
+    ]
+    assert scanned == [("8.8.8.8", 443), ("8.8.8.8", 8443)]
+
+
+def test_port_scanner_never_connects_when_policy_rejects_ports():
+    import asyncio
+    import logging
+
+    from scanner.modules.PortScanningModule import PortScanningModule
+
+    calls = []
+    scanned = []
+
+    class RejectingContext:
+        target_url = "https://app.example.test/"
+        port_scan_ports = (8443,)
+        options = {"port_scan_timeout": 0.1}
+
+        def update_progress(self, *_args):
+            return None
+
+        def resolve_outbound_endpoint(self, host, port, scheme, purpose):
+            calls.append((host, port, purpose))
+            raise ValueError("port not authorized")
+
+        def get_shared_data(self, *_args):
+            return {}
+
+        def set_shared_data(self, *_args):
+            return None
+
+        def add_vulnerability(self, **_kwargs):
+            raise AssertionError("No scan result may be emitted for rejected ports")
+
+    module = PortScanningModule(RejectingContext())
+    module.logger = logging.getLogger("port-policy-reject-test")
+
+    async def fake_scan(target_ip, ports):
+        scanned.extend((target_ip, port) for port in ports)
+        return []
+
+    module._run_async_scan = fake_scan
+    module._execute_async_safely = asyncio.run
+
+    module.run()
+
+    assert calls == [("app.example.test", 8443, "port_scan")]
+    assert scanned == []
