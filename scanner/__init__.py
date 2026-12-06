@@ -9,8 +9,8 @@ import click
 import redis
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
-from flask import Flask
-from werkzeug.middleware.proxy_fix import ProxyFix, Blueprint
+from flask import Flask, Blueprint
+from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager
