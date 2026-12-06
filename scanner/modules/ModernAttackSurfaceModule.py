@@ -38,6 +38,12 @@ class ModernAttackSurfaceModule(ScannerModule):
         "/.well-known/openid-configuration", "/.git/HEAD",
     )
 
+    @staticmethod
+    def _close_response(response):
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+
     def _read_bounded_text(self, response, max_bytes=None):
         """Read a decoded response body without buffering an unbounded payload."""
         limit = int(max_bytes or self.MAX_SOURCE_MAP_BYTES)
@@ -46,7 +52,7 @@ class ModernAttackSurfaceModule(ScannerModule):
         except (TypeError, ValueError):
             content_length = 0
         if content_length > limit:
-            response.close()
+            self._close_response(response)
             return None
 
         try:
@@ -194,7 +200,7 @@ class ModernAttackSurfaceModule(ScannerModule):
             )
             if not got_response(response) or response.status_code != 200:
                 if response is not None:
-                    response.close()
+                    self._close_response(response)
                 continue
 
             content_type = str(response.headers.get("Content-Type", "")).lower()
@@ -305,7 +311,8 @@ class ModernAttackSurfaceModule(ScannerModule):
                 })
                 self.context.add_vulnerability(
                     name="CORS Trusts Arbitrary Origins with Credentials",
-                    severity="High" if credentialed else "Medium",
+                    # Cookie transmission alone does not prove sensitive response access.
+                    severity="Medium",
                     description=(
                         "Two independent attacker-controlled Origin values were both "
                         "reflected in Access-Control-Allow-Origin while "
@@ -379,7 +386,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                 map_response = self.context.make_request("get", map_url, stream=True)
                 if not got_response(map_response) or map_response.status_code != 200:
                     if map_response is not None:
-                        map_response.close()
+                        self._close_response(map_response)
                     continue
                 map_body = self._read_bounded_text(map_response, self.MAX_SOURCE_MAP_BYTES)
                 if map_body is None:
