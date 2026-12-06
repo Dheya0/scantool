@@ -935,6 +935,7 @@ class EthicalSecurityScannerV7:
 
     def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """Central target request path with DNS-pinned transport and scan accounting."""
+        observe_passive = bool(kwargs.pop("observe_passive", True))
         if self._check_if_aborted() or not self.consume_network_operation("http"):
             return None
 
@@ -949,7 +950,8 @@ class EthicalSecurityScannerV7:
         try:
             timeout = self._bounded_http_timeout(kwargs.pop('timeout', None))
             response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
-            self._observe_response(response)
+            if observe_passive:
+                self._observe_response(response)
             return response
         except ScopeViolation as exc:
             with self.vulnerability_lock:
