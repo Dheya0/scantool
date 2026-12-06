@@ -63,6 +63,9 @@ class _ProxyScanner:
 
     def make_request(self, method, url, **kwargs):
         self.http_requests += 1
+        # Mirror EthicalSecurityScannerV7.make_request: this is an internal
+        # observation switch, not a Requests argument.
+        kwargs.pop("observe_passive", None)
         return self.session.request(method, url, **kwargs)
 
     def resolve_outbound_endpoint(self, host, port, scheme="https", purpose="http"):
