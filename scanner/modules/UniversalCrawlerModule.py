@@ -28,6 +28,7 @@ except ImportError:
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..network_policy import AiohttpScopeResolver
 
 # --- Module Constants ---
 TEXT_MIME_PREFIXES = ("text/", "application/javascript", "application/json", "application/xml")
@@ -222,7 +223,15 @@ class UniversalCrawlerModule(ScannerModule):
         seen = {start_url}
         limit = int(self.context.options.get('thread_count', 20))
 
-        conn = aiohttp.TCPConnector(ssl=True, limit_per_host=limit)
+        # DNS is resolved by the central policy and the connector receives
+        # only approved numeric addresses. No independent aiohttp DNS lookup.
+        resolver = AiohttpScopeResolver(self.context._scanner.network_policy)
+        conn = aiohttp.TCPConnector(
+            ssl=True,
+            resolver=resolver,
+            use_dns_cache=False,
+            limit_per_host=min(max(1, limit), 16),
+        )
         async with aiohttp.ClientSession(connector=conn) as session:
             tasks = set()
             while q or tasks:
@@ -294,9 +303,17 @@ class UniversalCrawlerModule(ScannerModule):
         timeout = aiohttp.ClientTimeout(total=int(self.context.options.get('timeout', 10)))
         current_url = url
 
-        # Follow redirects manually so every destination is checked against scope.
+        # Follow redirects manually. The connector's resolver independently
+        # validates and pins each destination immediately before connect().
         for _ in range(6):
             try:
+                parsed = urlparse(current_url)
+                self.context.resolve_outbound_endpoint(
+                    parsed.hostname or "",
+                    parsed.port or (443 if parsed.scheme == "https" else 80),
+                    parsed.scheme,
+                    "http",
+                )
                 async with session.get(
                     current_url,
                     allow_redirects=False,
@@ -320,7 +337,7 @@ class UniversalCrawlerModule(ScannerModule):
                         return await response.text(encoding='utf-8', errors='ignore'), content_type
                     return None, ""
             except Exception as exc:
-                self.logger.debug("Async fetch failed for %s: %s", current_url, exc)
+                self.logger.debug("Async fetch blocked or failed for %s: %s", current_url, exc)
                 return None, ""
 
         self.logger.warning("Crawler redirect limit reached for %s", url)
@@ -465,8 +482,7 @@ class UniversalCrawlerModule(ScannerModule):
             host = (p.hostname or '').lower().rstrip('.')
             if p.scheme not in ('http', 'https') or not host:
                 return False
-            if not any(host == allowed or host.endswith('.' + allowed)
-                       for allowed in self.allowed_domains):
+            if not self.context.is_in_scope(url):
                 return False
             if any(p.path.lower().endswith(ext) for ext in BINARY_EXT_BLACKLIST):
                 return False
@@ -477,11 +493,18 @@ class UniversalCrawlerModule(ScannerModule):
     def _respect_robots(self, url: str) -> bool:
         domain = urlparse(url).netloc
         if domain not in self.robot_parsers:
-            rp = RobotFileParser(urljoin(url, '/robots.txt'))
+            robots_url = urljoin(url, '/robots.txt')
+            rp = RobotFileParser(robots_url)
             try:
-                rp.read()
-            except Exception:
-                rp = RobotFileParser()
+                # Do not let RobotFileParser.read() open its own unguarded socket.
+                response = self.context.make_request('get', robots_url)
+                if response is not None and response.status_code == 200:
+                    rp.parse(response.text.splitlines())
+                else:
+                    rp.parse([])
+            except Exception as exc:
+                self.logger.debug("robots.txt retrieval failed for %s: %s", domain, exc)
+                rp.parse([])
             self.robot_parsers[domain] = rp
 
         ua = random.choice(USER_AGENTS)
