@@ -1,6 +1,8 @@
 """Regression tests for safe crawler behavior and redirect scope enforcement."""
 
 import logging
+from types import SimpleNamespace
+from urllib.parse import urlparse
 
 from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
 
@@ -9,6 +11,13 @@ def build_crawler(allowed_domains=None):
     crawler = object.__new__(UniversalCrawlerModule)
     crawler.allowed_domains = set(allowed_domains or {"example.test"})
     crawler.logger = logging.getLogger("crawler-safety-tests")
+    crawler.context = SimpleNamespace(
+        is_in_scope=lambda url: any(
+            (urlparse(url).hostname or "") == host
+            or (urlparse(url).hostname or "").endswith("." + host)
+            for host in crawler.allowed_domains
+        )
+    )
     # Keep tests offline and deterministic; robots policy is covered separately.
     crawler._respect_robots = lambda _url: True
     return crawler
@@ -67,4 +76,6 @@ def test_crawler_source_does_not_auto_click_page_controls():
     assert "arguments[0].click()" not in content
     assert "_click_and_explore_recursively" not in content
     assert "allow_redirects=False" in content
-    assert "TCPConnector(ssl=True" in content
+    assert "ssl=True" in content
+    assert "AiohttpScopeResolver" in content
+    assert "allow_redirects=False" in content
