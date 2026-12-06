@@ -170,6 +170,10 @@ def login_route():
 
         user = User.query.filter_by(email=form.email.data).first()
         if user and user.check_password(form.password.data):
+            if not user.is_email_confirmed:
+                flash('يرجى تأكيد بريدك الإلكتروني قبل تسجيل الدخول.', 'warning')
+                return redirect(url_for('main.login_route'))
+
             session.pop('login_attempts', None)
             session.pop('captcha_sig', None)
             session.pop('captcha_ts', None)
@@ -190,7 +194,7 @@ def login_route():
                            show_captcha=show_captcha, captcha_question=captcha_question)
 
 
-@main_bp.route('/logout')
+@main_bp.route('/logout', methods=['POST'])
 @login_required
 def logout_route():
     logout_user()
@@ -302,10 +306,26 @@ def verify_2fa_route():
 @main_bp.route('/disable-2fa', methods=['POST'])
 @login_required
 def disable_2fa_route():
+    # Disabling a second factor is a sensitive account-security action.
+    password = request.form.get('current_password', '')
+    otp = request.form.get('otp', '').strip()
+
+    if not current_user.is_2fa_enabled or not current_user.otp_secret:
+        flash('المصادقة الثنائية غير مفعّلة على هذا الحساب.', 'info')
+        return redirect(url_for('main.profile_route'))
+
+    if not current_user.check_password(password):
+        flash('كلمة المرور الحالية غير صحيحة؛ لم يتم تعطيل المصادقة الثنائية.', 'danger')
+        return redirect(url_for('main.profile_route'))
+
+    if not otp or not pyotp.TOTP(current_user.otp_secret).verify(otp, valid_window=1):
+        flash('رمز المصادقة الحالي غير صحيح؛ لم يتم تعطيل المصادقة الثنائية.', 'danger')
+        return redirect(url_for('main.profile_route'))
+
     current_user.is_2fa_enabled = False
     current_user.otp_secret = None
     db.session.commit()
-    flash('تم تعطيل المصادقة الثنائية.', 'success')
+    flash('تم تعطيل المصادقة الثنائية بعد إعادة التحقق من هويتك.', 'success')
     return redirect(url_for('main.profile_route'))
 
 
