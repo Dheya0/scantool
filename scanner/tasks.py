@@ -87,6 +87,7 @@ def run_scan_job(scan_id: str):
     app = create_app()
     connection = scanner.redis_client
     scanner_instance = None
+    resource_monitor = None
 
     if connection is None:
         _set_scan_error(app, scan_id, "Redis unavailable inside scan worker.")
@@ -122,7 +123,12 @@ def run_scan_job(scan_id: str):
             target_url = scan.target_url
 
         from .scanner_core import EthicalSecurityScannerV7
+        from .resource_monitor import ScanResourceMonitor
+
         scanner_instance = EthicalSecurityScannerV7(app, target_url, scan_id, options)
+        resource_monitor = ScanResourceMonitor.from_options(scanner_instance, options)
+        scanner_instance._resource_monitor = resource_monitor
+        resource_monitor.start()
         scanner_instance.start()
 
         with app.app_context():
@@ -135,6 +141,11 @@ def run_scan_job(scan_id: str):
         _set_scan_error(app, scan_id, f"{type(exc).__name__}: {exc}")
         raise
     finally:
+        if resource_monitor is not None:
+            try:
+                resource_monitor.stop()
+            except Exception:
+                logger.exception("Per-job resource monitor cleanup failed for scan %s", scan_id)
         if scanner_instance is not None:
             try:
                 scanner_instance.shutdown_selenium_driver()
