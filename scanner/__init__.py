@@ -356,6 +356,7 @@ def _recover_orphaned_scans(app: Flask):
         "status": "starting",
         "candidate_count": 0,
         "recovered": 0,
+        "inspection_errors": 0,
     }
     app.extensions["scan_recovery"] = recovery_stats
 
@@ -393,6 +394,7 @@ def _recover_orphaned_scans(app: Flask):
                     except Exception:
                         # Unknown is not the same as missing. Preserve the row
                         # and encrypted payload until RQ can be inspected again.
+                        recovery_stats["inspection_errors"] += 1
                         app.logger.exception("Unable to inspect RQ job for scan %s", scan.id)
                         continue
 
@@ -441,7 +443,7 @@ def _recover_orphaned_scans(app: Flask):
                 redis_client.delete(*(payload_key(scan_id) for scan_id in recovered_ids))
                 app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
             recovery_stats.update({
-                "status": "completed",
+                "status": "partial" if recovery_stats["inspection_errors"] else "completed",
                 "candidate_count": candidate_count,
                 "recovered": recovered,
             })
