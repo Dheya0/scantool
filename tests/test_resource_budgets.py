@@ -10,7 +10,7 @@ import pytest
 
 import scanner.scanner_core as core_module
 from scanner.scanner_core import EthicalSecurityScannerV7
-from scanner.resource_monitor import ScanResourceMonitor
+from scanner.resource_monitor import ScanResourceMonitor, _read_process_tree_metrics
 import scanner.utils as utils
 
 
@@ -465,3 +465,43 @@ def test_invalid_cpu_and_memory_budgets_are_rejected(monkeypatch, field, value):
             "authorization": True,
             field: value,
         })
+
+
+def test_process_tree_resource_reader_includes_descendants_and_excludes_unrelated_processes(tmp_path):
+    import os
+
+    page_size = int(os.sysconf("SC_PAGE_SIZE"))
+    clock_ticks = float(os.sysconf("SC_CLK_TCK"))
+
+    def write_proc_stat(pid, comm, parent_pid, user_ticks, system_ticks, rss_pages):
+        # /proc/<pid>/stat fields 3..24. The command contains spaces and
+        # parentheses to ensure the parser uses the final closing parenthesis.
+        fields = (
+            ["S", str(parent_pid)]
+            + ["0"] * 9
+            + [str(user_ticks), str(system_ticks)]
+            + ["0"] * 8
+            + [str(rss_pages)]
+        )
+        assert len(fields) == 22
+        directory = tmp_path / str(pid)
+        directory.mkdir()
+        (directory / "stat").write_text(
+            f"{pid} ({comm}) " + " ".join(fields),
+            encoding="ascii",
+        )
+
+    # Root worker -> browser process -> browser renderer grandchild.
+    write_proc_stat(100, "rq-worker", 1, 10, 2, 10)
+    write_proc_stat(101, "chrome (browser)", 100, 20, 3, 20)
+    write_proc_stat(102, "chrome renderer", 101, 30, 4, 30)
+    # A sibling worker process must not be charged to this scan.
+    write_proc_stat(200, "unrelated-rq-worker", 1, 1000, 1000, 1000)
+
+    cpu_seconds, rss_bytes = _read_process_tree_metrics(
+        root_pid=100,
+        proc_root=str(tmp_path),
+    )
+
+    assert cpu_seconds == pytest.approx(65 / clock_ticks)
+    assert rss_bytes == 60 * page_size
