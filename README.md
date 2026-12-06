@@ -17,6 +17,8 @@
 | 🧭 سياسة اتصال موحدة | سياسة host/IP/port مع DNS validation وIP pinning في مسارات HTTP وaiohttp والمقابس المدعومة، مع عدّاد للطلبات المحجوبة |
 | 📡 OOB حقيقي | عميل interactsh مدمج (RSA + AES-GCM) مع اختبار ذاتي — عند الفشل يظل الكشف معطلًا بأمانة (لا ثغرات وهمية) |
 | ⚙️ تنفيذ دائم | خدمة ويب مستقلة عن RQ workers، مع إيقاف تعاوني ومصالحة حالات المهام اليتيمة |
+| ⏱️ ميزانية لكل فحص | افتراضيًا 2,000 عملية اتصال بالهدف و60 دقيقة؛ حدّ المشغّل الأعلى 5,000 عملية و90 دقيقة، مع تقليص مهلات الاتصالات تلقائيًا |
+| 📦 حدود التشغيل | قيود CPU/Memory/PIDs مستقلة لخدمات Web وWorker وPostgreSQL وRedis في Docker Compose |
 | 🛡️ 27+ وحدة كشف | من SQLi/XSS/SSRF/XXE/SSTI/LFI إلى GraphQL و JWT وتهريب الطلبات وتسميم الذاكرة المؤقتة و DOM XSS |
 | 🧠 ثقة كل ثغرة | كل نتيجة تحمل `confidence` (0..1) ودرجة CVSS تقريبية — لا ضجيج أصفر بلا تمييز |
 | 🗄️ إدارة مخاطر RBVM | كل ثغرة تُحفظ في جدول `vulnerability` قابل للتتبع (first_seen/last_seen/status) |
@@ -140,6 +142,6 @@ interactsh OOB client with self-test, progressive result snapshots and orphan-sc
 27+ detection modules including new V8 ones: **GraphQL, JWT, HTTP Request Smuggling, Web Cache
 Poisoning, DOM XSS, Deep Discovery (robots/sitemap/JS mining)**. Every finding carries a
 confidence score and an approximate CVSS value, and is persisted to a trackable
-`vulnerability` table (RBVM). Ships with Docker Compose, an RQ worker process, encrypted scan-job options, PostgreSQL/Redis, GitHub Actions CI and pytest.
+`vulnerability` table (RBVM). Ships with Docker Compose, an RQ worker process, encrypted scan-job options, PostgreSQL/Redis, per-scan network and wall-clock budgets, container resource ceilings, GitHub Actions CI and pytest.
 
 **Legal:** Use only against systems you own or have written authorization to test.
