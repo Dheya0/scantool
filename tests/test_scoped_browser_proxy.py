@@ -269,3 +269,37 @@ def test_proxy_shutdown_closes_an_active_https_connect_tunnel():
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_chunked_browser_http_request_is_rejected_without_forwarding_body():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HttpHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    scanner = _ProxyScanner(
+        f"http://authorized.example.test:{port}/",
+        "authorized.example.test",
+        port,
+    )
+    proxy = ScopedBrowserProxy(scanner).start()
+
+    try:
+        proxy_port = int(proxy.proxy_url.rsplit(":", 1)[1])
+        with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as client:
+            client.sendall(
+                f"POST http://authorized.example.test:{port}/submit HTTP/1.1\r\n"
+                f"Host: authorized.example.test:{port}\r\n"
+                "Transfer-Encoding: chunked\r\n"
+                "Connection: close\r\n\r\n"
+                "4\r\ntest\r\n0\r\n\r\n".encode("ascii")
+            )
+            response = _read_all(client)
+
+        assert response.startswith(b"HTTP/1.1 501")
+        assert scanner.http_requests == 0
+        assert scanner.resolver_calls == []
+    finally:
+        proxy.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
