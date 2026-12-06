@@ -4,7 +4,15 @@ import logging
 import os
 import io
 
-import google.generativeai as genai
+# [V8] تبعية الذكاء الاصطناعي اختيارية الآن: غياب google-generativeai يعطّل
+# الوحدة بأمانة (تُسجَّل ولا تنفذ) بدل انهيار استيرادها وموت باقي الوحدات.
+try:
+    import google.generativeai as genai
+    GENAI_AVAILABLE = True
+except ImportError:
+    genai = None
+    GENAI_AVAILABLE = False
+
 from bs4 import BeautifulSoup
 from PIL import Image
 
@@ -28,8 +36,11 @@ class AIReconModule(ScannerModule):
 
     def run(self):
         """Main logic for the AI reconnaissance scan."""
-        if not self.api_key:
-            self.logger.error("GEMINI_API_KEY is not configured. Skipping AI Recon.")
+        if not self.api_key or not GENAI_AVAILABLE:
+            if not GENAI_AVAILABLE:
+                self.logger.info("AI Recon: google-generativeai not installed. Skipping (optional dependency).")
+            else:
+                self.logger.error("GEMINI_API_KEY is not configured. Skipping AI Recon.")
             return {"error": "AI service is not configured."}
 
         genai.configure(api_key=self.api_key)
