@@ -8,7 +8,7 @@ import re
 import time
 from collections import deque
 from typing import Dict, Optional, Set, Tuple
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -88,6 +88,8 @@ class UniversalCrawlerModule(ScannerModule):
         self.js_endpoints: Set[str] = self.context.get_shared_data('js_endpoints', set())
         self.apis_found: Set[str] = self.context.get_shared_data('apis_found', set())
         self.scripts_parsed: Set[str] = set()
+        self._browser_inflight_requests: Dict[str, int] = {}
+        self._browser_observation_sequence = 0
 
     def run(self):
         self.logger.info(f"Starting Universal Crawler (Dynamic: {self.dynamic_analysis}, Async: {self.async_enabled})")
@@ -219,13 +221,39 @@ class UniversalCrawlerModule(ScannerModule):
     BROWSER_FORM_LIMIT = 150
     MAX_BROWSER_POST_DATA = 65536
 
+    @classmethod
+    def _sanitize_browser_url(cls, raw_url, base_url=None):
+        """Redact sensitive query values and remove URL-embedded credentials."""
+        try:
+            full_url = urljoin(base_url or "", str(raw_url or "").strip())
+            parsed = urlparse(full_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                return ""
+            host = parsed.hostname.lower().rstrip(".")
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            netloc = host
+            if parsed.port:
+                netloc = f"{netloc}:{parsed.port}"
+            safe_query = [
+                (key, "[REDACTED]" if cls._is_sensitive_browser_field(key) else value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            ]
+            return urlunparse(parsed._replace(
+                netloc=netloc,
+                query=urlencode(safe_query, doseq=True),
+                fragment="",
+            ))
+        except (TypeError, ValueError):
+            return ""
+
     @staticmethod
     def _is_sensitive_browser_field(name):
         normalized = re.sub(r"[^a-z0-9]", "", str(name).lower())
         sensitive = (
             "password", "passwd", "secret", "token", "csrf", "xsrf",
             "session", "authorization", "credential", "apikey",
-            "privatekey", "signature", "otp", "mfa", "totp",
+            "privatekey", "signature", "otp", "mfa", "totp", "email", "phone", "address", "dob", "ssn", "accesskey", "userid", "customerid",
         )
         return any(part in normalized for part in sensitive)
 
@@ -285,8 +313,8 @@ class UniversalCrawlerModule(ScannerModule):
                 })
         return output
 
-    def _store_browser_request_form(self, url, method, request):
-        """Retain safe typed request structure for later opt-in stateful analysis."""
+    def _store_browser_request_form(self, url, method, request, source_page=""):
+        """Split public field metadata from transient values used only during this scan."""
         method = str(method or "").upper()
         if method not in {"POST", "PUT", "PATCH"}:
             return
@@ -306,7 +334,6 @@ class UniversalCrawlerModule(ScannerModule):
                 body_template = json.loads(post_data)
             except (TypeError, ValueError):
                 return
-            # Do not retain or replay a request body containing credentials/session state.
             if self._contains_sensitive_browser_field(body_template):
                 return
             inputs = self._flatten_browser_json(body_template)
@@ -325,31 +352,49 @@ class UniversalCrawlerModule(ScannerModule):
                     })
             body_kind = "form"
         else:
-            # Multipart, file, XML and opaque bodies require format-specific handling.
             return
 
         if not inputs:
             return
 
-        form = {
+        transient_form = {
             "url": url,
             "method": method.lower(),
             "inputs": inputs,
             "source": "browser_network",
+            "source_page": source_page,
             "content_type": body_kind,
             "body_content_type": content_type,
             "body_template": body_template,
         }
-        existing_browser_forms = [
+        if not self.context.add_browser_replay_form(transient_form):
+            return
+
+        # Persist field names/types only. The raw request body remains worker-memory-only.
+        public_form = {
+            "url": url,
+            "method": method.lower(),
+            "source": "browser_network",
+            "source_page": source_page,
+            "content_type": body_kind,
+            "body_content_type": content_type,
+            "inputs": [
+                {
+                    "name": field.get("name"),
+                    "type": field.get("type"),
+                    "in": field.get("in"),
+                    **({"json_path": field["json_path"]} if "json_path" in field else {}),
+                }
+                for field in inputs
+            ],
+            "values_redacted": True,
+        }
+        browser_forms = [
             item for item in self.forms_found
             if isinstance(item, dict) and item.get("source") == "browser_network"
         ]
-        if not any(
-            item.get("url") == url
-            and str(item.get("method", "")).upper() == method
-            for item in existing_browser_forms
-        ) and len(existing_browser_forms) < self.BROWSER_FORM_LIMIT:
-            self.forms_found.append(form)
+        if len(browser_forms) < self.BROWSER_FORM_LIMIT:
+            self.forms_found.append(public_form)
 
     def _capture_dom_state(self, driver, page_url, stage):
         """Capture low-sensitivity DOM structure and a digest of visible text."""
@@ -438,13 +483,16 @@ class UniversalCrawlerModule(ScannerModule):
             self.context.set_shared_data("browser_dom_transitions", transitions)
 
     def _extract_network_logs(self, driver, base_url: str):
-        """Capture scoped browser request/response metadata and safe typed API inputs."""
+        """Capture scoped XHR/Fetch events and correlate response events across log drains."""
         try:
             logs = driver.get_log("performance")
             if not logs:
                 return
 
-            pending = {}
+            observations = self.context.get_shared_data("browser_network_observations", [])
+            if not isinstance(observations, list):
+                observations = []
+
             for entry in logs:
                 try:
                     message = json.loads(entry["message"]).get("message", {})
@@ -458,54 +506,103 @@ class UniversalCrawlerModule(ScannerModule):
                         resource_type = str(params.get("type", ""))
                         if resource_type not in {"XHR", "Fetch"} or not self._is_valid_target(req_url):
                             continue
-                        norm_url = self._normalize_url(req_url, base_url)
-                        if not norm_url:
+
+                        normalized_url = self._normalize_url(req_url, base_url)
+                        safe_url = self._sanitize_browser_url(normalized_url, base_url)
+                        if not safe_url or not self._is_valid_target(safe_url):
                             continue
-                        self.urls_found.add(norm_url)
-                        self.apis_found.add(norm_url)
+
+                        document_url = str(params.get("documentURL") or base_url)
+                        if self._is_valid_target(document_url):
+                            source_page = self._sanitize_browser_url(
+                                self._normalize_url(document_url, base_url), base_url
+                            )
+                        else:
+                            source_page = self._sanitize_browser_url(base_url, base_url)
+
+                        # CDP reuses requestId for redirects; preserve each hop as a distinct event.
+                        redirect_response = params.get("redirectResponse") or {}
+                        previous_index = self._browser_inflight_requests.get(request_id)
+                        if previous_index is not None and previous_index < len(observations):
+                            observations[previous_index]["redirected"] = True
+                            observations[previous_index]["redirect_status"] = int(
+                                redirect_response.get("status", 0) or 0
+                            )
+
+                        self._browser_observation_sequence += 1
+                        request_headers = request.get("headers") or {}
+                        request_content_type = ""
+                        for key, value in request_headers.items():
+                            if str(key).lower() == "content-type":
+                                request_content_type = str(value)[:120]
+                                break
+
+                        initiator = params.get("initiator") or {}
                         record = {
-                            "url": norm_url,
+                            "sequence_index": self._browser_observation_sequence,
+                            "timestamp": float(params.get("timestamp", 0.0) or 0.0),
+                            "source_page": source_page,
+                            "url": safe_url,
                             "method": str(request.get("method", "GET")).upper()[:12],
                             "resource_type": resource_type,
-                            "initiator_type": str((params.get("initiator") or {}).get("type", ""))[:40],
-                            "request_content_type": "",
+                            "initiator_type": str(initiator.get("type", ""))[:40],
+                            "frame_id": str(params.get("frameId", ""))[:160],
+                            "loader_id": str(params.get("loaderId", ""))[:160],
+                            "request_content_type": request_content_type,
                             "response_status": None,
                             "response_mime_type": "",
                             "failed": False,
+                            "loading_finished": False,
                         }
-                        request_headers = request.get("headers") or {}
-                        for key, value in request_headers.items():
-                            if str(key).lower() == "content-type":
-                                record["request_content_type"] = str(value)[:120]
-                                break
-                        pending[request_id or f"{norm_url}:{len(pending)}"] = record
-                        self._store_browser_request_form(norm_url, request.get("method"), request)
+                        self.urls_found.add(safe_url)
+                        self.apis_found.add(safe_url)
+                        observations.append(record)
+                        if request_id:
+                            self._browser_inflight_requests[request_id] = len(observations) - 1
+
+                        self._store_browser_request_form(
+                            safe_url, request.get("method"), request, source_page=source_page
+                        )
 
                     elif method == "Network.responseReceived":
-                        record = pending.get(request_id)
-                        response = params.get("response") or {}
-                        if record is not None:
+                        index = self._browser_inflight_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            response = params.get("response") or {}
+                            record = observations[index]
                             record["response_status"] = int(response.get("status", 0) or 0)
                             record["response_mime_type"] = str(response.get("mimeType", ""))[:120]
                             record["from_service_worker"] = bool(response.get("fromServiceWorker", False))
 
+                    elif method == "Network.loadingFinished":
+                        index = self._browser_inflight_requests.pop(request_id, None)
+                        if index is not None and index < len(observations):
+                            observations[index]["loading_finished"] = True
+                            observations[index]["encoded_data_length"] = int(
+                                params.get("encodedDataLength", 0) or 0
+                            )
+
                     elif method == "Network.loadingFailed":
-                        record = pending.get(request_id)
-                        if record is not None:
-                            record["failed"] = True
-                            record["failure_reason"] = str(params.get("blockedReason") or params.get("errorText") or "")[:120]
+                        index = self._browser_inflight_requests.pop(request_id, None)
+                        if index is not None and index < len(observations):
+                            observations[index]["failed"] = True
+                            observations[index]["failure_reason"] = str(
+                                params.get("blockedReason") or params.get("errorText") or ""
+                            )[:120]
 
                 except (KeyError, TypeError, ValueError, AttributeError):
                     continue
 
-            observations = self.context.get_shared_data("browser_network_observations", [])
-            if not isinstance(observations, list):
-                observations = []
-            for record in pending.values():
-                if len(observations) >= self.NETWORK_OBSERVATION_LIMIT:
-                    break
-                observations.append(record)
+            if len(observations) > self.NETWORK_OBSERVATION_LIMIT:
+                trim_count = len(observations) - self.NETWORK_OBSERVATION_LIMIT
+                observations = observations[trim_count:]
+                self._browser_inflight_requests = {
+                    request_id: index - trim_count
+                    for request_id, index in self._browser_inflight_requests.items()
+                    if index >= trim_count
+                }
+
             self.context.set_shared_data("browser_network_observations", observations)
+            self.context.set_shared_data("browser_network_sequence", self._browser_observation_sequence)
             self.context.set_shared_data("forms_found", self.forms_found)
             self.context.set_shared_data("urls_found", self.urls_found)
             self.context.set_shared_data("apis_found", self.apis_found)

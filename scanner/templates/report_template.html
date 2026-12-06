@@ -67,6 +67,10 @@
         }
 
         .chart-container { width: 400px; margin: 0 auto; }
+        .workflow-table { width: 100%; border-collapse: collapse; font-size: 9pt; margin: 12px 0 24px; }
+        .workflow-table th, .workflow-table td { border: 1px solid var(--color-border); padding: 7px 8px; text-align: start; vertical-align: top; }
+        .workflow-table th { background: #f2f4f7; color: var(--color-primary); }
+        .workflow-note { font-size: 9pt; color: #667085; margin: 8px 0 14px; }
     </style>
 </head>
 <body>
@@ -184,5 +188,69 @@
             }
         });
     </script>
+
+    {% set workflow_summary = results.context.get('browser_workflow_summary', {}) %}
+    {% set workflow_graph = results.context.get('browser_workflow_graph', {}) %}
+    {% if workflow_summary.get('flow_count', 0) > 0 %}
+    <div class="page-break"></div>
+    <section id="browser-workflows">
+        <h2 class="section-title">
+            {% if lang == 'ar' %}تحليل تدفقات التطبيق متعددة الخطوات{% else %}Multi-step Application Workflow Analysis{% endif %}
+        </h2>
+        <p class="workflow-note">
+            {% if lang == 'ar' %}
+            هذا تحليل سلبي لحركة المتصفح. ترتيب الأحداث المرصود لا يثبت السببية، ولا يعني وحده وجود ثغرة.
+            {% else %}
+            Passive browser-traffic analysis. Observed event order does not prove causality or establish a vulnerability by itself.
+            {% endif %}
+        </p>
+        <div class="summary-grid">
+            <div class="summary-card"><div class="value">{{ workflow_summary.flow_count }}</div><div class="label">{% if lang == 'ar' %}تدفقات مرصودة{% else %}Observed flows{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ workflow_summary.observed_steps }}</div><div class="label">{% if lang == 'ar' %}خطوات طلب{% else %}Request steps{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ workflow_summary.unique_endpoints }}</div><div class="label">{% if lang == 'ar' %}نقاط API{% else %}API endpoints{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ workflow_summary.state_changing_endpoints }}</div><div class="label">{% if lang == 'ar' %}نقاط تغيّر الحالة{% else %}State-changing endpoints{% endif %}</div></div>
+        </div>
+
+        {% for flow in workflow_graph.get('flows', [])[:20] %}
+        <h3>{{ loop.index }}. {{ flow.source_page }}</h3>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}الترتيب{% else %}Order{% endif %}</th>
+                <th>{% if lang == 'ar' %}الطريقة{% else %}Method{% endif %}</th>
+                <th>{% if lang == 'ar' %}المسار{% else %}Endpoint{% endif %}</th>
+                <th>{% if lang == 'ar' %}الحالة{% else %}Status{% endif %}</th>
+                <th>{% if lang == 'ar' %}المصدر{% else %}Initiator{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for step in flow.steps %}
+                <tr>
+                    <td>{{ step.sequence_index }}</td>
+                    <td>{{ step.method }}</td>
+                    <td>{{ step.endpoint }}</td>
+                    <td>{{ step.status if step.status is not none else '—' }}</td>
+                    <td>{{ step.initiator_type or '—' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endfor %}
+
+        {% if workflow_graph.get('response_variations') %}
+        <h3>{% if lang == 'ar' %}اختلافات الاستجابة المرصودة{% else %}Observed response variations{% endif %}</h3>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}نقطة النهاية{% else %}Endpoint{% endif %}</th>
+                <th>{% if lang == 'ar' %}رموز الحالة{% else %}Status codes{% endif %}</th>
+                <th>{% if lang == 'ar' %}عدد الملاحظات{% else %}Observations{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for variation in workflow_graph.response_variations[:30] %}
+                <tr><td>{{ variation.endpoint }}</td><td>{{ variation.statuses|join(', ') }}</td><td>{{ variation.observations }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+    </section>
+    {% endif %}
 </body>
 </html>

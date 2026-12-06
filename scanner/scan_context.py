@@ -113,6 +113,17 @@ class ScanContext:
         """
         return self._scanner.make_request(*args, **kwargs)
 
+    @property
+    def browser_replay_forms(self) -> list:
+        """Transient request bodies captured by the browser, excluded from report JSON."""
+        return self._scanner.get_browser_replay_forms()
+
+    def add_browser_replay_form(self, form: dict) -> bool:
+        return self._scanner.add_browser_replay_form(form)
+
+    def clear_browser_replay_forms(self):
+        self._scanner.clear_browser_replay_forms()
+
     def add_vulnerability(self, *args, **kwargs):
         """
         يُمرر الثغرات المكتشفة إلى المحرك الأساسي ليتم تسجيلها وحساب النقاط.

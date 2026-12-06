@@ -1,0 +1,276 @@
+"""Reconstruct multi-step browser/API flows from passive, in-scope observations.
+
+The graph records observed ordering, not proven causality. Mutating endpoints are
+inventoried for review but are never replayed or invoked by this module.
+"""
+
+import hashlib
+import re
+from collections import defaultdict
+from urllib.parse import urlparse
+
+from ..base_module import ScannerModule
+
+
+class BrowserWorkflowAnalysisModule(ScannerModule):
+    PHASE = 5
+    MAX_OBSERVATIONS = 500
+    MAX_FLOWS = 200
+    MAX_STEPS_PER_FLOW = 100
+    MAX_EDGES = 500
+
+    STATE_CHANGING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+    @staticmethod
+    def _route(url):
+        try:
+            parsed = urlparse(str(url or ""))
+            path = parsed.path or "/"
+            path = re.sub(
+                r"/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=/|$)",
+                "/<id>", path, flags=re.I,
+            )
+            path = re.sub(r"/\d{5,}(?=/|$)", "/<id>", path)
+            return path[:320]
+        except (TypeError, ValueError):
+            return "/"
+
+    @staticmethod
+    def _status_class(status):
+        try:
+            value = int(status)
+        except (TypeError, ValueError):
+            return "unknown"
+        if value <= 0:
+            return "unknown"
+        return f"{value // 100}xx"
+
+    @staticmethod
+    def _endpoint_key(method, path):
+        return f"{str(method or 'GET').upper()} {path}"
+
+    def run(self):
+        raw_observations = self.context.get_shared_data("browser_network_observations", [])
+        observations = [
+            item for item in raw_observations[: self.MAX_OBSERVATIONS]
+            if isinstance(item, dict)
+        ] if isinstance(raw_observations, list) else []
+        transitions = self.context.get_shared_data("browser_dom_transitions", [])
+        transitions = [
+            item for item in transitions if isinstance(item, dict)
+        ] if isinstance(transitions, list) else []
+
+        ordered = sorted(
+            observations,
+            key=lambda item: (
+                int(item.get("sequence_index", 0) or 0),
+                float(item.get("timestamp", 0.0) or 0.0),
+            ),
+        )
+
+        grouped = defaultdict(list)
+        endpoint_catalog = defaultdict(lambda: {
+            "methods": set(),
+            "statuses": set(),
+            "source_pages": set(),
+            "observations": 0,
+            "state_changing": False,
+            "failed_observations": 0,
+        })
+
+        for item in ordered:
+            raw_source_page = item.get("source_page")
+            source_page = self._route(raw_source_page) if raw_source_page else ""
+            frame_id = str(item.get("frame_id") or "unknown-frame")[:160]
+            loader_id = str(item.get("loader_id") or "unknown-loader")[:160]
+            if source_page:
+                grouped[(source_page, frame_id, loader_id)].append(item)
+
+            endpoint_path = self._route(item.get("url") or "")
+            method = str(item.get("method") or "GET").upper()
+            endpoint_key = self._endpoint_key(method, endpoint_path)
+            endpoint = endpoint_catalog[endpoint_key]
+            endpoint["methods"].add(method)
+            endpoint["source_pages"].add(source_page or "unknown")
+            endpoint["observations"] += 1
+
+            if method in self.STATE_CHANGING_METHODS:
+                endpoint["state_changing"] = True
+
+            status = item.get("response_status")
+            if status is not None:
+                try:
+                    endpoint["statuses"].add(int(status))
+                except (TypeError, ValueError):
+                    pass
+            try:
+                if item.get("failed") or (
+                    status is not None and int(status) >= 500
+                ):
+                    endpoint["failed_observations"] += 1
+            except (TypeError, ValueError):
+                if item.get("failed"):
+                    endpoint["failed_observations"] += 1
+
+        flows = []
+        edge_counts = defaultdict(int)
+        flow_step_count = 0
+        for (source_page, frame_id, loader_id), items in list(grouped.items())[: self.MAX_FLOWS]:
+            steps = []
+            previous_endpoint = None
+            for item in items[: self.MAX_STEPS_PER_FLOW]:
+                endpoint_path = self._route(item.get("url") or "")
+                method = str(item.get("method") or "GET").upper()
+                endpoint_key = self._endpoint_key(method, endpoint_path)
+                status = item.get("response_status")
+                try:
+                    normalized_status = int(status) if status is not None else None
+                except (TypeError, ValueError):
+                    normalized_status = None
+
+                step = {
+                    "sequence_index": int(item.get("sequence_index", 0) or 0),
+                    "method": method,
+                    "endpoint": endpoint_path,
+                    "status": normalized_status,
+                    "status_class": self._status_class(normalized_status),
+                    "resource_type": str(item.get("resource_type") or "")[:20],
+                    "initiator_type": str(item.get("initiator_type") or "")[:40],
+                    "response_mime_type": str(item.get("response_mime_type") or "")[:100],
+                    "failed": bool(item.get("failed")),
+                    "state_changing": method in self.STATE_CHANGING_METHODS,
+                }
+                steps.append(step)
+                flow_step_count += 1
+
+                # The sequence is observational only: async requests may be concurrent.
+                if previous_endpoint and previous_endpoint != endpoint_key:
+                    edge_counts[(previous_endpoint, endpoint_key)] += 1
+                previous_endpoint = endpoint_key
+
+            if not steps:
+                continue
+            flow_identity = f"{source_page}|{frame_id}|{loader_id}"
+            flow_id = hashlib.sha256(flow_identity.encode("utf-8")).hexdigest()[:16]
+            flows.append({
+                "id": flow_id,
+                "source_page": source_page,
+                "frame_id": frame_id if frame_id != "unknown-frame" else "",
+                "step_count": len(steps),
+                "steps": steps,
+                "sequence_semantics": "observed_order_only",
+                "causality_proven": False,
+            })
+
+        edges = [
+            {
+                "from": source,
+                "to": destination,
+                "observations": count,
+                "relationship": "observed_order_only",
+                "causality_proven": False,
+            }
+            for (source, destination), count in sorted(
+                edge_counts.items(), key=lambda item: (-item[1], item[0])
+            )[: self.MAX_EDGES]
+        ]
+
+        endpoints = []
+        state_changing = []
+        response_variations = []
+        failed_endpoint_count = 0
+        for key, item in sorted(endpoint_catalog.items()):
+            endpoint = {
+                "key": key,
+                "methods": sorted(item["methods"]),
+                "statuses": sorted(item["statuses"]),
+                "source_pages": sorted(item["source_pages"]),
+                "observations": item["observations"],
+                "state_changing": item["state_changing"],
+                "failed_observations": item["failed_observations"],
+            }
+            endpoints.append(endpoint)
+            if item["state_changing"]:
+                state_changing.append(key)
+            if len(item["statuses"]) > 1:
+                response_variations.append({
+                    "endpoint": key,
+                    "statuses": sorted(item["statuses"]),
+                    "observations": item["observations"],
+                    "interpretation": "state_or_input_dependent_response",
+                    "confirmed_vulnerability": False,
+                })
+            if item["failed_observations"]:
+                failed_endpoint_count += 1
+
+        dom_index = defaultdict(lambda: {"count": 0, "features": set()})
+        for transition in transitions[:250]:
+            route = self._route(transition.get("url") or "")
+            item = dom_index[route]
+            item["count"] += 1
+            item["features"].update(
+                str(value) for value in transition.get("changed_features", [])
+            )
+        dom_summary = [
+            {
+                "page": route,
+                "transition_count": item["count"],
+                "changed_features": sorted(item["features"]),
+            }
+            for route, item in sorted(dom_index.items())
+        ]
+
+        public_forms = self.context.get_shared_data("forms_found", [])
+        browser_forms = [
+            {
+                "method": str(item.get("method", "GET")).upper(),
+                "endpoint": self._route(item.get("url") or ""),
+                "source_page": self._route(item.get("source_page") or ""),
+                "input_names": [
+                    str(field.get("name", ""))[:100]
+                    for field in item.get("inputs", [])
+                    if isinstance(field, dict)
+                ][:80],
+                "values_redacted": bool(item.get("values_redacted", False)),
+            }
+            for item in public_forms
+            if isinstance(item, dict) and item.get("source") == "browser_network"
+        ] if isinstance(public_forms, list) else []
+
+        graph = {
+            "version": 1,
+            "analysis": "passive_browser_workflow_reconstruction",
+            "sequence_semantics": "observed_order_only",
+            "flows": flows,
+            "edges": edges,
+            "endpoints": endpoints,
+            "state_changing_endpoints": state_changing,
+            "response_variations": response_variations,
+            "dom_transitions": dom_summary,
+            "browser_forms": browser_forms,
+        }
+        summary = {
+            "network_observations": len(observations),
+            "source_pages": len({
+                item.get("source_page") for item in observations
+                if item.get("source_page")
+            }),
+            "flow_count": len(flows),
+            "sequence_edge_count": len(edges),
+            "unique_endpoints": len(endpoints),
+            "observed_steps": flow_step_count,
+            "state_changing_endpoints": len(state_changing),
+            "endpoints_with_response_variation": len(response_variations),
+            "endpoints_with_failures": failed_endpoint_count,
+            "dom_transition_pages": len(dom_summary),
+            "browser_derived_forms": len(browser_forms),
+            "state_changing_requests_executed_by_analyzer": 0,
+            "causality_proven": False,
+        }
+
+        self.context.set_shared_data("browser_workflow_graph", graph)
+        self.context.set_shared_data("browser_workflow_summary", summary)
+
+        # Request bodies were needed only for the earlier adaptive pass.
+        self.context.clear_browser_replay_forms()
+        self.logger.info("Browser workflow reconstruction summary: %s", summary)

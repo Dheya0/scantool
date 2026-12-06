@@ -683,6 +683,13 @@ class EthicalSecurityScannerV7:
                     active_modules.append(adaptive_cls)
                     self.logger.info("AdaptiveBehaviorModule enabled for bounded response-differential discovery.")
 
+            # Reconstruct passive browser/API sequences after all detection phases.
+            if self.options.get("browser_workflow_analysis", True):
+                workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
+                if workflow_cls is not None and workflow_cls not in active_modules:
+                    active_modules.append(workflow_cls)
+                    self.logger.info("BrowserWorkflowAnalysisModule enabled for passive multi-step workflow reconstruction.")
+
             phases = {1: [], 2: [], 3: [], 4: [], 5: []}
             for cls in active_modules:
                 phase = getattr(cls, "PHASE", 4)

@@ -15,6 +15,7 @@ class FakeCrawlerContext:
             "forms_found": [],
             "apis_found": set(),
         }
+        self._browser_replay_forms = []
 
     def get_shared_data(self, key, default=None):
         return self.shared.get(key, default)
@@ -24,6 +25,20 @@ class FakeCrawlerContext:
 
     def is_in_scope(self, url):
         return url.startswith("https://app.example.test/")
+
+    @property
+    def browser_replay_forms(self):
+        return list(self._browser_replay_forms)
+
+    def add_browser_replay_form(self, form):
+        if any(
+            item.get("url") == form.get("url")
+            and item.get("method") == form.get("method")
+            for item in self._browser_replay_forms
+        ):
+            return False
+        self._browser_replay_forms.append(form)
+        return True
 
 
 class FakeBrowserDriver:
@@ -46,6 +61,8 @@ def make_crawler(shared=None):
     crawler.forms_found = crawler.context.get_shared_data("forms_found", [])
     crawler.apis_found = crawler.context.get_shared_data("apis_found", set())
     crawler._is_valid_target = crawler.context.is_in_scope
+    crawler._browser_inflight_requests = {}
+    crawler._browser_observation_sequence = 0
     crawler._normalize_url = lambda value, _base: value
     return crawler
 
@@ -89,12 +106,15 @@ def test_captures_scoped_xhr_json_request_and_correlated_response():
     assert form["source"] == "browser_network"
     assert form["content_type"] == "json"
     assert {item["name"] for item in form["inputs"]} == {"filter.term", "page"}
-    assert form["body_template"] == {"filter": {"term": "books"}, "page": 2}
+    assert "body_template" not in form
+    assert all("value" not in item for item in form["inputs"])
+    assert crawler.context.browser_replay_forms[0]["body_template"] == {"filter": {"term": "books"}, "page": 2}
 
     adaptive = AdaptiveBehaviorModule.__new__(AdaptiveBehaviorModule)
     adaptive.context = SimpleNamespace(
         get_shared_data=crawler.context.get_shared_data,
         options={},
+        browser_replay_forms=crawler.context.browser_replay_forms,
     )
     points = adaptive._collect_injection_points()
     browser_points = [item for item in points if item["context"].get("source") == "browser_network"]
@@ -122,7 +142,10 @@ def test_captures_urlencoded_body_inputs():
 
     form = crawler.forms_found[0]
     assert form["content_type"] == "form"
-    assert {(field["name"], field["value"]) for field in form["inputs"]} == {
+    assert {field["name"] for field in form["inputs"]} == {"theme", "items_per_page"}
+    assert all("value" not in field for field in form["inputs"])
+    transient = crawler.context.browser_replay_forms[0]
+    assert {(field["name"], field["value"]) for field in transient["inputs"]} == {
         ("theme", "dark"),
         ("items_per_page", "25"),
     }
@@ -147,6 +170,7 @@ def test_sensitive_body_is_not_retained_as_a_browser_replay_form():
     crawler._extract_network_logs(driver, "https://app.example.test/")
 
     assert crawler.forms_found == []
+    assert crawler.context.browser_replay_forms == []
     assert crawler.context.shared["browser_network_observations"][0]["url"].endswith("/api/login")
 
 
@@ -205,3 +229,50 @@ def test_adaptive_probe_evidence_does_not_echo_application_values():
     assert label["length"] > 0
     assert "private-customer-identifier" not in json.dumps(label)
     assert len(label["sha256"]) == 64
+
+
+def test_correlates_response_events_across_separate_performance_log_drains():
+    crawler = make_crawler()
+    first = FakeBrowserDriver([{
+        "method": "Network.requestWillBeSent",
+        "params": {
+            "requestId": "cross-batch-1",
+            "type": "Fetch",
+            "timestamp": 100.5,
+            "frameId": "frame-main",
+            "loaderId": "loader-main",
+            "documentURL": "https://app.example.test/profile?access_token=topsecret",
+            "initiator": {"type": "script"},
+            "request": {
+                "url": "https://app.example.test/api/profile?email=private%40example.test&view=full",
+                "method": "GET",
+                "headers": {},
+            },
+        },
+    }])
+    crawler._extract_network_logs(first, "https://app.example.test/")
+
+    second = FakeBrowserDriver([
+        {
+            "method": "Network.responseReceived",
+            "params": {
+                "requestId": "cross-batch-1",
+                "response": {"status": 206, "mimeType": "application/json", "fromServiceWorker": False},
+            },
+        },
+        {
+            "method": "Network.loadingFinished",
+            "params": {"requestId": "cross-batch-1", "encodedDataLength": 321},
+        },
+    ])
+    crawler._extract_network_logs(second, "https://app.example.test/")
+
+    observation = crawler.context.shared["browser_network_observations"][0]
+    assert observation["response_status"] == 206
+    assert observation["loading_finished"] is True
+    assert observation["encoded_data_length"] == 321
+    assert observation["sequence_index"] == 1
+    assert "access_token=%5BREDACTED%5D" in observation["source_page"]
+    assert "email=%5BREDACTED%5D" in observation["url"]
+    assert "private%40example.test" not in str(crawler.context.shared)
+    assert "topsecret" not in str(crawler.context.shared)

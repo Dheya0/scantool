@@ -44,3 +44,14 @@ For JSON and URL-encoded request bodies, bounded primitive fields are converted 
 The crawler also takes read-only DOM structure snapshots before and after its existing scroll pass. It records changed structural features and a digest of visible text, not the page text or input values. It does not click controls, submit forms, or trigger purchase/delete/transfer actions.
 
 These browser-derived fields flow into the same adaptive behavioral module. Stateful methods remain skipped unless the operator explicitly enables them; observations themselves are passive. Probe values in findings are represented by type, byte length, and SHA-256 digest, not echoed from application data.
+
+
+## Multi-step browser workflow reconstruction (third increment)
+
+The scanner now correlates CDP request, response, loading-finished, and loading-failed events across performance-log drains. Each observation records a bounded sequence index, source document, frame/loader context, initiator type, endpoint, method, response status, and completion/failure state. Redirect hops are retained as distinct ordered observations.
+
+A Phase 5 analysis module groups observations into document-scoped flows, constructs endpoint inventories and observed-order edges, maps DOM structural transitions to page routes, and inventories state-changing endpoints. Edges are labelled **observed order only**; concurrent XHR/Fetch operations and asynchronous execution mean order does not prove a causal dependency.
+
+This phase is passive: it issues no requests, submits no forms, and never invokes POST/PUT/PATCH/DELETE. Response-status variation is reported as a review clue, not a vulnerability finding. State-changing endpoints are inventoried for an explicitly authorized workflow test phase.
+
+Browser request bodies required by the earlier adaptive pass are kept in worker memory, separate from persisted scan results. The final workflow phase clears that transient store before the final result snapshot. Persisted browser forms contain field names/types and route metadata only; sensitive query values are redacted, authentication-like request bodies are excluded, and report evidence stores no raw browser body values.

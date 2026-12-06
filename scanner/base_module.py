@@ -127,8 +127,14 @@ class ScannerModule:
                     "context": {"params": params, "inputs": []},
                 })
 
-        # 2. HTML forms and typed API operations created by OpenAPI/Swagger discovery.
-        for form in list(self.context.get_shared_data("forms_found", []) or []):
+        # 2. HTML/OpenAPI metadata plus browser request bodies held only in worker memory.
+        persisted_forms = list(self.context.get_shared_data("forms_found", []) or [])
+        public_forms = [
+            item for item in persisted_forms
+            if not (isinstance(item, dict) and item.get("source") == "browser_network")
+        ]
+        transient_browser_forms = list(getattr(self.context, "browser_replay_forms", []) or [])
+        for form in public_forms + transient_browser_forms:
             if not isinstance(form, dict) or not form.get("url"):
                 continue
             method = str(form.get("method", "get")).lower()
