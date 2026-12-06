@@ -24,6 +24,11 @@ class ScanProgressManager {
             statRequests: document.getElementById('stat-requests'),
             statVulns: document.getElementById('stat-vulns'),
             statErrors: document.getElementById('stat-errors'),
+            statBlocked: document.getElementById('stat-blocked'),
+            statModuleSummary: document.getElementById('stat-module-summary'),
+            networkBudgetBar: document.getElementById('network-budget-bar'),
+            networkBudgetText: document.getElementById('network-budget-text'),
+            resourceBudgetAlert: document.getElementById('resource-budget-alert'),
             abortBtn: document.getElementById('btn-abort-scan')
         };
 
@@ -65,10 +70,47 @@ class ScanProgressManager {
         this.elements.progressText.textContent = `${progress}%`;
         this.elements.phaseTop.textContent = (data.phase || 'SCANNING').toUpperCase();
 
-        // 2. تحديث العدادات
-        this.elements.statRequests.textContent = data.live_stats?.requests_made || 0;
-        this.elements.statVulns.textContent = data.live_stats?.vulnerabilities_found || 0;
-        this.elements.statErrors.textContent = data.live_stats?.errors_encountered || 0;
+        // 2. Update request, finding, error and module health counters.
+        const live = data.live_stats || {};
+        const numeric = (value) => {
+            const parsed = Number(value);
+            return Number.isFinite(parsed) ? parsed : 0;
+        };
+        const operations = numeric(live.network_operations);
+        const operationLimit = numeric(live.max_network_operations);
+        const blocked = numeric(live.requests_blocked);
+        const completed = numeric(live.modules_completed);
+        const active = numeric(live.modules_active);
+        const failed = numeric(live.modules_failed);
+
+        this.elements.statRequests.textContent = numeric(live.requests_made).toLocaleString();
+        this.elements.statVulns.textContent = numeric(live.vulnerabilities_found).toLocaleString();
+        this.elements.statErrors.textContent = numeric(live.errors_encountered).toLocaleString();
+        this.elements.statBlocked.textContent = blocked.toLocaleString();
+        this.elements.statModuleSummary.textContent = `${completed} / ${active} / ${failed}`;
+        this.elements.networkBudgetText.textContent = `${operations.toLocaleString()} / ${operationLimit.toLocaleString()}`;
+
+        const budgetPercent = operationLimit > 0
+            ? Math.min(100, Math.round((operations / operationLimit) * 100))
+            : 0;
+        this.elements.networkBudgetBar.style.width = `${budgetPercent}%`;
+        this.elements.networkBudgetBar.setAttribute('aria-valuenow', String(budgetPercent));
+
+        const budgetReason = String(live.resource_budget_exhausted || '');
+        if (budgetReason) {
+            const reasonLabels = {
+                network_operations: 'Network operation limit reached. No additional target requests are allowed.',
+                wall_clock: 'Maximum scan duration reached. The engine is preserving collected results.'
+            };
+            this.elements.resourceBudgetAlert.textContent =
+                reasonLabels[budgetReason] || 'A scan resource limit was reached.';
+            this.elements.resourceBudgetAlert.hidden = false;
+            this.elements.networkBudgetBar.classList.add('bg-warning');
+        } else {
+            this.elements.resourceBudgetAlert.textContent = '';
+            this.elements.resourceBudgetAlert.hidden = true;
+            this.elements.networkBudgetBar.classList.remove('bg-warning');
+        }
 
         // 3. تحديث الوقت المنقضي
         const seconds = Math.floor((Date.now() - this.startTime) / 1000);
