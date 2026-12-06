@@ -139,8 +139,9 @@ class RequestSmugglingModule(ScannerModule):
         """Connect to the validated numeric IP while preserving the original TLS SNI."""
         if not self.context.consume_network_operation("request_smuggling_tcp"):
             return b''
+        socket_timeout = max(0.05, min(self.SOCKET_TIMEOUT, self.context.remaining_scan_seconds))
         try:
-            sock = socket.create_connection((connect_ip, port), timeout=self.SOCKET_TIMEOUT)
+            sock = socket.create_connection((connect_ip, port), timeout=socket_timeout)
             if scheme == 'https':
                 context = ssl.create_default_context()
                 sock = context.wrap_socket(sock, server_hostname=server_hostname)
@@ -150,9 +151,9 @@ class RequestSmugglingModule(ScannerModule):
 
         received = b''
         try:
-            sock.settimeout(self.SOCKET_TIMEOUT)
+            sock.settimeout(socket_timeout)
             sock.sendall(raw_request)
-            deadline = time.time() + self.SOCKET_TIMEOUT
+            deadline = time.time() + socket_timeout
             while time.time() < deadline and len(received) < self.MAX_READ:
                 try:
                     chunk = sock.recv(1024)
