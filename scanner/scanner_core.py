@@ -5,7 +5,7 @@ import os
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
@@ -813,12 +813,27 @@ class EthicalSecurityScannerV7:
             if phase_timeout <= 0:
                 self._check_resource_time_budget()
                 raise FuturesTimeoutError("Scan wall-clock budget exhausted.")
-            for future in as_completed(futures, timeout=phase_timeout):
+            pending = set(futures)
+            phase_deadline = time.monotonic() + phase_timeout
+            while pending:
                 if self._check_if_aborted():
-                    self.logger.warning("Cancellation requested during phase %s.", phase_name)
+                    self.logger.warning("Cancellation or resource limit requested during phase %s.", phase_name)
                     break
-                # _execute_module contains its own exception boundary.
-                future.result()
+
+                remaining = phase_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FuturesTimeoutError("Module phase timeout expired.")
+
+                # Poll instead of blocking until the next completed future so
+                # user aborts and CPU/RSS watchdog signals are observed promptly.
+                completed, pending = wait(
+                    pending,
+                    timeout=min(0.25, remaining),
+                    return_when=FIRST_COMPLETED,
+                )
+                for future in completed:
+                    # _execute_module contains its own exception boundary.
+                    future.result()
         except FuturesTimeoutError as exc:
             if self.remaining_scan_seconds() <= 0:
                 self._check_resource_time_budget()
