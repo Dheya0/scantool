@@ -80,3 +80,43 @@ def test_port_scan_rejects_invalid_port_values(monkeypatch, value):
             "authorize_port_scan": "on",
             "scope_ports": value,
         })
+
+
+def test_production_honors_https_from_one_configured_reverse_proxy(monkeypatch, tmp_path):
+    from scanner import create_app
+
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "trusted-proxy-test-secret-" + ("X" * 32))
+    monkeypatch.setenv("SCANNER_FORCE_HTTPS", "1")
+    monkeypatch.setenv("SCANNER_TRUST_PROXY", "1")
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "proxy-trusted.sqlite"))
+
+    app = create_app()
+    response = app.test_client().get(
+        "/",
+        base_url="http://localhost",
+        headers={"X-Forwarded-Proto": "https"},
+    )
+
+    assert response.status_code == 200
+
+
+def test_untrusted_forwarded_https_header_does_not_disable_redirect(monkeypatch, tmp_path):
+    from scanner import create_app
+
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "untrusted-proxy-test-secret-" + ("X" * 32))
+    monkeypatch.setenv("SCANNER_FORCE_HTTPS", "1")
+    monkeypatch.setenv("SCANNER_TRUST_PROXY", "0")
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "proxy-untrusted.sqlite"))
+
+    app = create_app()
+    response = app.test_client().get(
+        "/",
+        base_url="http://localhost",
+        headers={"X-Forwarded-Proto": "https"},
+    )
+
+    assert response.status_code in (301, 302, 307, 308)
