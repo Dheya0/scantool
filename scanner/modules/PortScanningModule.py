@@ -34,9 +34,11 @@ class PortScanningModule(ScannerModule):
         if not self.context.consume_network_operation("port_scan_tcp"):
             return None
         try:
+            remaining = self.context.remaining_scan_seconds
+            connect_timeout = max(0.05, min(self.timeout, remaining))
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(target_ip, port),
-                timeout=self.timeout
+                timeout=connect_timeout
             )
             writer.close()
             await writer.wait_closed()
