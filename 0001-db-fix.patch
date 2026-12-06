@@ -1,0 +1,200 @@
+From 75e968cf51bda7a5fc5e590c7f0874bf206e2ee6 Mon Sep 17 00:00:00 2001
+From: dheya <78270168+Dheya0@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 08:55:58 +0000
+Subject: [PATCH] =?UTF-8?q?[=D8=A5=D8=B5=D9=84=D8=A7=D8=AD=20=D9=82=D8=A7?=
+ =?UTF-8?q?=D8=B9=D8=AF=D8=A9=20=D8=A7=D9=84=D8=A8=D9=8A=D8=A7=D9=86=D8=A7?=
+ =?UTF-8?q?=D8=AA]=20=D8=AD=D9=84=20=D8=AE=D8=B7=D8=A3=D9=8A=20=D8=A7?=
+ =?UTF-8?q?=D9=84=D8=A5=D9=82=D9=84=D8=A7=D8=B9:=20no=20such=20table:=20us?=
+ =?UTF-8?q?er=20+=20Could=20not=20parse=20SQLAlchemy=20URL?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- _resolve_database_uri: قيمة DATABASE_URL الفارغة/البيضاء تُعامل كغير مضبوطة، والرابط التالف أو بمحرك غير موجود يسقط إلى SQLite الافتراضية (instance/scanner_app.db) مع تحذير بدل انهيار db.init_app
+- _ensure_database_tables: إنشاء كل الجداول تلقائياً عند أول تشغيل + ختم Alembic برأس السلسلة
+- أمر جديد: flask --app run init-db
+- .env.example + README: توثيق السلوك الجديد
+
+اختُبر: 7/7 سيناريوهات + 18 pytest + إقلاع فعلي HTTP 200 على /register
+---
+ .env.example        |  9 ++++--
+ README.md           |  9 +++---
+ scanner/__init__.py | 78 +++++++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 88 insertions(+), 8 deletions(-)
+
+diff --git a/.env.example b/.env.example
+index b5dc70b..04f33d4 100644
+--- a/.env.example
++++ b/.env.example
+@@ -9,8 +9,13 @@ FLASK_SECRET_KEY=change-me-to-a-long-random-string
+ FLASK_ENV=development
+ FLASK_RUN_HOST=127.0.0.1
+ FLASK_RUN_PORT=5003
+-# SQLAlchemy connection (defaults to instance/scanner_app.db when unset)
+-#DATABASE_URL=
++# --- Database ---
++# اتركه غير مضبوط لاستخدام SQLite الافتراضية (instance/scanner_app.db) —
++# الجداول تُنشأ تلقائياً في أول تشغيل.
++# (قبل الإصلاح كان هذا السطر بقيمة فارغة يمرر DATABASE_URL="" فينهار التطبيق)
++# DATABASE_URL=sqlite:///instance/scanner_app.db
++# DATABASE_URL=postgresql://user:pass@localhost/scantool
++# AUTO_CREATE_TABLES=1  # اضبطه 0 إن كنت تدير المخطط بـ Alembic بنفسك
+ 
+ # --- External security intelligence APIs ---
+ NVD_API_KEY=
+diff --git a/README.md b/README.md
+index c7ab8ba..a3466a5 100644
+--- a/README.md
++++ b/README.md
+@@ -45,11 +45,12 @@ python run.py                                       # http://127.0.0.1:5003
+ docker compose up --build       # يرفع التطبيق + Redis معًا
+ ```
+ 
+-### 3) قاعدة البيانات (migrations)
++### 3) قاعدة البيانات (تُنشأ تلقائيًا)
+ 
+-```bash
+-flask --app run.py db upgrade     # ينشئ جداول user/scan/vulnerability
+-```
++أول تشغيل لـ `python run.py` ينشئ كل الجداول تلقائيًا في `instance/scanner_app.db` (SQLite) —
++لا حاجة لأي أمر إضافي، وقيمة `DATABASE_URL` الفارغة أو التالفة تسقط بأمان إلى هذا الافتراضي.
++للإنشاء اليدوي: `flask --app run.py init-db`، وللنشرات المُدارة بـ Alembic: `flask --app run.py db upgrade`
++(تعطيل الإنشاء التلقائي: `AUTO_CREATE_TABLES=0`).
+ 
+ </div>
+ 
+diff --git a/scanner/__init__.py b/scanner/__init__.py
+index 5327a6a..af7d055 100644
+--- a/scanner/__init__.py
++++ b/scanner/__init__.py
+@@ -3,7 +3,9 @@
+ import logging
+ import os
+ from datetime import datetime
++from pathlib import Path
+ from scanner import utils
++import click
+ import redis
+ from authlib.integrations.flask_client import OAuth
+ from dotenv import load_dotenv
+@@ -16,6 +18,8 @@ from flask_migrate import Migrate
+ from flask_sqlalchemy import SQLAlchemy
+ from flask_talisman import Talisman
+ from flask_wtf.csrf import CSRFProtect
++from sqlalchemy import inspect as sa_inspect
++from sqlalchemy.engine import make_url
+ 
+ # --- 1. Load Environment Variables ---
+ load_dotenv()
+@@ -57,6 +61,8 @@ def create_app():
+     _load_configuration(app)
+     _initialize_extensions(app)
+     _register_app_components(app)
++    # [إصلاح 2026-12 — خطأ "no such table: user"] إنشاء الجداول تلقائياً في أول تشغيل
++    _ensure_database_tables(app)
+     _recover_orphaned_scans(app)
+     app.jinja_env.filters['datetime'] = utils.format_datetime_filter
+     # Final security check before returning the app instance.
+@@ -75,6 +81,35 @@ def create_app():
+ #                            Helper Functions
+ # ========================================================================
+ 
++def _resolve_database_uri(app: Flask) -> str:
++    """[إصلاح 2026-12 — خطأ "Could not parse SQLAlchemy URL"] رابط لا يقتل التطبيق عند الإقلاع.
++
++    كان سطر DATABASE_URL= (قيمة فارغة، كما في .env.example القديم) يجعل
++    os.getenv('DATABASE_URL', default) يعيد سلسلة فارغة بدل الافتراضي — لأن
++    المتغير "مضبوط" ولو بقيمة فارغة — فتنهار db.init_app فوراً. الآن:
++    القيمة الفارغة/البيضاء تُعامل كغير مضبوطة، والرابط التالف يسقط إلى
++    SQLite الافتراضية مع تحذير واضح بدل قتل التشغيل.
++    """
++    default_uri = 'sqlite:///' + Path(app.instance_path, 'scanner_app.db').as_posix()
++
++    raw = (os.getenv('DATABASE_URL') or '').strip()
++    if not raw:
++        return default_uri
++
++    if raw.startswith('postgres://'):  # صيغة قديمة يرفضها SQLAlchemy 2.x
++        raw = 'postgresql://' + raw[len('postgres://'):]
++
++    try:
++        # تحليل نحوي + قابلية تحميل المحرك (dialect): روابط مثل file:/... تعبر
++        # make_url لكنها تنفجر عند أول استعلام فعلي — تُسقط الآن للأسفل بأمان.
++        make_url(raw).get_dialect()
++        return raw
++    except Exception as exc:
++        app.logger.warning('Invalid DATABASE_URL %r -- falling back to default %s (%s)',
++                           raw, default_uri, exc)
++        return default_uri
++
++
+ def _load_configuration(app: Flask):
+     """Loads configuration from environment variables and mappings into the Flask app."""
+     os.makedirs(app.instance_path, exist_ok=True)  # Ensure instance folder exists
+@@ -83,8 +118,7 @@ def _load_configuration(app: Flask):
+ 
+     app.config.from_mapping(
+         SECRET_KEY=os.getenv('FLASK_SECRET_KEY', 'a-super-secret-key-for-development'),
+-        SQLALCHEMY_DATABASE_URI=os.getenv('DATABASE_URL',
+-                                          f"sqlite:///{os.path.join(app.instance_path, 'scanner_app.db')}"),
++        SQLALCHEMY_DATABASE_URI=_resolve_database_uri(app),
+         SQLALCHEMY_TRACK_MODIFICATIONS=False,
+         TEMPLATES_AUTO_RELOAD=not is_production,
+ 
+@@ -221,6 +255,13 @@ def _register_app_components(app: Flask):
+         csrf.exempt(api_bp)
+         app.register_blueprint(api_bp)
+ 
++        # [إصلاح 2026-12] أمر صريح لتهيئة القاعدة يدوياً: flask --app run init-db
++        @app.cli.command('init-db')
++        def init_db_command():
++            """إنشاء جداول قاعدة البيانات من النماذج (آمن للتكرار)."""
++            db.create_all()
++            click.echo('Database tables created/verified.')
++
+         # Set up the user loader for Flask-Login
+         @login_manager.user_loader
+         def load_user(user_id):
+@@ -230,6 +271,39 @@ def _register_app_components(app: Flask):
+                 return None
+ 
+ 
++def _ensure_database_tables(app: Flask):
++    """[إصلاح 2026-12 — خطأ "no such table: user"] إنشاء الجداول تلقائياً في أول تشغيل.
++
++    لم يكن في المستودع أي create_all ولا إرشاد لتنفيذ flask db upgrade، فأي
++    clone جديد كان ينهار عند أول تسجيل حساب. الآن: إن كان جدول user غير
++    موجود (قاعدة فارغة) تُنشأ كل الجداول من النماذج ويُختم أليكُمبيك برأس
++    سلسلة الترحيلات حتى يبقى flask db upgrade صالحاً بعدها. القاعدة المُدارة
++    بـ Alembic (يوجد جدول alembic_version) لا تُلمس، والسلوك كله يُعطَّل
++    بـ AUTO_CREATE_TABLES=0.
++    """
++    if (os.getenv('AUTO_CREATE_TABLES', '1').strip().lower() in ('0', 'false', 'no')):
++        return
++    try:
++        with app.app_context():
++            inspector = sa_inspect(db.engine)
++            if inspector.has_table('user'):
++                return
++            if inspector.has_table('alembic_version'):
++                app.logger.info('Alembic-managed database detected -- auto-create skipped '
++                                '(run: flask db upgrade).')
++                return
++            db.create_all()
++            app.logger.info('First run: database tables created at %s',
++                            app.config['SQLALCHEMY_DATABASE_URI'])
++            try:
++                from flask_migrate import stamp
++                stamp()  # ختم برأس السلسلة كي لا تتعارض الترقيات مستقبلاً
++            except Exception as exc:
++                app.logger.debug('Alembic stamp skipped: %s', exc)
++    except Exception as exc:
++        app.logger.warning('Auto table creation skipped: %s', exc)
++
++
+ def _recover_orphaned_scans(app: Flask):
+     """
+     [فحص 2026-12 — نتيجة H9] عند بدء التشغيل: أي فحص عالق في running/queued من
+-- 
+2.47.3
+

@@ -3,7 +3,9 @@
 import logging
 import os
 from datetime import datetime
+from pathlib import Path
 from scanner import utils
+import click
 import redis
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
@@ -16,6 +18,8 @@ from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from flask_talisman import Talisman
 from flask_wtf.csrf import CSRFProtect
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.engine import make_url
 
 # --- 1. Load Environment Variables ---
 load_dotenv()
@@ -57,6 +61,8 @@ def create_app():
     _load_configuration(app)
     _initialize_extensions(app)
     _register_app_components(app)
+    # [إصلاح 2026-12 — خطأ "no such table: user"] إنشاء الجداول تلقائياً في أول تشغيل
+    _ensure_database_tables(app)
     _recover_orphaned_scans(app)
     app.jinja_env.filters['datetime'] = utils.format_datetime_filter
     # Final security check before returning the app instance.
@@ -75,6 +81,35 @@ def create_app():
 #                            Helper Functions
 # ========================================================================
 
+def _resolve_database_uri(app: Flask) -> str:
+    """[إصلاح 2026-12 — خطأ "Could not parse SQLAlchemy URL"] رابط لا يقتل التطبيق عند الإقلاع.
+
+    كان سطر DATABASE_URL= (قيمة فارغة، كما في .env.example القديم) يجعل
+    os.getenv('DATABASE_URL', default) يعيد سلسلة فارغة بدل الافتراضي — لأن
+    المتغير "مضبوط" ولو بقيمة فارغة — فتنهار db.init_app فوراً. الآن:
+    القيمة الفارغة/البيضاء تُعامل كغير مضبوطة، والرابط التالف يسقط إلى
+    SQLite الافتراضية مع تحذير واضح بدل قتل التشغيل.
+    """
+    default_uri = 'sqlite:///' + Path(app.instance_path, 'scanner_app.db').as_posix()
+
+    raw = (os.getenv('DATABASE_URL') or '').strip()
+    if not raw:
+        return default_uri
+
+    if raw.startswith('postgres://'):  # صيغة قديمة يرفضها SQLAlchemy 2.x
+        raw = 'postgresql://' + raw[len('postgres://'):]
+
+    try:
+        # تحليل نحوي + قابلية تحميل المحرك (dialect): روابط مثل file:/... تعبر
+        # make_url لكنها تنفجر عند أول استعلام فعلي — تُسقط الآن للأسفل بأمان.
+        make_url(raw).get_dialect()
+        return raw
+    except Exception as exc:
+        app.logger.warning('Invalid DATABASE_URL %r -- falling back to default %s (%s)',
+                           raw, default_uri, exc)
+        return default_uri
+
+
 def _load_configuration(app: Flask):
     """Loads configuration from environment variables and mappings into the Flask app."""
     os.makedirs(app.instance_path, exist_ok=True)  # Ensure instance folder exists
@@ -83,8 +118,7 @@ def _load_configuration(app: Flask):
 
     app.config.from_mapping(
         SECRET_KEY=os.getenv('FLASK_SECRET_KEY', 'a-super-secret-key-for-development'),
-        SQLALCHEMY_DATABASE_URI=os.getenv('DATABASE_URL',
-                                          f"sqlite:///{os.path.join(app.instance_path, 'scanner_app.db')}"),
+        SQLALCHEMY_DATABASE_URI=_resolve_database_uri(app),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         TEMPLATES_AUTO_RELOAD=not is_production,
 
@@ -221,6 +255,13 @@ def _register_app_components(app: Flask):
         csrf.exempt(api_bp)
         app.register_blueprint(api_bp)
 
+        # [إصلاح 2026-12] أمر صريح لتهيئة القاعدة يدوياً: flask --app run init-db
+        @app.cli.command('init-db')
+        def init_db_command():
+            """إنشاء جداول قاعدة البيانات من النماذج (آمن للتكرار)."""
+            db.create_all()
+            click.echo('Database tables created/verified.')
+
         # Set up the user loader for Flask-Login
         @login_manager.user_loader
         def load_user(user_id):
@@ -228,6 +269,39 @@ def _register_app_components(app: Flask):
                 return db.session.get(models.User, int(user_id))
             except (ValueError, TypeError):
                 return None
+
+
+def _ensure_database_tables(app: Flask):
+    """[إصلاح 2026-12 — خطأ "no such table: user"] إنشاء الجداول تلقائياً في أول تشغيل.
+
+    لم يكن في المستودع أي create_all ولا إرشاد لتنفيذ flask db upgrade، فأي
+    clone جديد كان ينهار عند أول تسجيل حساب. الآن: إن كان جدول user غير
+    موجود (قاعدة فارغة) تُنشأ كل الجداول من النماذج ويُختم أليكُمبيك برأس
+    سلسلة الترحيلات حتى يبقى flask db upgrade صالحاً بعدها. القاعدة المُدارة
+    بـ Alembic (يوجد جدول alembic_version) لا تُلمس، والسلوك كله يُعطَّل
+    بـ AUTO_CREATE_TABLES=0.
+    """
+    if (os.getenv('AUTO_CREATE_TABLES', '1').strip().lower() in ('0', 'false', 'no')):
+        return
+    try:
+        with app.app_context():
+            inspector = sa_inspect(db.engine)
+            if inspector.has_table('user'):
+                return
+            if inspector.has_table('alembic_version'):
+                app.logger.info('Alembic-managed database detected -- auto-create skipped '
+                                '(run: flask db upgrade).')
+                return
+            db.create_all()
+            app.logger.info('First run: database tables created at %s',
+                            app.config['SQLALCHEMY_DATABASE_URI'])
+            try:
+                from flask_migrate import stamp
+                stamp()  # ختم برأس السلسلة كي لا تتعارض الترقيات مستقبلاً
+            except Exception as exc:
+                app.logger.debug('Alembic stamp skipped: %s', exc)
+    except Exception as exc:
+        app.logger.warning('Auto table creation skipped: %s', exc)
 
 
 def _recover_orphaned_scans(app: Flask):
