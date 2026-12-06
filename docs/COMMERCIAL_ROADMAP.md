@@ -55,8 +55,9 @@ The goal is a safe, evidence-driven web application security assessment platform
 - [x] Add a Redis-backed RQ enqueue/cancel integration test with encrypted payload storage and scan-id-only job arguments.
 - [x] Execute the real `run_scan_job` entry point using RQ `SimpleWorker` against real Redis and PostgreSQL; verify decryption, result persistence, final status, and payload cleanup.
 - [x] Test orphaned-worker reconciliation against real Redis/PostgreSQL, preserving the partial report and deleting its orphaned encrypted payload.
-- [ ] Run the separate `rq worker` container through a full Compose deployment and verify Web/API enqueue, live polling, cancellation, and PostgreSQL result persistence end to end.
-- [ ] Run and verify the complete Docker Compose stack; this environment has validated CI, not a live Compose deployment.
+- [ ] Run an end-to-end scan through the separate `rq worker` container and verify Web/API enqueue, live polling, cancellation, and PostgreSQL result persistence end to end.
+- [x] Build and start the full Docker Compose stack in CI; verify Web health, run `flask db current`, verify the RQ worker is registered in Redis, and tear down all containers/volumes.
+- [x] Bind the Compose Web port to loopback and default production HTTPS enforcement on; support exactly one explicitly trusted TLS reverse-proxy hop via `ProxyFix`.
 - [ ] Prove egress controls at the container/network firewall boundary, including DNS rebinding and all supported socket/browser paths.
 - [ ] Configure and independently validate a real scope-enforcing browser egress proxy; the current Selenium gate trusts the operator's proxy declaration and does not itself prove proxy enforcement.
 - [x] Add hard per-scan total network-operation and wall-clock budgets, plus per-service CPU/memory/PID ceilings in Compose.
@@ -71,16 +72,17 @@ The goal is a safe, evidence-driven web application security assessment platform
 
 ### Phase 1 verification evidence
 
-The latest verified GitHub Actions run for commit `f244557841996490c277d46d9e40e4dac6aa8e2c` completed successfully on Python 3.12:
+The latest verified GitHub Actions run for commit `563e781b4957e98667489c0c70616446e3c85a6f` completed successfully on Python 3.12:
 
 - Python compile check: passed.
 - Docker Compose configuration validation: passed.
-- Automated tests: **80 passed, 0 failed**.
+- Automated tests: **81 passed, 0 failed**.
 - Flask Application Factory smoke check: passed.
+- Full Docker Compose stack smoke: passed; Web service responded, database migrations were queryable, and the RQ worker was registered in Redis.
 
 The suite covers DNS/IP pinning, host/port scope, per-port authorization, actual local HTTP transport, redirect accounting, crawler/TLS/raw-socket budget refusal, hard-capped network and duration budgets, encrypted RQ payloads, real Redis/PostgreSQL worker-task execution through `SimpleWorker`, orphan recovery, partial-report preservation, production-secret policy, account-security regressions, and safe scan-log rendering.
 
-The RQ worker task is tested against real Redis and PostgreSQL, but it is invoked through `SimpleWorker` in CI. A full separate Worker container lifecycle through Docker Compose has not yet been run. CI validates Compose syntax/configuration only; it does not prove container startup, live network-firewall enforcement, or browser subresource isolation. The full module benchmark and worker crash/restart test remain outstanding.
+The RQ worker task is tested against real Redis and PostgreSQL, but it is invoked through `SimpleWorker` in CI. The full Compose services have been built and started in CI, including a separate Worker container. The smoke test verifies Worker registration, not execution of an end-to-end customer scan through that separate process. CI does not prove live network-firewall enforcement or browser subresource isolation. The full module benchmark and worker crash/restart test remain outstanding.
 
 ## Phase 2 — Discovery and crawling
 
