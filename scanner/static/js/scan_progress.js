@@ -90,24 +90,31 @@ class ScanProgressManager {
         const div = document.createElement('div');
         div.className = 'log-line animate-fade';
 
-        // استخراج الوقت إن وجد
-        let cleanText = rawText;
-        let timeSpan = '';
-        const timeMatch = rawText.match(/^\[(.*?)\]/);
+        // Log lines can contain target-controlled URLs, headers or response snippets.
+        // Never inject them with innerHTML; render every byte as text.
+        const safeText = String(rawText ?? '');
+        const timeMatch = safeText.match(/^\[(.*?)\]/);
+        let cleanText = safeText;
 
         if (timeMatch) {
-            timeSpan = `<span class="timestamp">${timeMatch[0]}</span>`;
-            cleanText = rawText.substring(timeMatch[0].length).trim();
+            const timeSpan = document.createElement('span');
+            timeSpan.className = 'timestamp';
+            timeSpan.textContent = timeMatch[0];
+            div.appendChild(timeSpan);
+            cleanText = safeText.substring(timeMatch[0].length).trim();
         }
 
-        // تلوين ذكي حسب المحتوى
         let colorClass = 'text-light';
-        if (rawText.toLowerCase().includes('vulnerability found')) colorClass = 'text-danger fw-bold';
-        else if (rawText.toLowerCase().includes('starting phase')) colorClass = 'text-primary';
-        else if (rawText.toLowerCase().includes('finished')) colorClass = 'text-success';
-        else if (rawText.toLowerCase().includes('abort')) colorClass = 'text-warning';
+        const lowerText = safeText.toLowerCase();
+        if (lowerText.includes('vulnerability found')) colorClass = 'text-danger fw-bold';
+        else if (lowerText.includes('starting phase')) colorClass = 'text-primary';
+        else if (lowerText.includes('finished')) colorClass = 'text-success';
+        else if (lowerText.includes('abort')) colorClass = 'text-warning';
 
-        div.innerHTML = `${timeSpan} <span class="${colorClass}">${cleanText}</span>`;
+        const messageSpan = document.createElement('span');
+        messageSpan.className = colorClass;
+        messageSpan.textContent = cleanText;
+        div.appendChild(messageSpan);
         return div;
     }
 
@@ -119,7 +126,8 @@ class ScanProgressManager {
 
             // تحديث الواجهة
             const statusLabel = data.status === 'aborted' ? 'STOPPED' : data.status.toUpperCase();
-            this.elements.statusText.innerHTML = `<span class="text-warning">${statusLabel}</span>`;
+            this.elements.statusText.textContent = statusLabel;
+            this.elements.statusText.className = 'h5 fw-bold text-warning';
 
             // [تعديل] تأخير بسيط لضمان انتهاء حفظ البيانات في السيرفر
             setTimeout(() => {
