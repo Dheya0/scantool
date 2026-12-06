@@ -149,6 +149,9 @@ class UniversalCrawlerModule(ScannerModule):
                 )
                 if not self.context.consume_network_operation("browser_navigation"):
                     return
+                driver.set_page_load_timeout(
+                    max(0.05, min(30.0, self.context.remaining_scan_seconds))
+                )
                 driver.get(current_url)
                 # [إصلاح النقص 9] استخدام WebDriverWait بشكل صحيح
                 WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.TAG_NAME, 'body')))
