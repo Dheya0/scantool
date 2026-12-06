@@ -534,6 +534,10 @@ class EthicalSecurityScannerV7:
         else:
             status = "completed"
 
+        # The report JSON and the Scan.status column must agree.
+        with self.vulnerability_lock:
+            self.results["scan_stats"]["status"] = status
+
         # تجميد البيانات داخل القفل لضمان سلامتها من الضياع
         with self.vulnerability_lock:
             self.results["scan_stats"]["end_time"] = time.time()
@@ -571,12 +575,33 @@ class EthicalSecurityScannerV7:
 
         if not save_success:
             # Never advertise success when the authoritative report commit failed.
+            # Make one bounded fallback attempt with an explicit error status and
+            # preserve the latest in-memory findings for the report if the DB recovers.
             status = "error"
-            self.logger.critical(
-                "[CRITICAL] Failed to persist final scan results after 3 attempts; "
-                "the scan is marked as error in live state. Scan ID: %s",
-                self.scan_id,
-            )
+            try:
+                with self.vulnerability_lock:
+                    stats = self.results.setdefault("scan_stats", {})
+                    stats["status"] = "error"
+                    stats["persistence_error"] = "final_report_commit_failed"
+                    fallback_data_json = json.dumps(clean_for_json(self.results))
+                with self.app.app_context():
+                    db.session.query(Scan).filter_by(id=self.scan_id).update({
+                        "status": "error",
+                        "results": fallback_data_json,
+                    })
+                    db.session.commit()
+                    save_success = True
+                    self.logger.warning(
+                        "Final report persisted with error status after the original commit attempts failed."
+                    )
+            except Exception as fallback_exc:
+                with self.app.app_context():
+                    db.session.rollback()
+                self.logger.critical(
+                    "Final report persistence failed, including fallback error-state commit: %s",
+                    fallback_exc,
+                    exc_info=True,
+                )
 
         # [V8 — RBVM] Persist individual finding rows only after the report is committed.
         if save_success:
