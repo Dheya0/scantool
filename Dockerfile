@@ -30,7 +30,9 @@ USER scanner
 
 EXPOSE 5003
 
-HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
-    CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:5003/', timeout=8); sys.exit(0)" || exit 1
+# A TCP healthcheck remains valid when Talisman redirects HTTP to the
+# external TLS terminator. End-to-end HTTPS is verified at the reverse proxy.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 \
+    CMD python -c "import socket,sys; s=socket.create_connection(('127.0.0.1',5003), timeout=3); s.close(); sys.exit(0)" || exit 1
 
 CMD ["sh", "-c", "flask --app run.py db upgrade && python run.py"]
