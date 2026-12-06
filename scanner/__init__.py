@@ -386,18 +386,26 @@ def _recover_orphaned_scans(app: Flask):
                 # No RQ job, a failed/stopped job, or a finished job whose scan
                 # row was never finalized means the row is stale.
                 scan.status = "error"
-                if not scan.results:
-                    scan.results = json.dumps({
-                        "scan_id": scan.id,
-                        "target": scan.target_url,
-                        "scan_time": datetime.now(timezone.utc).isoformat(),
-                        "vulnerabilities": [],
-                        "risk_score": 0,
-                        "scan_stats": {
-                            "status": "error",
-                            "recovery_reason": "No active durable worker job was found at startup.",
-                        },
-                    })
+                recovery_reason = "No active durable worker job was found at startup."
+                try:
+                    results = json.loads(scan.results or "{}")
+                    if not isinstance(results, dict):
+                        results = {}
+                except (json.JSONDecodeError, TypeError):
+                    results = {}
+
+                results.setdefault("scan_id", scan.id)
+                results.setdefault("target", scan.target_url)
+                results.setdefault("scan_time", datetime.now(timezone.utc).isoformat())
+                results.setdefault("vulnerabilities", [])
+                results.setdefault("risk_score", 0)
+                stats = results.get("scan_stats")
+                if not isinstance(stats, dict):
+                    stats = {}
+                stats["status"] = "error"
+                stats["recovery_reason"] = recovery_reason
+                results["scan_stats"] = stats
+                scan.results = json.dumps(results, ensure_ascii=False)
                 redis_client.hset(f"scan:{scan.id}", mapping={
                     "status": "error",
                     "phase": "Recovered After Worker Interruption",
