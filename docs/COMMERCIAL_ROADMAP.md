@@ -67,33 +67,38 @@ The goal is a safe, evidence-driven web application security assessment platform
 - [ ] Add usage quotas and metering by organization/plan.
 - [x] Measure per-job process CPU time and incremental RSS, enforce per-job ceilings with cooperative cancellation, and expose the measurements in live status and the PostgreSQL report.
 - [ ] Add sub-process-level CPU/RSS accounting; the per-job monitor samples the RQ worker process itself, while Docker cgroup limits remain aggregate protection for child processes.
-- [ ] Add retry/backoff/dead-letter behavior for transient queue/worker infrastructure faults.
+- [x] Add bounded retry/backoff for transient Redis/PostgreSQL bootstrap faults before target execution starts; preserve encrypted options during retries and never automatically replay a scan after target execution begins.
+- [x] Record terminal RQ failures in `FailedJobRegistry` and reconcile them on Web startup without discarding partial reports.
+- [ ] Add operational dead-letter retention, alerting, and explicit review/requeue tooling for jobs that exhaust their bounded retries.
 - [ ] Prove that cancellation of every supported module type leaves no worker making requests or writing results after finalization.
 - [ ] Make the scan lifecycle and event persistence fully transactional/idempotent across PostgreSQL and Redis. Current snapshots and queue state are separate persistence operations.
-- [ ] Add end-to-end worker crash/restart tests to prove interrupted scans become `error` with partial results preserved and never appear completed.
+- [x] Execute a real forked RQ work-horse crash after a partial PostgreSQL commit; verify Web startup marks the scan `error`, preserves findings and counters, and deletes orphaned encrypted options. Verify recovery fails closed when an existing RQ job's status cannot be read.
 - [ ] Hash and rotate API keys; the current `User.api_key` storage model still needs a migration and lifecycle redesign.
 - [ ] Add production log redaction and retention controls for secrets, cookies, evidence, and personal data.
 
 ### Phase 1 verification evidence
 
-The latest verified GitHub Actions run is [run 47659322478](https://github.com/Dheya0/scantool/actions/runs/47659322478) for commit `ba125d14a6c65a33116839bb7a2b33f431a81455`. Both jobs completed successfully:
+The latest verified GitHub Actions run is [run 47662799512](https://github.com/Dheya0/scantool/actions/runs/47662799512) for commit `d41256730fd208045de9cdde1b526668fd5a053d`. Both jobs completed successfully:
 
 - Python 3.12 compile and application checks: passed.
-- Automated regression suite: **97 passed, 0 failed**.
+- Automated regression suite: **103 passed, 0 failed** (one expected POSIX fork warning from the real RQ work-horse crash test).
 - Docker Compose configuration validation: passed.
 - Production Docker image build on Python 3.11, including `compileall` across scanner source: passed.
 - Full Docker Compose stack: Web health, PostgreSQL migrations, Redis, and the separate RQ worker all passed.
 - Production module registry inside the Python 3.11 worker: **33 modules**, including GraphQL, Deep Discovery, JWT, Request Smuggling, Cache Poisoning, and DOM XSS.
 - Separate RQ worker health job: passed; the worker connected to PostgreSQL and Redis and returned its result.
 - End-to-end authorized scan: submitted through `POST /api/v1/scans`, executed by the separate RQ worker against a loopback-only HTTP fixture, observed through the authenticated status endpoint, and retrieved through the PostgreSQL-backed report endpoint. Final result: `completed`, **3 network operations**, **3 requests**.
-- End-to-end resource telemetry: the PostgreSQL report contained per-job CPU/RSS metrics and the configured limits. The controlled smoke scan recorded **0.035 CPU seconds** and **0.23 MB incremental peak RSS**, with limits of **600 CPU seconds** and **512 MB incremental RSS**.
+- End-to-end resource telemetry: the PostgreSQL report contained per-job CPU/RSS metrics and the configured limits. The controlled smoke scan recorded **0.033 CPU seconds** and **0.22 MB incremental peak RSS**, with limits of **600 CPU seconds** and **512 MB incremental RSS**.
 - End-to-end live cancellation: a second scan was aborted through the REST API while the worker was processing a deliberately slow request. The PostgreSQL-backed report finalized with `status=aborted`; the controlled target recorded **4 requests before cancellation finalization**, and its request count remained unchanged afterwards. The follow-on `/late` path was never requested.
+- Worker crash recovery: the test used a real forked RQ work-horse that exited abruptly after committing a partial report. A replacement Web application detected the failed job, changed both the Scan row and report status to `error`, retained the finding, risk score, and request count, and deleted the orphaned encrypted options.
+- Recovery fail-closed behavior: when RQ status inspection raised a Redis connection error, Web startup left the scan `running`, preserved its partial finding and encrypted payload, and reported a partial recovery result rather than inventing a worker failure.
+- Retry policy: a real RQ job encountered a transient pre-scan Redis/bootstrap failure, was retried once under the bounded retry policy, retained its encrypted options, and then completed. Failures after scanner execution starts are not automatically replayed.
 
-The 97-test suite covers DNS/IP pinning, host/port scope, per-port authorization, actual local HTTP transport, redirect accounting, crawler/TLS/raw-socket budget refusal, hard-capped network and duration budgets, cancellation at the central outbound-operation gate, per-job CPU/RSS sampling and enforcement, distributed token-bucket rate limits with real Redis, encrypted RQ payloads, real Redis/PostgreSQL scan-task execution through `SimpleWorker`, orphan recovery, partial-report preservation, production-secret and trusted-proxy policy, account-security regressions, the direct-network-sink inventory guard, and safe scan-log rendering.
+The 103-test suite covers DNS/IP pinning, host/port scope, per-port authorization, actual local HTTP transport, redirect accounting, crawler/TLS/raw-socket budget refusal, hard-capped network and duration budgets, cancellation at the central outbound-operation gate, per-job CPU/RSS sampling and enforcement, distributed token-bucket rate limits with real Redis, encrypted RQ payloads, real Redis/PostgreSQL scan-task execution through `SimpleWorker`, bounded transient bootstrap retries, real work-horse crash recovery, partial-report preservation, startup recovery fail-closed behavior, production-secret and trusted-proxy policy, account-security regressions, the direct-network-sink inventory guard, and safe scan-log rendering.
 
 The GraphQL dynamic-import failure on the production Python 3.11 interpreter was corrected. The Docker image now compiles scanner code using Python 3.11 at build time, and the Compose smoke test asserts that every required V8 module is present in the production worker registry.
 
-Phase 1 still remains **in progress**. Independent firewall/browser-subresource enforcement, sub-process-level per-job resource accounting, queue retry/dead-letter policy, worker crash/restart proof, and transactional consistency between PostgreSQL and Redis remain outstanding. The full detection benchmark and independent browser egress-proxy validation are not covered by the successful loopback smoke scans. Do not merge this branch to `main` or market it as commercially production-ready until the remaining gates pass.
+Phase 1 still remains **in progress**. Independent firewall/browser-subresource enforcement, a separately validated scope-enforcing browser egress proxy, sub-process-level per-job CPU/RSS accounting, a dedicated dead-letter operations process, cancellation proof across every supported module type, transactional consistency between PostgreSQL and Redis, usage metering, API-key hashing/rotation, and production log retention/redaction remain outstanding. The full detection benchmark and independent browser egress-proxy validation are not covered by the successful loopback smoke scans. Do not merge this branch to `main` or market it as commercially production-ready until the remaining gates pass.
 
 ## Phase 2 — Discovery and crawling
 
