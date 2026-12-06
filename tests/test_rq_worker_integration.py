@@ -169,3 +169,94 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
         raw_connection.close()
         monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
         monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
+
+
+@pytest.mark.skipif(
+    not os.getenv("REDIS_URL"),
+    reason="REDIS_URL is required for the real Redis/RQ integration test",
+)
+def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(monkeypatch):
+    scan_id = str(uuid.uuid4())
+    target_url = "https://authorized.example.test/"
+    queue_name = "scans-recovery-integration"
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+    monkeypatch.setenv("SCAN_QUEUE_NAME", queue_name)
+    monkeypatch.setenv("SCANNER_JOB_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
+    monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
+
+    decoded_connection = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    monkeypatch.setattr(scanner, "redis_client", decoded_connection)
+    app = scanner.create_app()
+
+    snapshot = {
+        "scan_id": scan_id,
+        "target": target_url,
+        "vulnerabilities": [{"name": "Previously confirmed finding", "severity": "High"}],
+        "risk_score": 7,
+        "scan_stats": {"status": "running", "requests_made": 12},
+    }
+
+    with app.app_context():
+        owner = User(
+            username=f"rq-recovery-{scan_id[:8]}",
+            email=f"rq-recovery-{scan_id[:8]}@example.test",
+            password_hash="not-used-by-this-integration-test",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.commit()
+        scan = Scan(
+            id=scan_id,
+            target_url=target_url,
+            user_id=owner.id,
+            status="running",
+            results=json.dumps(snapshot),
+        )
+        scanner.db.session.add(scan)
+        scanner.db.session.commit()
+
+    decoded_connection.hset(f"scan:{scan_id}", mapping={"status": "running"})
+    decoded_connection.set(
+        queueing.payload_key(scan_id),
+        queueing.encrypt_scan_options({
+            "target_url": target_url,
+            "authorization": True,
+            "password_value": "orphan-secret",
+        }),
+    )
+
+    try:
+        with app.app_context():
+            scan = scanner.db.session.get(Scan, scan_id)
+            assert queueing.reconcile_scan_state(scan) is True
+
+        with app.app_context():
+            persisted = scanner.db.session.get(Scan, scan_id)
+            assert persisted.status == "error"
+            result = json.loads(persisted.results)
+            assert result["vulnerabilities"][0]["name"] == "Previously confirmed finding"
+            assert result["risk_score"] == 7
+            assert result["scan_stats"]["requests_made"] == 12
+
+        assert decoded_connection.hget(f"scan:{scan_id}", "status") == "error"
+        assert decoded_connection.get(queueing.payload_key(scan_id)) is None
+    finally:
+        try:
+            with app.app_context():
+                persisted = scanner.db.session.get(Scan, scan_id)
+                if persisted is not None:
+                    owner = scanner.db.session.get(User, persisted.user_id)
+                    scanner.db.session.delete(persisted)
+                    if owner is not None:
+                        scanner.db.session.delete(owner)
+                    scanner.db.session.commit()
+        except Exception:
+            scanner.db.session.rollback()
+        decoded_connection.delete(
+            f"scan:{scan_id}",
+            f"scan_log:{scan_id}",
+            queueing.payload_key(scan_id),
+        )
+        decoded_connection.close()
+        monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
+        monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
