@@ -30,7 +30,8 @@ COPY . .
 
 # Fail the image build if any dynamically loaded module is not valid on
 # the actual production interpreter (Python 3.11).
-RUN python -m compileall -q scanner run.py
+RUN python -m compileall -q scanner run.py && \
+    chromium --version && chromedriver --version
 
 # مستخدم غير جذر (الأداة لا تحتاج امتيازات)
 RUN useradd --create-home --uid 1001 scanner && \
