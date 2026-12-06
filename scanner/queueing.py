@@ -141,6 +141,7 @@ def enqueue_scan(scan_id: str, target_url: str, owner: str, options: Dict[str, A
             "[QUEUE] Scan safely encrypted and accepted by the durable worker queue."
         )
         connection.ltrim(f"scan_log:{scan_id}", -200, -1)
+        connection.expire(f"scan_log:{scan_id}", SCAN_STATE_TTL_SECONDS)
         return job
     except Exception as exc:
         try:
