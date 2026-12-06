@@ -351,9 +351,19 @@ def _recover_orphaned_scans(app: Flask):
     process also fails closed: when Redis is unavailable it does not rewrite
     scan states because it cannot prove that the durable job is absent.
     """
-    if os.getenv("SCANNER_ROLE", "web").strip().lower() == "worker":
+    recovery_stats = {
+        "status": "starting",
+        "candidate_count": 0,
+        "recovered": 0,
+    }
+    app.extensions["scan_recovery"] = recovery_stats
+
+    role = os.getenv("SCANNER_ROLE", "web").strip().lower()
+    if role == "worker":
+        recovery_stats.update({"status": "skipped", "reason": "worker_role"})
         return 0
     if redis_client is None:
+        recovery_stats.update({"status": "skipped", "reason": "redis_unavailable"})
         app.logger.warning("Scan recovery skipped: Redis is unavailable; job ownership cannot be verified.")
         return 0
 
@@ -370,6 +380,7 @@ def _recover_orphaned_scans(app: Flask):
             recovered = 0
             recovered_ids = []
             candidate_count = len(candidates)
+            recovery_stats["candidate_count"] = candidate_count
             active_statuses = {"queued", "started", "deferred", "scheduled"}
 
             for scan in candidates:
@@ -425,17 +436,22 @@ def _recover_orphaned_scans(app: Flask):
                 # active durable worker. Result snapshots remain in PostgreSQL.
                 redis_client.delete(*(payload_key(scan_id) for scan_id in recovered_ids))
                 app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
+            recovery_stats.update({
+                "status": "completed",
+                "candidate_count": candidate_count,
+                "recovered": recovered,
+            })
             app.logger.info(
                 "Startup scan recovery inspected %s queued/running row(s); recovered %s orphan(s).",
                 candidate_count,
                 recovered,
             )
-            app.extensions["scan_recovery"] = {
-                "candidate_count": candidate_count,
-                "recovered": recovered,
-            }
             return recovered
     except Exception as exc:
+        recovery_stats.update({
+            "status": "error",
+            "error_type": type(exc).__name__,
+        })
         app.logger.exception("Durable scan recovery failed: %s", exc)
         try:
             with app.app_context():
