@@ -62,6 +62,25 @@ class EthicalSecurityScannerV7:
         self.options = scan_options.copy()
         self.options['project_root'] = os.path.dirname(SCANNER_DIR)
 
+        # Per-scan resource budget. Requested values may lower these limits,
+        # but cannot raise them above operator-controlled hard ceilings.
+        self._budget_lock = threading.Lock()
+        self._cancel_event = threading.Event()
+        self._scan_monotonic_start = time.monotonic()
+        self._network_operations = 0
+        self._network_operations_by_type = {}
+        self._budget_exhausted = False
+        hard_ops = max(1, int(os.getenv("SCAN_HARD_MAX_NETWORK_OPERATIONS", "5000")))
+        hard_duration = max(60, int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")))
+        self._max_network_operations = min(
+            max(1, int(self.options.get("max_network_operations", 2000))),
+            hard_ops,
+        )
+        self._max_duration_seconds = min(
+            max(60, int(self.options.get("max_duration_seconds", 3600))),
+            hard_duration,
+        )
+
         # [فحص 2026-12 — نتيجة H2] النطاق المسموح لكل الطلبات الصادرة عبر المحرك
         # (الهدف + scope_domains). أي طلب خارج النطاق يُحجب ويُحصى.
         base_host = (urlparse(self.target_url).hostname or '').lower()
@@ -105,13 +124,109 @@ class EthicalSecurityScannerV7:
 
         # Cooperative lifecycle state. Only the orchestration thread finalizes;
         # workers merely observe cancellation and stop at safe checkpoints.
-        self._cancel_event = threading.Event()
         self._fatal_error = None
         self._module_failures = []
         self._module_states = {}
         self._module_lock = threading.Lock()
         self._finalize_lock = threading.Lock()
         self._finalized = False
+
+    def remaining_scan_seconds(self) -> float:
+        """Wall-clock time remaining under the per-scan hard budget."""
+        elapsed = time.monotonic() - self._scan_monotonic_start
+        return max(0.0, self._max_duration_seconds - elapsed)
+
+    def _check_resource_time_budget(self) -> bool:
+        """Set a cooperative stop signal when the scan exceeds its wall-clock budget."""
+        if self._cancel_event.is_set():
+            return True
+        if self.remaining_scan_seconds() > 0:
+            return False
+
+        with self._budget_lock:
+            if not self._budget_exhausted:
+                self._budget_exhausted = True
+                self._fatal_error = TimeoutError(
+                    f"Scan exceeded its {self._max_duration_seconds}-second wall-clock budget."
+                )
+                with self.vulnerability_lock:
+                    stats = self.results.setdefault("scan_stats", {})
+                    stats["resource_budget_exhausted"] = "wall_clock"
+                    stats["max_duration_seconds"] = self._max_duration_seconds
+                self._cancel_event.set()
+
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "resource_budget_exhausted": "wall_clock",
+                    "phase": "Resource Budget Exhausted",
+                })
+                redis_client.rpush(
+                    f"scan_log:{self.scan_id}",
+                    "[BUDGET] Wall-clock scan limit reached; cooperative cancellation requested."
+                )
+                redis_client.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+            except Exception:
+                self.logger.exception("Unable to publish wall-clock budget event.")
+        return True
+
+    def consume_network_operation(self, operation_type: str = "http") -> bool:
+        """Atomically consume one outbound operation from this scan's total budget."""
+        if self._check_resource_time_budget():
+            return False
+
+        exhausted = False
+        with self._budget_lock:
+            if self._network_operations >= self._max_network_operations:
+                if not self._budget_exhausted:
+                    self._budget_exhausted = True
+                    self._fatal_error = RuntimeError(
+                        f"Scan exceeded its {self._max_network_operations}-operation network budget."
+                    )
+                    self._cancel_event.set()
+                exhausted = True
+            else:
+                self._network_operations += 1
+                self._network_operations_by_type[operation_type] = (
+                    self._network_operations_by_type.get(operation_type, 0) + 1
+                )
+                count = self._network_operations
+
+        if exhausted:
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["resource_budget_exhausted"] = "network_operations"
+                stats["max_network_operations"] = self._max_network_operations
+                stats["network_operations"] = self._network_operations
+            if redis_client:
+                try:
+                    redis_client.hset(f"scan:{self.scan_id}", mapping={
+                        "resource_budget_exhausted": "network_operations",
+                        "phase": "Resource Budget Exhausted",
+                        "network_operations": self._network_operations,
+                    })
+                    redis_client.rpush(
+                        f"scan_log:{self.scan_id}",
+                        "[BUDGET] Network-operation limit reached; no further target connections are allowed."
+                    )
+                    redis_client.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                except Exception:
+                    self.logger.exception("Unable to publish network budget event.")
+            return False
+
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["network_operations"] = count
+            stats["network_operations_by_type"] = dict(self._network_operations_by_type)
+            stats["max_network_operations"] = self._max_network_operations
+            stats["max_duration_seconds"] = self._max_duration_seconds
+
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "network_operations", 1)
+            except Exception:
+                self.logger.exception("Unable to update network-operation budget counter.")
+        return True
 
     def _create_scoped_session(self) -> requests.Session:
         pool_size = min(max(4, int(self.options.get('thread_count', 20))), 32)
@@ -361,7 +476,11 @@ class EthicalSecurityScannerV7:
         }
 
         try:
-            for future in as_completed(futures, timeout=900):
+            phase_timeout = min(900.0, self.remaining_scan_seconds())
+            if phase_timeout <= 0:
+                self._check_resource_time_budget()
+                raise FuturesTimeoutError("Scan wall-clock budget exhausted.")
+            for future in as_completed(futures, timeout=phase_timeout):
                 if self._check_if_aborted():
                     self.logger.warning("Cancellation requested during phase %s.", phase_name)
                     break
@@ -401,7 +520,7 @@ class EthicalSecurityScannerV7:
     def make_scoped_session_request(self, session: requests.Session, method: str,
                                     url: str, **kwargs) -> Optional[requests.Response]:
         """Run an isolated-auth request through scan accounting and the pinned adapter."""
-        if self._check_if_aborted():
+        if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
             return None
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
@@ -443,7 +562,7 @@ class EthicalSecurityScannerV7:
 
     def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """Central target request path with DNS-pinned transport and scan accounting."""
-        if self._check_if_aborted():
+        if self._check_if_aborted() or not self.consume_network_operation("http"):
             return None
 
         with self.vulnerability_lock:
@@ -512,8 +631,12 @@ class EthicalSecurityScannerV7:
         return False
 
     def _check_if_aborted(self) -> bool:
-        """Return true for user cancellation or an internal cooperative stop signal."""
-        return self._cancel_event.is_set() or self._is_abort_requested()
+        """Return true for user cancellation, wall-clock expiry or internal stop signal."""
+        return (
+            self._cancel_event.is_set()
+            or self._check_resource_time_budget()
+            or self._is_abort_requested()
+        )
 
     def _finalize_scan(self, status_override: Optional[str] = None):
         """Persist results once, after orchestration has stopped all module workers."""
