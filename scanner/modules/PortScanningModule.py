@@ -25,12 +25,9 @@ class PortScanningModule(ScannerModule):
         # [إصلاح 1] الحصول على المهلة الزمنية من إعدادات السياق بأمان
         self.timeout = float(self.context.options.get('port_scan_timeout', 1.5))
 
-        # [إصلاح 4] توسيع قائمة المنافذ لتشمل قواعد البيانات والخدمات الشائعة
-        self.ports_to_scan = [
-            21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445,
-            465, 587, 993, 995, 1433, 1521, 3306, 3389, 5432, 5900,
-            6379, 8000, 8008, 8080, 8443, 8888, 9000, 9200, 27017, 27018
-        ]
+        # Port scanning is disabled unless the operator explicitly authorizes
+        # a concrete list of ports in the scan scope.
+        self.ports_to_scan = list(self.context.port_scan_ports)
 
     async def _scan_port_async(self, target_ip: str, port: int) -> int | None:
         """Coroutine يفحص منفذًا واحدًا ويرجع رقمه إذا كان مفتوحًا."""
@@ -91,23 +88,35 @@ class PortScanningModule(ScannerModule):
 
     def run(self):
         """نقطة الدخول الرئيسية للوحدة."""
-        self.logger.info("Starting Port Scanning module...")
-        self.context.update_progress("Scanning for open network ports...", -1)
+        self.logger.info("Starting explicitly authorized port scan...")
+        self.context.update_progress("Checking explicitly authorized ports...", -1)
 
-        try:
-            # [فحص 2026-12 — نتيجة C13] استخراج المضيف فقط: domain كان netloc شاملاً
-            # المنفذ ('127.0.0.1:8080') فيفشل gethostbyname دائماً لأي هدف بمنفذ صريح.
-            host = (urlparse(self.context.target_url).hostname or self.context.domain).lower()
-            target_ip = socket.gethostbyname(host)
-        except socket.gaierror:
-            self.logger.error(f"Cannot resolve hostname for '{self.context.domain}'. Port scanning aborted.")
+        if not self.ports_to_scan:
+            self.logger.info(
+                "Port scanning skipped: explicitly authorize port scanning and list approved ports."
+            )
             return
 
-        # [إصلاح 3] استخدام الدالة الآمنة لتشغيل الكود غير المتزامن
-        open_ports = self._execute_async_safely(self._run_async_scan(target_ip))
+        parsed = urlparse(self.context.target_url)
+        host = (parsed.hostname or '').lower()
+        scheme = parsed.scheme.lower()
+        target_port = parsed.port or (443 if scheme == 'https' else 80)
 
-        if open_ports:
-            open_ports.sort()
+        try:
+            endpoint = self.context.resolve_outbound_endpoint(host, target_port, scheme, "http")
+        except Exception as exc:
+            self.logger.warning("Port scanning blocked by scope policy: %s", exc)
+            return
+
+        open_ports = []
+        scanned_addresses = []
+        for target_ip in endpoint.addresses:
+            scanned_addresses.append(target_ip)
+            open_ports.extend(
+                self._execute_async_safely(self._run_async_scan(target_ip))
+            )
+
+        open_ports = sorted(set(open_ports))
 
             # [إصلاح 5] تحديث السياق المشترك ليراه الجميع
             techs = self.context.get_shared_data('technologies', {})
@@ -122,10 +131,11 @@ class PortScanningModule(ScannerModule):
                 remediation="Apply the principle of least privilege. Review all open ports and use a firewall to close or restrict access to any port that is not strictly required for public application functionality.",
                 evidence={
                     'host': host,
-                    'resolved_ip': target_ip,
+                    'resolved_ips': scanned_addresses,
+                    'ports_authorized': self.ports_to_scan,
                     'open_ports_discovered': open_ports
                 }
             )
-            self.logger.info(f"Port scanning completed. Found open ports: {open_ports}")
+            self.logger.info(f"Port scanning completed. Found open ports: {open_ports} across {scanned_addresses}")
         else:
-            self.logger.info(f"Port scanning completed. No common open ports found on {target_ip}.")
+            self.logger.info(f"Port scanning completed. No approved open ports found on {scanned_addresses}.")
