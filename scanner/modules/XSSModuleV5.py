@@ -146,6 +146,16 @@ class XSSModuleV5(ScannerModule):
             return False
 
         try:
+            from urllib.parse import urlparse
+            parsed = urlparse(url)
+            self.context.resolve_outbound_endpoint(
+                parsed.hostname or "",
+                parsed.port or (443 if parsed.scheme == "https" else 80),
+                parsed.scheme,
+                "http",
+            )
+            if not self.context.consume_network_operation("browser_navigation"):
+                return False
             driver.get(url)
             expected_alert_text = re.search(r"alert\('([^']+)'\)", p_data['value'])
             if expected_alert_text:
