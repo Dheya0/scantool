@@ -73,8 +73,27 @@ class ScanContext:
 
     @property
     def is_in_scope(self):
-        """[فحص 2026-12 — H2] فحص النطاق للوحدات التي تستخدم جلسات خاصة (AccessControl)."""
+        """Scope predicate for modules that need a quick allow/deny decision."""
         return self._scanner._is_in_scope
+
+    @property
+    def port_scan_ports(self) -> tuple[int, ...]:
+        """Ports explicitly authorized for a network port scan."""
+        return self._scanner.network_policy.port_scan_ports
+
+    def resolve_outbound_endpoint(self, host: str, port: int, scheme: str = "https",
+                                  purpose: str = "http"):
+        """Resolve and authorize a target endpoint before raw-socket operations."""
+        return self._scanner.resolve_outbound_endpoint(host, port, scheme, purpose)
+
+    def create_scoped_session(self) -> requests.Session:
+        """Create a separate cookie jar with the same pinned outbound policy."""
+        return self._scanner.create_scoped_session()
+
+    def make_scoped_session_request(self, session: requests.Session, method: str,
+                                    url: str, **kwargs) -> Optional[requests.Response]:
+        """Send an isolated-auth request through central scan accounting."""
+        return self._scanner.make_scoped_session_request(session, method, url, **kwargs)
 
     # --- دوال العمليات (Action Methods) ---
 
