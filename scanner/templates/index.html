@@ -147,6 +147,15 @@
                                                     <input type="text" class="form-control bg-black border-secondary" name="scope_domains" placeholder="api.target.com, dev.target.com">
                                                 </div>
                                                 <div class="mb-3">
+                                                    <label class="form-label small">المنافذ المصرح بفحصها (اختياري)</label>
+                                                    <input type="text" class="form-control bg-black border-secondary" name="scope_ports" placeholder="80, 443, 8080">
+                                                    <div class="form-text">لن يتم فحص أي منفذ إضافي ما لم تدرجه صراحة وتفعّل التفويض أدناه.</div>
+                                                    <div class="form-check form-switch mt-2">
+                                                        <input class="form-check-input" type="checkbox" id="authorize_port_scan" name="authorize_port_scan">
+                                                        <label class="form-check-label small" for="authorize_port_scan">أفوّض فحص المنافذ المدرجة أعلاه</label>
+                                                    </div>
+                                                </div>
+                                                <div class="mb-3">
                                                     <label class="form-label small">OAST URL (للثغرات العمياء)</label>
                                                     <input type="text" class="form-control bg-black border-secondary" name="oob_url" placeholder="https://oast.pro">
                                                     <div class="form-text">عنوان خادم interactsh (مثل https://oast.pro) — يُترك فارغاً لتعطيل الكشف الأعمى بأمانة.</div>
