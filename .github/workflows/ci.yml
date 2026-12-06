@@ -291,7 +291,7 @@ jobs:
           class Handler(BaseHTTPRequestHandler):
               def do_GET(self):
                   with open(LOG, "a", encoding="utf-8") as stream:
-                      stream.write(self.path + "\\n")
+                      stream.write(self.path + "\n")
                   if self.path == "/":
                       body = b"<!doctype html><html><body><a href='/slow'>slow</a></body></html>"
                   elif self.path == "/slow":
