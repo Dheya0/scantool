@@ -422,12 +422,34 @@ class EthicalSecurityScannerV7:
             self.results['vulnerabilities'].append({
                 'name': name, 'severity': severity, 'description': description,
                 'cwe': cwe, 'remediation': remediation, 'evidence': evidence, 'cve': cve,
-                'confidence': round(float(confidence if confidence is not None else self._estimate_confidence(name)), 2),
+                'confidence': round(self._coerce_confidence(confidence, name), 2),
                 'cvss_score': APPROX_CVSS_SCORES.get(severity, 0.0),
                 'detected_at': datetime.now().isoformat()
             })
             self.results['risk_score'] += SEVERITY_SCORES.get(severity, 0)
             if redis_client: redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
+
+    @staticmethod
+    def _coerce_confidence(confidence, name: str) -> float:
+        """[V8 — إصلاح ظهر في العرض الحي] يقبل اليقين رقماً (0..1) أو مستوى نصياً.
+
+        وحدات الموجة الأولى (NoSQL/OpenRedirect/ParameterMining/RaceCondition)
+        تمرر مستويات نصية ('High'/'Certain'/'Medium'/'Low') — كان float('High')
+        ينهار فتضيع نتيجة الكشف بالكامل (خطأ "could not convert string to float").
+        الآن: خريطة المستويات + الرقم مباشرة + الرجوع للتقدير من الاسم.
+        """
+        if confidence is None:
+            return EthicalSecurityScannerV7._estimate_confidence(name)
+        if isinstance(confidence, str):
+            level = {'Certain': 0.95, 'Confirmed': 0.95, 'High': 0.85,
+                     'Medium': 0.55, 'Low': 0.35, 'Info': 0.3}.get(confidence.strip().title())
+            if level is not None:
+                return level
+            try:
+                return float(confidence)
+            except (TypeError, ValueError):
+                return EthicalSecurityScannerV7._estimate_confidence(name)
+        return float(confidence)
 
     @staticmethod
     def _estimate_confidence(name: str) -> float:
