@@ -156,6 +156,9 @@ class XSSModuleV5(ScannerModule):
             )
             if not self.context.consume_network_operation("browser_navigation"):
                 return False
+            driver.set_page_load_timeout(
+                max(0.05, min(30.0, self.context.remaining_scan_seconds))
+            )
             driver.get(url)
             expected_alert_text = re.search(r"alert\('([^']+)'\)", p_data['value'])
             if expected_alert_text:
