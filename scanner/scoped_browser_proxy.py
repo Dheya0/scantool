@@ -131,6 +131,7 @@ class ScopedBrowserProxy:
                         data=body,
                         allow_redirects=False,
                         stream=True,
+                        observe_passive=False,
                     )
                     if response is None:
                         self._send_error(502, "The scan policy blocked or could not complete this browser request.")
