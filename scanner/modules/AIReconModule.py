@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+from urllib.parse import urlparse
 import io
 
 # [V8] تبعية الذكاء الاصطناعي اختيارية الآن: غياب google-generativeai يعطّل
@@ -78,7 +79,7 @@ class AIReconModule(ScannerModule):
         if driver:
             try:
                 self.logger.info("AI Recon: Taking screenshot with Selenium...")
-                parsed = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(self.context.target_url)
+                parsed = urlparse(self.context.target_url)
                 self.context.resolve_outbound_endpoint(
                     parsed.hostname or "",
                     parsed.port or (443 if parsed.scheme == "https" else 80),
