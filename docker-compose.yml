@@ -48,7 +48,7 @@ services:
   scanner-worker:
     build: .
     container_name: ethical-scanner-worker
-    command: ["sh", "-c", "rq worker --url \"$${REDIS_URL}\" $${SCAN_QUEUE_NAME:-scans}"]
+    command: ["sh", "-c", "rq worker --with-scheduler --url \"${REDIS_URL}\" ${SCAN_QUEUE_NAME:-scans}"]
     env_file:
       - .env
     environment:
