@@ -86,6 +86,15 @@ class ScanContext:
         """Resolve and authorize a target endpoint before raw-socket operations."""
         return self._scanner.resolve_outbound_endpoint(host, port, scheme, purpose)
 
+    def consume_network_operation(self, operation_type: str = "module_network") -> bool:
+        """Consume one unit from the scan-wide outbound-operation budget."""
+        return self._scanner.consume_network_operation(operation_type)
+
+    @property
+    def remaining_scan_seconds(self) -> float:
+        """Read-only wall-clock budget remaining for this scan."""
+        return self._scanner.remaining_scan_seconds()
+
     def create_scoped_session(self) -> requests.Session:
         """Create a separate cookie jar with the same pinned outbound policy."""
         return self._scanner.create_scoped_session()
