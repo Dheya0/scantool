@@ -14,7 +14,7 @@ import os
 def crash_after_persisting_partial_scan(scan_id: str) -> None:
     """Persist a partial report, then terminate the RQ child without cleanup."""
     import scanner
-    from .models import Scan
+    from scanner.models import Scan
 
     app = scanner.create_app()
     with app.app_context():
