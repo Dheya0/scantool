@@ -17,7 +17,8 @@ from ..base_module import ScannerModule, got_response
 
 
 class ModernAttackSurfaceModule(ScannerModule):
-    PHASE = 3
+    # Run after the discovery/crawler phase so JavaScript and API URLs are populated.
+    PHASE = 4
     MAX_BASE_URLS = 6
     MAX_JS_FILES = 10
     MAX_DOC_ENDPOINTS = 8
@@ -36,6 +37,87 @@ class ModernAttackSurfaceModule(ScannerModule):
         "/swagger/v1/swagger.json", "/graphql",
         "/.well-known/openid-configuration", "/.git/HEAD",
     )
+
+    def _read_bounded_text(self, response, max_bytes=None):
+        """Read a decoded response body without buffering an unbounded payload."""
+        limit = int(max_bytes or self.MAX_SOURCE_MAP_BYTES)
+        try:
+            content_length = int(response.headers.get("Content-Length", "0") or "0")
+        except (TypeError, ValueError):
+            content_length = 0
+        if content_length > limit:
+            response.close()
+            return None
+
+        try:
+            iterator = getattr(response, "iter_content", None)
+            if callable(iterator):
+                body = bytearray()
+                for chunk in iterator(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    if len(body) + len(chunk) > limit:
+                        return None
+                    body.extend(chunk)
+                encoding = getattr(response, "encoding", None) or "utf-8"
+                return bytes(body).decode(encoding, errors="replace")
+
+            # Lightweight fallback for deterministic test doubles only.
+            text = str(getattr(response, "text", "") or "")
+            encoded = text.encode("utf-8", errors="replace")
+            if len(encoded) > limit:
+                return None
+            return text
+        except (OSError, ValueError, UnicodeError):
+            return None
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+
+    def _discover_script_urls(self):
+        """Use crawler results first, with a bounded homepage fallback."""
+        discovered = {
+            u for u in self.context.get_shared_data("urls_found", set())
+            if isinstance(u, str)
+            and urlparse(u).path.lower().endswith(".js")
+            and self.context.is_in_scope(u)
+        }
+        if discovered:
+            return sorted(discovered)[:self.MAX_JS_FILES]
+
+        response = self.context.make_request(
+            "get",
+            self.context.target_url,
+            headers={"Accept": "text/html, application/xhtml+xml"},
+            stream=True,
+        )
+        if not got_response(response) or response.status_code != 200:
+            if response is not None:
+                response.close()
+            return []
+
+        html = self._read_bounded_text(response, self.MAX_SOURCE_MAP_BYTES)
+        if html is None:
+            return []
+
+        script_pattern = re.compile(
+            r"""<script\b[^>]*\bsrc\s*=\s*(?:["']([^"']+)["']|([^\s>]+))""",
+            re.I,
+        )
+        for match in script_pattern.finditer(html):
+            reference = (match.group(1) or match.group(2) or "").strip()
+            if not reference or reference.startswith(("data:", "javascript:")):
+                continue
+            candidate = urljoin(self.context.target_url, reference)
+            if (
+                urlparse(candidate).path.lower().endswith(".js")
+                and self.context.is_in_scope(candidate)
+            ):
+                discovered.add(candidate)
+            if len(discovered) >= self.MAX_JS_FILES:
+                break
+        return sorted(discovered)[:self.MAX_JS_FILES]
 
     def run(self):
         self.logger.info("Modern attack-surface discovery started.")
@@ -108,12 +190,17 @@ class ModernAttackSurfaceModule(ScannerModule):
             response = self.context.make_request(
                 "get", endpoint,
                 headers={"Accept": "application/json, text/plain, */*"},
+                stream=True,
             )
             if not got_response(response) or response.status_code != 200:
+                if response is not None:
+                    response.close()
                 continue
 
-            body = (response.text or "")[:self.MAX_SOURCE_MAP_BYTES]
             content_type = str(response.headers.get("Content-Type", "")).lower()
+            body = self._read_bounded_text(response, self.MAX_SOURCE_MAP_BYTES)
+            if body is None:
+                continue
 
             if path == "/.git/HEAD":
                 if self.GIT_HEAD_RE.match(body.strip()):
@@ -140,7 +227,7 @@ class ModernAttackSurfaceModule(ScannerModule):
 
             if path == "/.well-known/openid-configuration":
                 try:
-                    data = response.json()
+                    data = json.loads(body)
                 except (ValueError, json.JSONDecodeError):
                     continue
                 if isinstance(data, dict) and data.get("issuer"):
@@ -183,6 +270,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                 response = self.context.make_request(
                     "get", endpoint,
                     headers={"Origin": origin, "Accept": "application/json, text/plain, */*"},
+                    stream=True,
                 )
                 if not got_response(response):
                     observed = []
@@ -198,6 +286,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                     "status": response.status_code,
                     "cookie_sent": bool(request_headers.get("Cookie")),
                 })
+                response.close()
             if len(observed) != 2:
                 continue
 
@@ -232,7 +321,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                         "endpoints independently."
                     ),
                     evidence={"url": endpoint, "probes": observed},
-                    confidence=0.92 if credentialed else 0.86,
+                    confidence=0.90,
                 )
             elif wildcard:
                 inventory["cors_checks"].append({
@@ -240,18 +329,18 @@ class ModernAttackSurfaceModule(ScannerModule):
                 })
 
     def _inspect_javascript(self, inventory):
-        js_urls = [
-            u for u in self.context.get_shared_data("urls_found", set())
-            if isinstance(u, str) and urlparse(u).path.lower().endswith(".js")
-            and self.context.is_in_scope(u)
-        ][:self.MAX_JS_FILES]
+        js_urls = self._discover_script_urls()
         seen_ws, seen_maps = set(), set()
 
         for js_url in js_urls:
-            response = self.context.make_request("get", js_url)
+            response = self.context.make_request("get", js_url, stream=True)
             if not got_response(response) or response.status_code != 200:
+                if response is not None:
+                    response.close()
                 continue
-            code = (response.text or "")[:self.MAX_SOURCE_MAP_BYTES]
+            code = self._read_bounded_text(response, self.MAX_SOURCE_MAP_BYTES)
+            if code is None:
+                continue
 
             if urlparse(js_url).scheme == "https":
                 for match in self.WS_RE.finditer(code):
@@ -263,11 +352,12 @@ class ModernAttackSurfaceModule(ScannerModule):
                         })
                         self.context.add_vulnerability(
                             name="Insecure WebSocket Transport Reference",
-                            severity="Medium",
+                            severity="Info",
                             description=(
-                                "An HTTPS application script contains a ws:// endpoint. "
-                                "If used by the application, the WebSocket channel is not "
-                                "protected by TLS and may be blocked as mixed content."
+                                "An HTTPS application script contains a ws:// endpoint "
+                                "reference. Static code evidence does not prove the reference "
+                                "is executed at runtime; confirm usage and review the endpoint "
+                                "transport before treating this as an exploitable issue."
                             ),
                             cwe="CWE-319",
                             remediation=(
@@ -275,7 +365,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                                 "and validate the WebSocket Origin on the server."
                             ),
                             evidence={"source_url": js_url, "code_reference": reference},
-                            confidence=0.78,
+                            confidence=0.72,
                         )
 
             for match in self.SOURCE_MAP_RE.finditer(code):
@@ -286,10 +376,14 @@ class ModernAttackSurfaceModule(ScannerModule):
                 if map_url in seen_maps or not self.context.is_in_scope(map_url):
                     continue
                 seen_maps.add(map_url)
-                map_response = self.context.make_request("get", map_url)
+                map_response = self.context.make_request("get", map_url, stream=True)
                 if not got_response(map_response) or map_response.status_code != 200:
+                    if map_response is not None:
+                        map_response.close()
                     continue
-                map_body = (map_response.text or "")[:self.MAX_SOURCE_MAP_BYTES]
+                map_body = self._read_bounded_text(map_response, self.MAX_SOURCE_MAP_BYTES)
+                if map_body is None:
+                    continue
                 try:
                     source_map = json.loads(map_body)
                 except (ValueError, json.JSONDecodeError):
