@@ -219,4 +219,5 @@ class ScanResourceMonitor:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=max(1.0, self.sample_interval * 4))
-        self.sample(enforce=False)
+        # Take an enforcing final sample before the scanner freezes its report.
+        self.sample(enforce=True)
