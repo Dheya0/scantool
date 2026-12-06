@@ -16,10 +16,10 @@ def _redact_worker_error(message: str) -> str:
     value = str(message or "")[:1000]
     value = re.sub(
         r"(?i)(password|passwd|token|secret|authorization|api[_-]?key)(\s*[=:]\s*)([^&\s,;]+)",
-        r"\\1\\2[REDACTED]",
+        r"\1\2[REDACTED]",
         value,
     )
-    value = re.sub(r"(://)[^/@\s]+:[^/@\s]+@", r"\\1[REDACTED]@", value)
+    value = re.sub(r"(://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
     return value[:500]
 
 
