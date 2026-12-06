@@ -33,4 +33,4 @@ EXPOSE 5003
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
     CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:5003/', timeout=8); sys.exit(0)" || exit 1
 
-CMD ["python", "run.py"]
+CMD ["sh", "-c", "flask --app run.py db upgrade && python run.py"]
