@@ -23,6 +23,7 @@ class ScopedBrowserProxy:
     """Loopback browser proxy enforcing the active scan's host/IP/port scope."""
 
     _MAX_HTTP_BODY = 8 * 1024 * 1024
+    _MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024
     _RELAY_BUFFER_LIMIT = 1024 * 1024
 
     def __init__(self, scanner):
@@ -129,14 +130,37 @@ class ScopedBrowserProxy:
                         headers=filtered_headers,
                         data=body,
                         allow_redirects=False,
+                        stream=True,
                     )
                     if response is None:
                         self._send_error(502, "The scan policy blocked or could not complete this browser request.")
                         return
 
-                    payload = response.content or b""
-                    self.send_response(response.status_code)
-                    for key, value in response.headers.items():
+                    try:
+                        response_headers = dict(response.headers.items())
+                        response_status = response.status_code
+                        payload = bytearray()
+                        if self.command.upper() != "HEAD" and response_status not in {204, 304}:
+                            try:
+                                declared_length = int(response_headers.get("Content-Length", "0") or "0")
+                            except (TypeError, ValueError):
+                                declared_length = 0
+                            if declared_length > owner._MAX_HTTP_RESPONSE_BYTES:
+                                self._send_error(502, "Browser response exceeds the scoped proxy size limit.")
+                                return
+
+                            for chunk in response.iter_content(chunk_size=65536):
+                                if not chunk:
+                                    continue
+                                if len(payload) + len(chunk) > owner._MAX_HTTP_RESPONSE_BYTES:
+                                    self._send_error(502, "Browser response exceeds the scoped proxy size limit.")
+                                    return
+                                payload.extend(chunk)
+                    finally:
+                        response.close()
+
+                    self.send_response(response_status)
+                    for key, value in response_headers.items():
                         if key.lower() in {
                             "connection",
                             "proxy-connection",
