@@ -179,3 +179,53 @@ def cancel_queued_scan(scan_id: str) -> bool:
     connection.ltrim(f"scan_log:{scan_id}", -200, -1)
     connection.delete(payload_key(scan_id))
     return True
+
+
+def reconcile_scan_state(scan) -> bool:
+    """Mark a queued/running scan as error if its durable RQ job is no longer active."""
+    if scan is None or scan.status not in {"queued", "running"}:
+        return False
+
+    try:
+        queue = get_scan_queue()
+        job = queue.fetch_job(scan.id)
+        job_status = job.get_status(refresh=True) if job is not None else None
+    except Exception:
+        # Never invent a worker failure when Redis or RQ cannot be inspected.
+        return False
+
+    if job_status in {"queued", "started", "deferred", "scheduled"}:
+        return False
+
+    scan.status = "error"
+    if not scan.results:
+        scan.results = json.dumps({
+            "scan_id": scan.id,
+            "target": scan.target_url,
+            "vulnerabilities": [],
+            "risk_score": 0,
+            "scan_stats": {
+                "status": "error",
+                "recovery_reason": "No active RQ worker job exists for this scan.",
+            },
+        })
+    try:
+        scanner.db.session.commit()
+    except Exception:
+        scanner.db.session.rollback()
+        return False
+
+    try:
+        connection = _redis()
+        connection.hset(f"scan:{scan.id}", mapping={
+            "status": "error",
+            "phase": "Worker Job Missing",
+        })
+        connection.rpush(
+            f"scan_log:{scan.id}",
+            "[RECOVERY] The durable worker job is missing or no longer active."
+        )
+        connection.ltrim(f"scan_log:{scan.id}", -200, -1)
+    except Exception:
+        pass
+    return True
