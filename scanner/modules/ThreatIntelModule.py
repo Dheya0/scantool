@@ -5,6 +5,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Set, Optional, List
+from urllib.parse import urlparse
 
 import requests
 
@@ -30,17 +31,35 @@ class ThreatIntelModule(ScannerModule):
         # [إصلاح النقص 5] إضافة تأخير بين الطلبات للواجهات الخارجية
         self.api_delay = 0.5  # نصف ثانية بين الطلبات (يمكن تغييره)
 
-        # جلسات مخصصة لكل مزود
-        self.otx_session = requests.Session()
-        if self.otx_api_key:
-            self.otx_session.headers.update({'X-OTX-API-KEY': self.otx_api_key})
-
-        self.vt_session = requests.Session()
-        if self.vt_api_key:
-            self.vt_session.headers.update({'x-apikey': self.vt_api_key})
-
         self.base_url_otx = "https://otx.alienvault.com/api/v1"
         self.base_url_vt = "https://www.virustotal.com/api/v3"
+
+        # Threat-intelligence providers are explicit external integrations with
+        # fixed public host allowlists; they must not inherit arbitrary proxies.
+        from ..network_policy import NetworkScopePolicy, PinnedScopeHTTPAdapter
+
+        def provider_session(base_url, headers=None):
+            policy = NetworkScopePolicy(
+                target_url=base_url,
+                allowed_hosts=[urlparse(base_url).hostname],
+                allow_internal=False,
+            )
+            session = requests.Session()
+            session.trust_env = False
+            session.mount("http://", PinnedScopeHTTPAdapter(policy, max_retries=0))
+            session.mount("https://", PinnedScopeHTTPAdapter(policy, max_retries=0))
+            if headers:
+                session.headers.update(headers)
+            return session
+
+        self.otx_session = provider_session(
+            self.base_url_otx,
+            {'X-OTX-API-KEY': self.otx_api_key} if self.otx_api_key else None
+        )
+        self.vt_session = provider_session(
+            self.base_url_vt,
+            {'x-apikey': self.vt_api_key} if self.vt_api_key else None
+        )
 
         # إذا استخدمنا Delay، يجب تقليل الـ Workers لكي لا نكسر فكرة التأخير
         self.max_workers = 3
