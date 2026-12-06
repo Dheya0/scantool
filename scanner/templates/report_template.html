@@ -54,6 +54,11 @@
         .vuln-header.high { border-color: var(--sev-high); background: var(--sev-high-bg); color: var(--sev-high); }
 
         .vuln-body { padding: 20px; }
+        .quality-meta {
+            margin: 12px 20px 0; padding: 10px 12px; border: 1px solid var(--color-border);
+            border-radius: 6px; background: #f9fafb; font-size: 9pt;
+        }
+        .quality-meta .review-flag { color: #b54708; font-weight: 700; }
         .vuln-body h3 { font-size: 12pt; margin: 15px 0 5px; color: #111; }
         .evidence-box {
             background: #f9fafb; padding: 10px; border-radius: 5px;
@@ -115,6 +120,24 @@
             <div class="vuln-card">
                 <div class="vuln-header {{ vuln.severity|lower }}">
                     {{ loop.index }}. {{ vuln.name }} [{{ vuln.severity }}]
+                </div>
+                {% set evidence_quality = vuln.evidence_assessment|default({}) %}
+                <div class="quality-meta">
+                    <strong>{% if lang == 'ar' %}الثقة بعد معايرة الدليل{% else %}Evidence-calibrated confidence{% endif %}:</strong>
+                    {{ '%.0f'|format((vuln.confidence|default(0, true)|float) * 100) }}%
+                    &nbsp; | &nbsp;
+                    <strong>{% if lang == 'ar' %}قوة الدليل{% else %}Evidence strength{% endif %}:</strong>
+                    {{ evidence_quality.get('level', 'not_assessed') }}
+                    {% if vuln.confidence_before_evidence_cap is defined %}
+                        &nbsp; | &nbsp;
+                        <strong>{% if lang == 'ar' %}تقدير الوحدة{% else %}Module claim{% endif %}:</strong>
+                        {{ '%.0f'|format((vuln.confidence_before_evidence_cap|float) * 100) }}%
+                    {% endif %}
+                    {% if vuln.evidence_review_required|default(false) %}
+                        <span class="review-flag">
+                            &nbsp; | &nbsp; {% if lang == 'ar' %}يتطلب مراجعة الدليل{% else %}Evidence review required{% endif %}
+                        </span>
+                    {% endif %}
                 </div>
                 <div class="vuln-body">
                     <h3>{{ tr.description_impact }}</h3>
