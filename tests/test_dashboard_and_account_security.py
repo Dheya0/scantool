@@ -40,3 +40,23 @@ def test_login_requires_confirmed_email_after_valid_credentials():
     routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
 
     assert "if not user.is_email_confirmed:" in routes
+
+
+def test_scan_progress_page_exposes_live_network_budget_and_module_health():
+    template = (ROOT / "scanner" / "templates" / "scan_progress.html").read_text(encoding="utf-8")
+    script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
+
+    for element_id in (
+        "network-budget-text",
+        "network-budget-bar",
+        "stat-blocked",
+        "stat-module-summary",
+        "resource-budget-alert",
+    ):
+        assert element_id in template
+
+    assert "network_operations" in script
+    assert "max_network_operations" in script
+    assert "resource_budget_exhausted" in script
+    assert "statModuleSummary" in script
+    assert "textContent" in script
