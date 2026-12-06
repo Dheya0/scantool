@@ -3,6 +3,8 @@
 import logging
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -26,7 +28,11 @@ def bare_budget_scanner(monkeypatch, *, max_operations=2, max_duration=60, elaps
     scanner._budget_exhausted = False
     scanner._fatal_error = None
     scanner.vulnerability_lock = threading.Lock()
-    scanner.results = {"scan_stats": {}}
+    scanner.results = {"scan_stats": {
+        "requests_made": 0,
+        "requests_blocked": 0,
+        "errors_encountered": 0,
+    }}
     return scanner
 
 
@@ -112,3 +118,44 @@ def test_invalid_resource_budget_values_are_rejected(monkeypatch, field, value):
 
     with pytest.raises(ValueError, match="Resource budgets"):
         utils.validate_scan_options(form)
+
+
+def test_central_http_request_consumes_budget_before_socket_attempt(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch, max_operations=1)
+    scanner.options = {"timeout": 20}
+    scanner._is_abort_requested = lambda: False
+    response = SimpleNamespace(status_code=200)
+    scanner.session = SimpleNamespace(request=Mock(return_value=response))
+    scanner.passive_instances = []
+    scanner._observe_response = lambda _response: None
+
+    returned = scanner.make_request("GET", "https://authorized.example.test/")
+
+    assert returned is response
+    scanner.session.request.assert_called_once()
+    assert scanner._network_operations == 1
+    assert scanner.results["scan_stats"]["requests_made"] == 1
+
+
+def test_central_http_request_is_not_sent_after_budget_is_exhausted(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch, max_operations=0)
+    scanner.options = {"timeout": 20}
+    scanner._is_abort_requested = lambda: False
+    scanner.session = SimpleNamespace(request=Mock())
+    scanner.passive_instances = []
+    scanner._observe_response = lambda _response: None
+
+    returned = scanner.make_request("GET", "https://authorized.example.test/")
+
+    assert returned is None
+    scanner.session.request.assert_not_called()
+    assert scanner._network_operations == 0
+    assert scanner.results["scan_stats"].get("requests_made", 0) == 0
+
+
+def test_http_connect_and_read_timeouts_are_clamped_to_remaining_budget(monkeypatch):
+    scanner = bare_budget_scanner(monkeypatch, max_duration=60)
+    monkeypatch.setattr(scanner, "remaining_scan_seconds", lambda: 1.25)
+
+    assert scanner._bounded_http_timeout((5, 20)) == (1.25, 1.25)
+    assert scanner._bounded_http_timeout(30) == (1.25, 1.25)
