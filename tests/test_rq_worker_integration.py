@@ -98,6 +98,18 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
                 mapping={"status": "completed", "progress": 100},
             )
 
+        def _record_job_resource_usage(self, **metrics):
+            self.resource_metrics = metrics
+
+        def _stop_for_job_resource_budget(self, **metrics):
+            self.resource_limit = metrics
+            return True
+
+        @property
+        def logger(self):
+            import logging
+            return logging.getLogger("rq-worker-integration-stub")
+
         def shutdown_selenium_driver(self):
             return None
 
