@@ -49,6 +49,8 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
     monkeypatch.setenv("SCANNER_ROLE", "worker")
     monkeypatch.setenv("SCANNER_JOB_ENCRYPTION_KEY", encryption_key)
     monkeypatch.setenv("SCAN_QUEUE_NAME", queue_name)
+    monkeypatch.setenv("SCAN_SETUP_RETRY_MAX", "1")
+    monkeypatch.setenv("SCAN_SETUP_RETRY_INTERVALS_SECONDS", "0")
     monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
     monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
 
@@ -117,6 +119,19 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
     import scanner.scanner_core as core_module
     monkeypatch.setattr(core_module, "EthicalSecurityScannerV7", StubScanner)
 
+    # Simulate a temporary Redis/bootstrap connectivity fault exactly once.
+    # RQ must retry the same job, and the encrypted options must survive attempt 1.
+    original_create_app = scanner.create_app
+    create_app_attempts = {"count": 0}
+
+    def transient_create_app_once():
+        create_app_attempts["count"] += 1
+        if create_app_attempts["count"] == 1:
+            raise redis.exceptions.ConnectionError("temporary CI bootstrap outage")
+        return original_create_app()
+
+    monkeypatch.setattr(scanner, "create_app", transient_create_app_once)
+
     queue = Queue(name=queue_name, connection=queueing._rq_connection())
     raw_connection = queueing._rq_connection()
     decoded_connection.hset(f"scan:{scan_id}", mapping={
@@ -138,7 +153,11 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
 
     try:
         worker = SimpleWorker([queue], connection=raw_connection)
-        worker.work(burst=True, logging_level="WARNING")
+        worker.work(burst=True, with_scheduler=True, logging_level="WARNING")
+
+        assert create_app_attempts["count"] == 2, (
+            "The real RQ job should retry exactly once after a transient pre-scan bootstrap failure."
+        )
 
         completed_job = queue.fetch_job(scan_id)
         assert completed_job is not None
@@ -157,6 +176,7 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
             assert result_data["scan_stats"]["test_worker"] is True
 
         assert decoded_connection.hget(f"scan:{scan_id}", "status") == "completed"
+        assert decoded_connection.hget(f"scan:{scan_id}", "retry_pending") is None
         assert decoded_connection.get(queueing.payload_key(scan_id)) is None
     finally:
         try:
