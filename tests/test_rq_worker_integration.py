@@ -420,9 +420,10 @@ def test_real_rq_work_horse_crash_is_recovered_after_web_process_restart(monkeyp
         assert recovered_job is not None
         assert queueing.rq_status_value(recovered_job.get_status(refresh=True)) == "failed"
 
-        # Call the same startup reconciler explicitly as an idempotent guard;
-        # the app factory invokes it during normal Web startup as well.
-        scanner._recover_orphaned_scans(recovery_app)
+        # The app factory must invoke recovery during Web startup, not only
+        # when a scan status endpoint is queried later.
+        recovery_stats = recovery_app.extensions.get("scan_recovery")
+        assert recovery_stats == {"candidate_count": 1, "recovered": 1}, recovery_stats
 
         with recovery_app.app_context():
             recovered = scanner.db.session.get(Scan, scan_id)
