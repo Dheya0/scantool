@@ -57,3 +57,32 @@ def test_rq_uses_binary_redis_connection(monkeypatch):
 
     assert connection is fake
     assert calls["kwargs"].get("decode_responses") is False
+
+
+def test_rq_job_timeout_must_exceed_scan_duration_with_cleanup_headroom(monkeypatch):
+    monkeypatch.setenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")
+    monkeypatch.setenv("SCAN_JOB_TIMEOUT_SECONDS", "5500")
+    monkeypatch.setattr(queueing, "_rq_connection", lambda: object())
+
+    try:
+        queueing.get_scan_queue()
+    except queueing.ScanQueueError as exc:
+        assert "300 seconds greater" in str(exc)
+    else:
+        raise AssertionError("RQ timeout must exceed the maximum scan duration by 300 seconds")
+
+
+def test_rq_job_timeout_accepts_exact_cleanup_headroom(monkeypatch):
+    captured = {}
+    monkeypatch.setenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")
+    monkeypatch.setenv("SCAN_JOB_TIMEOUT_SECONDS", "5700")
+    monkeypatch.setattr(queueing, "_rq_connection", lambda: object())
+
+    class FakeQueue:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(queueing, "Queue", FakeQueue)
+    queueing.get_scan_queue()
+
+    assert captured["default_timeout"] == 5700
