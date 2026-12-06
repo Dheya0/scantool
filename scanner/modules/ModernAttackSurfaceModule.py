@@ -102,7 +102,7 @@ class ModernAttackSurfaceModule(ScannerModule):
     def _discover_documentation(self, inventory):
         root = self.context.target_url.rstrip("/") + "/"
         for path in self.DOC_PATHS[:self.MAX_DOC_ENDPOINTS]:
-            endpoint = urljoin(root, path.lstrip("/"))
+            endpoint = urljoin(root, path)
             if not self.context.is_in_scope(endpoint):
                 continue
             response = self.context.make_request(
@@ -279,7 +279,7 @@ class ModernAttackSurfaceModule(ScannerModule):
                         )
 
             for match in self.SOURCE_MAP_RE.finditer(code):
-                map_ref = match.group(1).strip().strip("'""")
+                map_ref = match.group(1).strip().strip(chr(34) + chr(39))
                 if map_ref.startswith("data:"):
                     continue
                 map_url = urljoin(js_url, map_ref)
