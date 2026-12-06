@@ -83,6 +83,20 @@ class ScopedBrowserProxy:
                     self._send_error(400, "URLs with embedded credentials are not allowed.")
                     return
 
+                # Do not silently discard a chunked body: the unread bytes
+                # would otherwise be parsed as another proxy request.
+                if self.headers.get("Transfer-Encoding"):
+                    self._send_error(501, "Chunked transfer encoding is not supported.")
+                    return
+
+                expectation = (self.headers.get("Expect") or "").strip().lower()
+                if expectation == "100-continue":
+                    self.send_response_only(100)
+                    self.end_headers()
+                elif expectation:
+                    self._send_error(417, "Unsupported Expect header.")
+                    return
+
                 try:
                     body_length = int(self.headers.get("Content-Length", "0") or "0")
                 except ValueError:
