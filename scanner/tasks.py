@@ -11,6 +11,125 @@ from datetime import datetime, timezone
 logger = logging.getLogger(__name__)
 
 
+class ScanBootstrapRetryExhausted(RuntimeError):
+    """Raised only when a transient pre-scan dependency fault has no retry budget."""
+
+
+def _setup_retry_policy():
+    """Return the bounded RQ retry policy used only before scan execution starts."""
+    from rq import Retry
+
+    try:
+        max_retries = min(max(int(os.getenv("SCAN_SETUP_RETRY_MAX", "2")), 0), 5)
+    except (TypeError, ValueError):
+        max_retries = 2
+    if max_retries <= 0:
+        return None
+
+    raw_intervals = os.getenv("SCAN_SETUP_RETRY_INTERVALS_SECONDS", "15,60")
+    try:
+        intervals = [
+            min(max(int(token.strip()), 0), 3600)
+            for token in raw_intervals.split(",")
+            if token.strip()
+        ]
+    except (TypeError, ValueError):
+        intervals = [15, 60]
+    if not intervals:
+        intervals = [15, 60]
+    while len(intervals) < max_retries:
+        intervals.append(intervals[-1])
+
+    return Retry(max=max_retries, interval=intervals[:max_retries])
+
+
+def _is_transient_bootstrap_error(exc: Exception) -> bool:
+    """Retry only dependency connectivity errors before any target module starts."""
+    from redis.exceptions import RedisError
+    from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
+
+    return isinstance(
+        exc,
+        (
+            RedisError,
+            OperationalError,
+            DisconnectionError,
+            InterfaceError,
+        ),
+    )
+
+
+def _mark_scan_retry_pending(app, scan_id: str, message: str, connection=None) -> None:
+    """Keep the row queued and retain encrypted options while RQ schedules a retry."""
+    import scanner
+    from .models import Scan
+
+    safe_message = _redact_worker_error(message)
+    if app is not None:
+        try:
+            with app.app_context():
+                scan = scanner.db.session.get(Scan, scan_id)
+                if scan is not None:
+                    scan.status = "queued"
+                    if scan.results:
+                        try:
+                            results = json.loads(scan.results)
+                        except (json.JSONDecodeError, TypeError):
+                            results = {}
+                        if isinstance(results, dict):
+                            stats = results.get("scan_stats")
+                            if not isinstance(stats, dict):
+                                stats = {}
+                            stats["status"] = "queued"
+                            stats["worker_retry_pending"] = True
+                            stats["worker_retry_reason"] = safe_message
+                            results["scan_stats"] = stats
+                            scan.results = json.dumps(results, ensure_ascii=False)
+                    scanner.db.session.commit()
+        except Exception:
+            try:
+                with app.app_context():
+                    scanner.db.session.rollback()
+            except Exception:
+                pass
+            logger.warning(
+                "Could not persist queued retry state for scan %s; preserving the existing database row.",
+                scan_id,
+                exc_info=True,
+            )
+
+    redis_connection = connection or scanner.redis_client
+    if redis_connection is None:
+        try:
+            from .queueing import _rq_connection
+            redis_connection = _rq_connection()
+        except Exception:
+            redis_connection = None
+
+    if redis_connection is not None:
+        try:
+            pipe = redis_connection.pipeline()
+            pipe.hset(f"scan:{scan_id}", mapping={
+                "status": "queued",
+                "phase": "Retry Scheduled",
+                "retry_pending": "1",
+                "retry_reason": safe_message[:300],
+            })
+            pipe.rpush(
+                f"scan_log:{scan_id}",
+                "[QUEUE RETRY] Transient worker bootstrap dependency failure; "
+                "the encrypted scan options are retained for a bounded retry."
+            )
+            pipe.ltrim(f"scan_log:{scan_id}", -200, -1)
+            pipe.execute()
+        except Exception:
+            logger.warning(
+                "Could not publish retry state for scan %s; RQ remains responsible for scheduling.",
+                scan_id,
+                exc_info=True,
+            )
+
+
 def _redact_worker_error(message: str) -> str:
     """Remove common secret-bearing values before an error enters reports or logs."""
     value = str(message or "")[:1000]
@@ -76,7 +195,13 @@ def _set_scan_error(app, scan_id: str, message: str):
 
 
 def run_scan_job(scan_id: str):
-    """Load encrypted options and execute exactly one durable scan job."""
+    """Execute one durable scan job.
+
+    Only transient Redis/PostgreSQL bootstrap faults are retried, and only
+    before the scanner starts. Once target execution begins, the job is never
+    replayed automatically: a crash or failure is reconciled as error while
+    preserving the last PostgreSQL snapshot.
+    """
     os.environ.setdefault("SCANNER_ROLE", "worker")
 
     import scanner
@@ -84,16 +209,20 @@ def run_scan_job(scan_id: str):
     from .models import Scan
     from .queueing import decrypt_scan_options, payload_key
 
-    app = create_app()
-    connection = scanner.redis_client
+    app = None
+    connection = None
     scanner_instance = None
     resource_monitor = None
-
-    if connection is None:
-        _set_scan_error(app, scan_id, "Redis unavailable inside scan worker.")
-        raise RuntimeError("Redis unavailable inside scan worker.")
+    scan_started = False
+    preserve_encrypted_payload = False
 
     try:
+        app = create_app()
+        connection = scanner.redis_client
+        if connection is None:
+            from redis.exceptions import ConnectionError as RedisConnectionError
+            raise RedisConnectionError("Redis is unavailable inside scan worker.")
+
         state = connection.hgetall(f"scan:{scan_id}") or {}
         if state.get("status") == "aborted":
             with app.app_context():
@@ -106,7 +235,10 @@ def run_scan_job(scan_id: str):
                         "scan_time": datetime.now(timezone.utc).isoformat(),
                         "vulnerabilities": [],
                         "risk_score": 0,
-                        "scan_stats": {"status": "aborted", "reason": "Cancelled before worker start"},
+                        "scan_stats": {
+                            "status": "aborted",
+                            "reason": "Cancelled before worker start",
+                        },
                     })
                     scanner.db.session.commit()
             return {"scan_id": scan_id, "status": "aborted"}
@@ -129,6 +261,10 @@ def run_scan_job(scan_id: str):
         resource_monitor = ScanResourceMonitor.from_options(scanner_instance, options)
         scanner_instance._resource_monitor = resource_monitor
         resource_monitor.start()
+
+        # From this point onward the scanner may emit target traffic. A failure
+        # is terminal for this job and must never replay the scan automatically.
+        scan_started = True
         scanner_instance.start()
 
         with app.app_context():
@@ -136,10 +272,24 @@ def run_scan_job(scan_id: str):
             final_status = scan.status if scan else "error"
 
         return {"scan_id": scan_id, "status": final_status}
+
     except Exception as exc:
+        if not scan_started and _is_transient_bootstrap_error(exc):
+            retry_policy = _setup_retry_policy()
+            if retry_policy is not None:
+                preserve_encrypted_payload = True
+                _mark_scan_retry_pending(app, scan_id, f"{type(exc).__name__}: {exc}", connection)
+                logger.warning(
+                    "Transient pre-scan dependency failure for %s; returning bounded RQ retry policy.",
+                    scan_id,
+                    exc_info=True,
+                )
+                return retry_policy
+
         logger.exception("Scan worker failed for %s", scan_id)
         _set_scan_error(app, scan_id, f"{type(exc).__name__}: {exc}")
         raise
+
     finally:
         if resource_monitor is not None:
             try:
@@ -151,10 +301,14 @@ def run_scan_job(scan_id: str):
                 scanner_instance.shutdown_selenium_driver()
             except Exception:
                 logger.exception("Selenium cleanup failed for scan %s", scan_id)
-        try:
-            connection.delete(payload_key(scan_id))
-        except Exception:
-            logger.exception("Unable to remove encrypted scan payload for %s", scan_id)
+
+        if not preserve_encrypted_payload:
+            try:
+                redis_connection = connection or scanner.redis_client
+                if redis_connection is not None:
+                    redis_connection.delete(payload_key(scan_id))
+            except Exception:
+                logger.exception("Unable to remove encrypted scan payload for %s", scan_id)
 
 
 def run_worker_health_check(nonce: str):
