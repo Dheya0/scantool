@@ -337,7 +337,7 @@ def _recover_orphaned_scans(app: Flask):
         return
 
     try:
-        from .queueing import get_scan_queue
+        from .queueing import get_scan_queue, payload_key
 
         queue = get_scan_queue()
         with app.app_context():
@@ -347,6 +347,7 @@ def _recover_orphaned_scans(app: Flask):
                 Scan.status.in_(["queued", "running"])
             ).all()
             recovered = 0
+            recovered_ids = []
             active_statuses = {"queued", "started", "deferred", "scheduled"}
 
             for scan in candidates:
@@ -386,9 +387,13 @@ def _recover_orphaned_scans(app: Flask):
                 )
                 redis_client.ltrim(f"scan_log:{scan.id}", -200, -1)
                 recovered += 1
+                recovered_ids.append(scan.id)
 
             if recovered:
                 db.session.commit()
+                # Remove encrypted credentials for jobs that no longer have an
+                # active durable worker. Result snapshots remain in PostgreSQL.
+                redis_client.delete(*(payload_key(scan_id) for scan_id in recovered_ids))
                 app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
     except Exception as exc:
         app.logger.exception("Durable scan recovery failed: %s", exc)
