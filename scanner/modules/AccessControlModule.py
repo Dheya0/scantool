@@ -38,8 +38,8 @@ class AccessControlModule(ScannerModule):
         self.offsets = [-2, -1, 1, 2, 10]
 
     def _build_session(self, cookies: list) -> requests.Session:
-        session = requests.Session()
-        session.headers.update({'User-Agent': 'EthicalScanner/11.0 (Access Control)'})
+        session = self.context.create_scoped_session()
+        session.headers.update({'User-Agent': 'EthicalScanner/12.0 (Access Control)'})
         if cookies:
             for cookie in cookies:
                 if isinstance(cookie, dict):
@@ -206,18 +206,25 @@ class AccessControlModule(ScannerModule):
 
     def _execute_and_verify_attack(self, url: str, method: str, data: Optional[Dict], original_id: str,
                                    manipulated_id: str, param_name: str):
-        # [فحص 2026-12 — H2] لا هجمات خارج النطاق المصرح به (الجلسات الخاصة تتجاوز make_request)
-        if not self.context.is_in_scope(url):
-            return
+        # Each identity uses its own cookie jar but the same pinned transport policy.
         try:
             if method == 'get':
-                res_attacker = self.attacker_session.get(url, timeout=10, allow_redirects=False)
-                res_victim = self.victim_session.get(url, timeout=10, allow_redirects=False)
+                res_attacker = self.context.make_scoped_session_request(
+                    self.attacker_session, 'get', url, timeout=10
+                )
+                res_victim = self.context.make_scoped_session_request(
+                    self.victim_session, 'get', url, timeout=10
+                )
             else:
-                res_attacker = self.attacker_session.post(url, data=data, timeout=10, allow_redirects=False)
-                res_victim = self.victim_session.post(url, data=data, timeout=10, allow_redirects=False)
+                res_attacker = self.context.make_scoped_session_request(
+                    self.attacker_session, 'post', url, data=data, timeout=10
+                )
+                res_victim = self.context.make_scoped_session_request(
+                    self.victim_session, 'post', url, data=data, timeout=10
+                )
 
-            if res_attacker.status_code == 200 and res_victim.status_code == 200:
+            if (res_attacker is not None and res_victim is not None
+                    and res_attacker.status_code == 200 and res_victim.status_code == 200):
                 if self._is_content_similar(res_attacker.text, res_victim.text):
                     self.context.add_vulnerability(
                         name="Insecure Direct Object References (IDOR)",
