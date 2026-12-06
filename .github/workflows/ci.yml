@@ -23,7 +23,22 @@ jobs:
     timeout-minutes: 15
     env:
       REDIS_URL: redis://127.0.0.1:6379/15
+      DATABASE_URL: postgresql+psycopg://scanner:scanner@127.0.0.1:5432/scanner_test
+      SCANNER_JOB_ENCRYPTION_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
     services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: scanner_test
+          POSTGRES_USER: scanner
+          POSTGRES_PASSWORD: scanner
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scanner -d scanner_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
       redis:
         image: redis:7-alpine
         ports:
