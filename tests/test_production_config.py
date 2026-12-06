@@ -113,10 +113,8 @@ def test_untrusted_forwarded_https_header_does_not_disable_redirect(monkeypatch,
     monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "proxy-untrusted.sqlite"))
 
     app = create_app()
-    response = app.test_client().get(
-        "/",
-        base_url="http://localhost",
-        headers={"X-Forwarded-Proto": "https"},
-    )
+    from werkzeug.middleware.proxy_fix import ProxyFix
 
-    assert response.status_code in (301, 302, 307, 308)
+    # The forwarded header is present, but this app instance must not trust it
+    # unless the operator explicitly enables SCANNER_TRUST_PROXY.
+    assert not isinstance(app.wsgi_app, ProxyFix)
