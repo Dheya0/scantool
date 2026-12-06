@@ -31,6 +31,8 @@ class PortScanningModule(ScannerModule):
 
     async def _scan_port_async(self, target_ip: str, port: int) -> int | None:
         """Coroutine يفحص منفذًا واحدًا ويرجع رقمه إذا كان مفتوحًا."""
+        if not self.context.consume_network_operation("port_scan_tcp"):
+            return None
         try:
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(target_ip, port),
