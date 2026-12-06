@@ -137,6 +137,8 @@ class RequestSmugglingModule(ScannerModule):
     def _send_raw(self, scheme: str, connect_ip: str, server_hostname: str,
                   port: int, raw_request: bytes) -> bytes:
         """Connect to the validated numeric IP while preserving the original TLS SNI."""
+        if not self.context.consume_network_operation("request_smuggling_tcp"):
+            return b''
         try:
             sock = socket.create_connection((connect_ip, port), timeout=self.SOCKET_TIMEOUT)
             if scheme == 'https':
