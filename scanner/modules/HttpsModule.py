@@ -78,8 +78,9 @@ class HttpsModule(ScannerModule):
         for address in addresses:
             if not self.context.consume_network_operation("tls_certificate_trust"):
                 return False
+            socket_timeout = max(0.05, min(5.0, self.context.remaining_scan_seconds))
             try:
-                with socket.create_connection((address, port), timeout=5) as sock:
+                with socket.create_connection((address, port), timeout=socket_timeout) as sock:
                     with context.wrap_socket(sock, server_hostname=host):
                         return True
             except ssl.SSLCertVerificationError as exc:
@@ -115,8 +116,9 @@ class HttpsModule(ScannerModule):
         for address in addresses:
             if not self.context.consume_network_operation("tls_certificate_details"):
                 return
+            socket_timeout = max(0.05, min(5.0, self.context.remaining_scan_seconds))
             try:
-                with socket.create_connection((address, port), timeout=5) as sock:
+                with socket.create_connection((address, port), timeout=socket_timeout) as sock:
                     with context.wrap_socket(sock, server_hostname=host) as ssock:
                         protocol_version = ssock.version()
                         if protocol_version in ["TLSv1", "TLSv1.1", "SSLv3", "SSLv2"]:
