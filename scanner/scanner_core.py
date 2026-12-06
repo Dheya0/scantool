@@ -674,6 +674,15 @@ class EthicalSecurityScannerV7:
                 else:
                     active_modules.append(cls)
 
+            # Add a bounded, signature-independent behavior pass to every configured scan.
+            # Operators can disable it explicitly; non-idempotent methods remain gated
+            # inside the module and are never enabled by this default.
+            if self.options.get("adaptive_discovery", True):
+                adaptive_cls = all_classes.get("AdaptiveBehaviorModule")
+                if adaptive_cls is not None and adaptive_cls not in active_modules:
+                    active_modules.append(adaptive_cls)
+                    self.logger.info("AdaptiveBehaviorModule enabled for bounded response-differential discovery.")
+
             phases = {1: [], 2: [], 3: [], 4: [], 5: []}
             for cls in active_modules:
                 phase = getattr(cls, "PHASE", 4)
