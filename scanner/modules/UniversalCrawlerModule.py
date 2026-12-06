@@ -63,12 +63,20 @@ class UniversalCrawlerModule(ScannerModule):
 
         # [إصلاح المحتمل 2] الاعتماد الآمن على domain
         target_parsed = urlparse(self.context.target_url)
-        self.domain = getattr(self.context, 'domain', target_parsed.netloc)
+        self.domain = (target_parsed.hostname or '').lower()
 
+        # Normalize explicit scope entries to hostnames. Do not compare netloc,
+        # because netloc may include a port and would reject valid in-scope links.
         scope_str = self.context.options.get('scope_domains', '')
-        self.allowed_domains: Set[str] = {self.domain}
-        if scope_str:
-            self.allowed_domains.update({d.strip().lower() for d in scope_str.split(',')})
+        self.allowed_domains: Set[str] = {self.domain} if self.domain else set()
+        for entry in scope_str.split(','):
+            entry = entry.strip()
+            if not entry:
+                continue
+            parsed_scope = urlparse(entry if '://' in entry else f'//{entry}')
+            scope_host = (parsed_scope.hostname or '').lower().rstrip('.')
+            if scope_host:
+                self.allowed_domains.add(scope_host)
 
         self.robot_parsers: Dict[str, RobotFileParser] = {}
 
@@ -138,8 +146,10 @@ class UniversalCrawlerModule(ScannerModule):
                 # 1. التمرير العميق [إصلاح النقص 7]
                 self._scroll_to_bottom(driver)
 
-                # 2. التفاعل العميق (Shadow DOM & Recursion) [إصلاح النقص 1 و 6]
-                self._click_and_explore_recursively(driver, current_url)
+                # 2. Safe dynamic discovery: never click controls or submit forms.
+                # Buttons may perform purchases, deletions, transfers, or other state changes.
+                # Page rendering, scrolling, DOM parsing, and passive network-log inspection
+                # remain enabled; active interactions require a separate, explicit test workflow.
 
                 # 3. تحليل Iframes [إصلاح النقص 2]
                 self._analyze_iframes(driver, current_url)
@@ -160,47 +170,6 @@ class UniversalCrawlerModule(ScannerModule):
             for link in new_unseen:
                 q.append((link, depth + 1))
             seen.update(new_unseen)
-
-    def _click_and_explore_recursively(self, driver, base_url: str):
-        """[إصلاح النقص 1 و 5 و 6] تفاعل ذكي مع العناصر بما فيها Shadow DOM."""
-        try:
-            script = """
-            const getAllClickableElements = (root) => {
-                let elements = Array.from(root.querySelectorAll('a, button, [onclick], [role=button]'));
-                const shadowRoots = Array.from(root.querySelectorAll('*')).filter(el => el.shadowRoot);
-                for (const root of shadowRoots) {
-                    elements = elements.concat(getAllClickableElements(root.shadowRoot));
-                }
-                return elements;
-            };
-            return getAllClickableElements(document.body);
-            """
-
-            # نحصل على مسارات العناصر (xpaths/selectors) بدلاً من العناصر نفسها لتجنب StaleElement
-            elements_count = len(driver.execute_script(script) or [])
-
-            for i in range(min(elements_count, 15)):
-                try:
-                    # إعادة تقييم العناصر في كل دورة
-                    elements = driver.execute_script(script)
-                    if i >= len(elements): break
-                    element = elements[i]
-
-                    if element and element.is_displayed() and element.is_enabled():
-                        driver.execute_script("arguments[0].click();", element)
-                        time.sleep(1)  # وقت قصير لمعالجة الـ JS
-
-                        # التقط ما استجد في الصفحة
-                        self._parse_and_store_from_content(driver.page_source, driver.current_url, 'text/html')
-
-                        # إذا انتقلنا بعيداً، نعود
-                        if self._normalize_url(driver.current_url, base_url) != self._normalize_url(base_url, base_url):
-                            driver.back()
-                            WebDriverWait(driver, 10).until(EC.presence_of_element_located((By.TAG_NAME, 'body')))
-                except (StaleElementReferenceException, Exception):
-                    continue
-        except Exception as e:
-            self.logger.debug(f"Error exploring elements: {e}")
 
     def _scroll_to_bottom(self, driver):
         """[إصلاح النقص 7] تمرير أكثر ذكاءً للمحتوى اللانهائي."""
@@ -253,7 +222,7 @@ class UniversalCrawlerModule(ScannerModule):
         seen = {start_url}
         limit = int(self.context.options.get('thread_count', 20))
 
-        conn = aiohttp.TCPConnector(ssl=False, limit_per_host=limit)
+        conn = aiohttp.TCPConnector(ssl=True, limit_per_host=limit)
         async with aiohttp.ClientSession(connector=conn) as session:
             tasks = set()
             while q or tasks:
@@ -309,17 +278,52 @@ class UniversalCrawlerModule(ScannerModule):
         if content:
             self.js_endpoints.update(self._extract_js_endpoints(content, script_url))
 
+    def _resolve_scoped_redirect(self, current_url: str, location: str) -> Optional[str]:
+        """Resolve a redirect only when its destination remains in the approved crawl scope."""
+        candidate = self._normalize_url(urljoin(current_url, location), current_url)
+        if not candidate or not self._is_valid_target(candidate):
+            self.logger.warning("Blocked crawler redirect outside approved scope: %s", location)
+            return None
+        return candidate
+
     async def _fetch_async(self, session, url: str) -> Tuple[Optional[str], str]:
-        if self.polite_delay > 0: await asyncio.sleep(self.polite_delay)
+        if self.polite_delay > 0:
+            await asyncio.sleep(self.polite_delay)
+
         headers = {'User-Agent': random.choice(USER_AGENTS)}
-        try:
-            timeout = aiohttp.ClientTimeout(total=int(self.context.options.get('timeout', 10)))
-            async with session.get(url, allow_redirects=True, timeout=timeout, headers=headers) as r:
-                ct = r.headers.get('Content-Type', '')
-                if r.status == 200 and any(ct.startswith(p) for p in TEXT_MIME_PREFIXES):
-                    return await r.text(encoding='utf-8', errors='ignore'), ct
-        except Exception:
-            pass
+        timeout = aiohttp.ClientTimeout(total=int(self.context.options.get('timeout', 10)))
+        current_url = url
+
+        # Follow redirects manually so every destination is checked against scope.
+        for _ in range(6):
+            try:
+                async with session.get(
+                    current_url,
+                    allow_redirects=False,
+                    timeout=timeout,
+                    headers=headers
+                ) as response:
+                    if response.status in (301, 302, 303, 307, 308):
+                        location = response.headers.get('Location')
+                        if not location:
+                            return None, ""
+                        next_url = self._resolve_scoped_redirect(current_url, location)
+                        if not next_url:
+                            return None, ""
+                        current_url = next_url
+                        continue
+
+                    content_type = response.headers.get('Content-Type', '')
+                    if response.status == 200 and any(
+                        content_type.startswith(prefix) for prefix in TEXT_MIME_PREFIXES
+                    ):
+                        return await response.text(encoding='utf-8', errors='ignore'), content_type
+                    return None, ""
+            except Exception as exc:
+                self.logger.debug("Async fetch failed for %s: %s", current_url, exc)
+                return None, ""
+
+        self.logger.warning("Crawler redirect limit reached for %s", url)
         return None, ""
 
     def _crawl_static_sync(self, start_url: str):
@@ -458,9 +462,14 @@ class UniversalCrawlerModule(ScannerModule):
         if not url: return False
         try:
             p = urlparse(url)
-            if p.scheme not in ('http', 'https'): return False
-            if p.netloc.lower() not in self.allowed_domains: return False
-            if any(p.path.lower().endswith(ext) for ext in BINARY_EXT_BLACKLIST): return False
+            host = (p.hostname or '').lower().rstrip('.')
+            if p.scheme not in ('http', 'https') or not host:
+                return False
+            if not any(host == allowed or host.endswith('.' + allowed)
+                       for allowed in self.allowed_domains):
+                return False
+            if any(p.path.lower().endswith(ext) for ext in BINARY_EXT_BLACKLIST):
+                return False
             return self._respect_robots(url)
         except Exception:
             return False
