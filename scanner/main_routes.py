@@ -393,7 +393,7 @@ def scan_route():
 
         # Scan execution is owned by the durable RQ worker, never by a Flask
         # request/daemon thread. Secrets in options are Fernet-encrypted in Redis.
-        enqueue_scan(scan_id, target_url, current_user.username, options)
+        enqueue_scan(scan_id, target_url, str(current_user.id), options)
 
         flash(f"تم إرسال الفحص إلى طابور التنفيذ: {target_url}", "success")
         return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
