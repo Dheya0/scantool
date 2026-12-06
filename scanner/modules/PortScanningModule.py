@@ -118,7 +118,7 @@ class PortScanningModule(ScannerModule):
 
         open_ports = sorted(set(open_ports))
 
-            # [إصلاح 5] تحديث السياق المشترك ليراه الجميع
+        if open_ports:
             techs = self.context.get_shared_data('technologies', {})
             techs['open_ports'] = open_ports
             self.context.set_shared_data('technologies', techs)
@@ -126,9 +126,15 @@ class PortScanningModule(ScannerModule):
             self.context.add_vulnerability(
                 name="Network Ports Exposed",
                 severity="Info",
-                description=f"The host has common network ports open. Open ports expose services to the internet, significantly increasing the attack surface if these services are vulnerable or misconfigured.",
+                description=(
+                    "The host has explicitly authorized network ports open. Review whether "
+                    "each exposed service is required and appropriately restricted."
+                ),
                 cwe="CWE-200",
-                remediation="Apply the principle of least privilege. Review all open ports and use a firewall to close or restrict access to any port that is not strictly required for public application functionality.",
+                remediation=(
+                    "Apply least privilege. Restrict or close any port that is not required "
+                    "for the approved application or service."
+                ),
                 evidence={
                     'host': host,
                     'resolved_ips': scanned_addresses,
@@ -136,6 +142,10 @@ class PortScanningModule(ScannerModule):
                     'open_ports_discovered': open_ports
                 }
             )
-            self.logger.info(f"Port scanning completed. Found open ports: {open_ports} across {scanned_addresses}")
+            self.logger.info(
+                f"Port scanning completed. Found open ports: {open_ports} across {scanned_addresses}"
+            )
         else:
-            self.logger.info(f"Port scanning completed. No approved open ports found on {scanned_addresses}.")
+            self.logger.info(
+                f"Port scanning completed. No approved open ports found on {scanned_addresses}."
+            )
