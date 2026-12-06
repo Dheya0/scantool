@@ -19,6 +19,10 @@ services:
       SCANNER_JOB_ENCRYPTION_KEY: ${SCANNER_JOB_ENCRYPTION_KEY:?Set SCANNER_JOB_ENCRYPTION_KEY in .env}
       SCAN_QUEUE_NAME: scans
       SCAN_JOB_TIMEOUT_SECONDS: ${SCAN_JOB_TIMEOUT_SECONDS:-5400}
+      SCAN_DEFAULT_MAX_NETWORK_OPERATIONS: ${SCAN_DEFAULT_MAX_NETWORK_OPERATIONS:-2000}
+      SCAN_HARD_MAX_NETWORK_OPERATIONS: ${SCAN_HARD_MAX_NETWORK_OPERATIONS:-5000}
+      SCAN_DEFAULT_MAX_DURATION_SECONDS: ${SCAN_DEFAULT_MAX_DURATION_SECONDS:-3600}
+      SCAN_HARD_MAX_DURATION_SECONDS: ${SCAN_HARD_MAX_DURATION_SECONDS:-5400}
       SCANNER_ROLE: web
       FLASK_RUN_HOST: 0.0.0.0
       FLASK_RUN_PORT: 5003
@@ -27,6 +31,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    cpus: "1.00"
+    mem_limit: 1g
+    pids_limit: 256
     restart: unless-stopped
 
   scanner-worker:
@@ -43,6 +50,10 @@ services:
       SCANNER_JOB_ENCRYPTION_KEY: ${SCANNER_JOB_ENCRYPTION_KEY:?Set SCANNER_JOB_ENCRYPTION_KEY in .env}
       SCAN_QUEUE_NAME: scans
       SCAN_JOB_TIMEOUT_SECONDS: ${SCAN_JOB_TIMEOUT_SECONDS:-5400}
+      SCAN_DEFAULT_MAX_NETWORK_OPERATIONS: ${SCAN_DEFAULT_MAX_NETWORK_OPERATIONS:-2000}
+      SCAN_HARD_MAX_NETWORK_OPERATIONS: ${SCAN_HARD_MAX_NETWORK_OPERATIONS:-5000}
+      SCAN_DEFAULT_MAX_DURATION_SECONDS: ${SCAN_DEFAULT_MAX_DURATION_SECONDS:-3600}
+      SCAN_HARD_MAX_DURATION_SECONDS: ${SCAN_HARD_MAX_DURATION_SECONDS:-5400}
       SCANNER_ROLE: worker
     depends_on:
       db:
@@ -51,6 +62,11 @@ services:
         condition: service_healthy
       scanner:
         condition: service_healthy
+    healthcheck:
+      disable: true
+    cpus: "2.00"
+    mem_limit: 3g
+    pids_limit: 512
     restart: unless-stopped
 
   db:
@@ -62,6 +78,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    cpus: "1.00"
+    mem_limit: 1g
+    pids_limit: 128
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U scanner -d scanner"]
       interval: 10s
@@ -77,6 +96,9 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     volumes:
       - redis_data:/data
+    cpus: "0.50"
+    mem_limit: 512m
+    pids_limit: 128
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
       interval: 10s
