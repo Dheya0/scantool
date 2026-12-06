@@ -54,7 +54,11 @@ def test_rq_enqueue_encrypts_options_and_cancels_queued_job(monkeypatch):
         encrypted_payload = raw_connection.get(queueing.payload_key(scan_id))
         assert encrypted_payload is not None
         assert b"a-secret-that-must-not-be-plain-in-redis" not in encrypted_payload
-        assert queueing.decrypt_scan_options(encrypted_payload) == options
+        assert queueing.decrypt_scan_options(encrypted_payload) == {
+            **options,
+            "rate_limit_tenant": "integration-test",
+        }
+        assert job.timeout == int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "6000"))
 
         state = decoded_connection.hgetall(f"scan:{scan_id}")
         assert state["status"] == "queued"
