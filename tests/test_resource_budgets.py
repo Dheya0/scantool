@@ -160,3 +160,43 @@ def test_http_connect_and_read_timeouts_are_clamped_to_remaining_budget(monkeypa
 
     assert scanner._bounded_http_timeout((5, 20)) == (1.25, 1.25)
     assert scanner._bounded_http_timeout(30) == (1.25, 1.25)
+
+
+def test_core_redirect_callback_counts_followed_http_request(monkeypatch):
+    from scanner.scanner_core import _ScopedSession
+
+    scanner = bare_budget_scanner(monkeypatch, max_operations=2)
+    session = _ScopedSession(
+        lambda _url: True,
+        scanner.consume_http_redirect,
+        scanner._record_blocked_redirect,
+    )
+    response = __import__("requests").Response()
+    response.status_code = 302
+    response.headers["Location"] = "/next"
+    response.url = "https://authorized.example.test/start"
+    response.request = __import__("requests").Request("GET", response.url).prepare()
+
+    assert session.get_redirect_target(response) == "/next"
+    assert scanner._network_operations == 1
+    assert scanner.results["scan_stats"]["requests_made"] == 1
+
+
+def test_core_redirect_callback_counts_out_of_scope_redirect_as_blocked(monkeypatch):
+    from scanner.scanner_core import _ScopedSession
+
+    scanner = bare_budget_scanner(monkeypatch, max_operations=2)
+    session = _ScopedSession(
+        lambda _url: False,
+        scanner.consume_http_redirect,
+        scanner._record_blocked_redirect,
+    )
+    response = __import__("requests").Response()
+    response.status_code = 302
+    response.headers["Location"] = "https://outside.example.test/"
+    response.url = "https://authorized.example.test/start"
+    response.request = __import__("requests").Request("GET", response.url).prepare()
+
+    assert session.get_redirect_target(response) is None
+    assert scanner._network_operations == 0
+    assert scanner.results["scan_stats"]["requests_blocked"] == 1
