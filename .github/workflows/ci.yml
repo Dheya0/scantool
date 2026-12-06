@@ -191,7 +191,7 @@ jobs:
           set -euo pipefail
 
           # Start a loopback-only HTTP fixture inside the worker container.
-          docker compose exec -d scanner-worker sh -c 'mkdir -p /tmp/scan-fixture && printf "<!doctype html><html><head><title>CI Scan Fixture</title></head><body><h1>Authorized CI Target</h1></body></html>" > /tmp/scan-fixture/index.html && python -m http.server 8765 --bind 127.0.0.1 --directory /tmp/scan-fixture >/tmp/scan-fixture/http.log 2>&1 & echo $! >/tmp/scan-fixture-launcher.pid; wait'
+          docker compose exec -d scanner-worker sh -c 'mkdir -p /tmp/scan-fixture; printf "<!doctype html><html><head><title>CI Scan Fixture</title></head><body><h1>Authorized CI Target</h1></body></html>" > /tmp/scan-fixture/index.html; python -m http.server 8765 --bind 127.0.0.1 --directory /tmp/scan-fixture >/tmp/scan-fixture/http.log 2>&1 & echo $! >/tmp/scan-fixture/http.pid; wait $!'
           docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; r=urlopen('http://127.0.0.1:8765/', timeout=3); assert r.status == 200; print('Loopback test target ready:', r.status)"
 
           # Create an ephemeral API-only user in the disposable CI database.
