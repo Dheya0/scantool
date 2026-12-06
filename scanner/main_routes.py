@@ -473,7 +473,8 @@ def abort_scan_route(scan_id):
             })
             db.session.commit()
             redis_client.hset(f"scan:{scan_id}", "status", "aborted")
-            redis_client.rpush(f"scan:{scan_id}", "[USER ACTION] Cancelled before worker start.")
+            redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Cancelled before worker start.")
+            redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
             return jsonify({'status': 'success', 'scan_status': 'aborted'})
 
         redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
