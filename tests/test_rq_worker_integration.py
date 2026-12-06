@@ -101,4 +101,70 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
         def shutdown_selenium_driver(self):
             return None
 
-    from . import _does_not_exist  # noqa: F401
+    import scanner.scanner_core as core_module
+    monkeypatch.setattr(core_module, "EthicalSecurityScannerV7", StubScanner)
+
+    queue = Queue(name=queue_name, connection=queueing._rq_connection())
+    raw_connection = queueing._rq_connection()
+    decoded_connection.hset(f"scan:{scan_id}", mapping={
+        "status": "queued",
+        "progress": 0,
+        "target_url": target_url,
+    })
+    decoded_connection.set(
+        queueing.payload_key(scan_id),
+        queueing.encrypt_scan_options(expected_options),
+    )
+    job = queue.enqueue_call(
+        func="scanner.tasks.run_scan_job",
+        args=(scan_id,),
+        job_id=scan_id,
+        result_ttl=600,
+        failure_ttl=600,
+    )
+
+    try:
+        worker = SimpleWorker([queue], connection=raw_connection)
+        worker.work(burst=True, logging_level="WARNING")
+
+        completed_job = queue.fetch_job(scan_id)
+        assert completed_job is not None
+        assert str(completed_job.get_status(refresh=True)) == "finished"
+        assert completed_job.result == {"scan_id": scan_id, "status": "completed"}
+
+        with app.app_context():
+            persisted = scanner.db.session.get(Scan, scan_id)
+            assert persisted is not None
+            assert persisted.status == "completed"
+            result_data = json.loads(persisted.results)
+            assert result_data["scan_stats"]["test_worker"] is True
+
+        assert decoded_connection.hget(f"scan:{scan_id}", "status") == "completed"
+        assert decoded_connection.get(queueing.payload_key(scan_id)) is None
+    finally:
+        try:
+            queued_or_finished = queue.fetch_job(scan_id)
+            if queued_or_finished is not None:
+                queued_or_finished.delete()
+        except Exception:
+            pass
+        try:
+            with app.app_context():
+                persisted = scanner.db.session.get(Scan, scan_id)
+                if persisted is not None:
+                    scanner.db.session.delete(persisted)
+                owner = User.query.filter_by(username=f"rq-integration-{scan_id[:8]}").first()
+                if owner is not None:
+                    scanner.db.session.delete(owner)
+                scanner.db.session.commit()
+        except Exception:
+            scanner.db.session.rollback()
+        decoded_connection.delete(
+            f"scan:{scan_id}",
+            f"scan_log:{scan_id}",
+            queueing.payload_key(scan_id),
+        )
+        decoded_connection.close()
+        raw_connection.close()
+        monkeypatch.setattr(queueing, "_RQ_CONNECTION", None)
+        monkeypatch.setattr(queueing, "_RQ_CONNECTION_URL", None)
