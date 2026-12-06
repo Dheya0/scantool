@@ -93,10 +93,11 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         for item in ordered:
             raw_source_page = item.get("source_page")
             source_page = self._route(raw_source_page) if raw_source_page else ""
+            browser_session_id = str(item.get("browser_session_id") or "legacy-session")[:80]
             frame_id = str(item.get("frame_id") or "unknown-frame")[:160]
             loader_id = str(item.get("loader_id") or "unknown-loader")[:160]
             if source_page:
-                grouped[(source_page, frame_id, loader_id)].append(item)
+                grouped[(browser_session_id, source_page, frame_id, loader_id)].append(item)
 
             endpoint_path = self._route(item.get("url") or "")
             method = str(item.get("method") or "GET").upper()
