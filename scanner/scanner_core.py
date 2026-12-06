@@ -1169,32 +1169,100 @@ class EthicalSecurityScannerV7:
                 except Exception as e:
                     self.logger.error(f"Passive finalize failed for {type(p_mod).__name__}: {e}")
 
+    @staticmethod
+    def _normalize_severity(severity: Any) -> str:
+        """Map module labels to the scanner's canonical severity vocabulary."""
+        value = str(severity or "").strip().casefold()
+        aliases = {
+            "critical": "Critical",
+            "crit": "Critical",
+            "high": "High",
+            "medium": "Medium",
+            "moderate": "Medium",
+            "low": "Low",
+            "info": "Info",
+            "informational": "Info",
+            "none": "Info",
+        }
+        return aliases.get(value, "Info")
+
     def add_vulnerability(self, name, severity, description, cwe, remediation, evidence, cve=None, confidence=None):
-        """تسجيل الثغرة داخل الذاكرة مع منع التكرار.
+        """Add a normalized finding without allowing malformed metadata to corrupt reports.
 
-        [V8] معلمة confidence اختيارية (0..1): يقين الوحدة بكشفها. عند غيابها
-        يُقدَّر من اسم الثغرة (مؤكد/OOB = 0.95، محتمل = 0.55، كشف سلبِي = 0.75).
-        وتُرفق قيمة cvss_score تقريبية بكل نتيجة لتغذية RBVM والتقارير كمياً.
+        Confidence is a probability in the closed interval [0, 1]. Invalid or
+        non-finite values fall back to the conservative name-based estimate.
+        CVSS remains explicitly marked as an internal severity-bucket estimate,
+        not a standards-compliant CVSS vector or score.
         """
+        finding_name = str(name or "Unclassified finding").strip()[:200]
+        if not finding_name:
+            finding_name = "Unclassified finding"
+
+        raw_severity = str(severity or "").strip()
+        normalized_severity = self._normalize_severity(raw_severity)
+        if raw_severity and raw_severity.casefold() not in {
+            "critical", "crit", "high", "medium", "moderate", "low",
+            "info", "informational", "none",
+        }:
+            self.logger.warning(
+                "Unknown finding severity %r from a module; normalizing to Info.",
+                raw_severity,
+            )
+
+        normalized_evidence = clean_for_json(evidence if evidence is not None else {})
+        if not isinstance(normalized_evidence, dict):
+            normalized_evidence = {"raw_evidence": normalized_evidence}
+
+        url_key = str(
+            normalized_evidence.get("url")
+            or normalized_evidence.get("vulnerable_url")
+            or ""
+        )
+        param_key = str(normalized_evidence.get("parameter") or "")
+
         with self.vulnerability_lock:
-            # بناء مفتاح فريد يعتمد على الاسم والمكان
-            url_key = evidence.get('url', evidence.get('vulnerable_url', ''))
-            param_key = evidence.get('parameter', '')
-            key = (name, url_key, param_key)
+            vulnerabilities = self.results.setdefault("vulnerabilities", [])
+            self.results.setdefault("risk_score", 0)
 
-            if any(key == (v['name'], v['evidence'].get('url', v['evidence'].get('vulnerable_url', '')),
-                           v['evidence'].get('parameter', ''))
-                   for v in self.results['vulnerabilities']):
-                return
+            # Dedupe defensively: a malformed legacy entry must not abort the scan.
+            for existing in vulnerabilities:
+                if not isinstance(existing, dict):
+                    continue
+                existing_evidence = existing.get("evidence")
+                if not isinstance(existing_evidence, dict):
+                    existing_evidence = {}
+                existing_url = str(
+                    existing_evidence.get("url")
+                    or existing_evidence.get("vulnerable_url")
+                    or ""
+                )
+                existing_param = str(existing_evidence.get("parameter") or "")
+                if (
+                    existing.get("name") == finding_name
+                    and existing_url == url_key
+                    and existing_param == param_key
+                ):
+                    return
 
-            self.results['vulnerabilities'].append({
-                'name': name, 'severity': severity, 'description': description,
-                'cwe': cwe, 'remediation': remediation, 'evidence': evidence, 'cve': cve,
-                'confidence': round(self._coerce_confidence(confidence, name), 2),
-                'cvss_score': APPROX_CVSS_SCORES.get(severity, 0.0),
-                'detected_at': datetime.now().isoformat()
+            normalized_confidence = round(
+                self._coerce_confidence(confidence, finding_name), 2
+            )
+            self.results["vulnerabilities"].append({
+                "name": finding_name,
+                "severity": normalized_severity,
+                "description": str(description or ""),
+                "cwe": str(cwe)[:32] if cwe is not None else None,
+                "remediation": str(remediation or ""),
+                "evidence": normalized_evidence,
+                "cve": str(cve)[:64] if cve is not None else None,
+                "confidence": normalized_confidence,
+                "cvss_score": APPROX_CVSS_SCORES[normalized_severity],
+                "cvss_is_estimate": True,
+                "cvss_estimate_method": "severity_bucket_not_official_cvss",
+                "detected_at": datetime.now(timezone.utc).isoformat(),
             })
-            self.results['risk_score'] += SEVERITY_SCORES.get(severity, 0)
+            self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
+
             if redis_client:
                 try:
                     redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
@@ -1203,41 +1271,50 @@ class EthicalSecurityScannerV7:
 
     @staticmethod
     def _coerce_confidence(confidence, name: str) -> float:
-        """[V8 — إصلاح ظهر في العرض الحي] يقبل اليقين رقماً (0..1) أو مستوى نصياً.
+        """Accept numeric probabilities and named levels; reject malformed values.
 
-        وحدات الموجة الأولى (NoSQL/OpenRedirect/ParameterMining/RaceCondition)
-        تمرر مستويات نصية ('High'/'Certain'/'Medium'/'Low') — كان float('High')
-        ينهار فتضيع نتيجة الكشف بالكامل (خطأ "could not convert string to float").
-        الآن: خريطة المستويات + الرقم مباشرة + الرجوع للتقدير من الاسم.
+        The only accepted numeric range is [0, 1]. Out-of-range, boolean,
+        non-finite, and otherwise invalid inputs use the name-based estimate
+        rather than being silently promoted to certainty.
         """
-        if confidence is None:
-            return EthicalSecurityScannerV7._estimate_confidence(name)
+        fallback = EthicalSecurityScannerV7._estimate_confidence(name)
+        if confidence is None or isinstance(confidence, bool):
+            return fallback
+
         if isinstance(confidence, str):
-            level = {'Certain': 0.95, 'Confirmed': 0.95, 'High': 0.85,
-                     'Medium': 0.55, 'Low': 0.35, 'Info': 0.3}.get(confidence.strip().title())
-            if level is not None:
-                return level
-            try:
-                return float(confidence)
-            except (TypeError, ValueError):
-                return EthicalSecurityScannerV7._estimate_confidence(name)
-        return float(confidence)
+            value = confidence.strip().casefold()
+            levels = {
+                "certain": 0.95,
+                "confirmed": 0.95,
+                "high": 0.85,
+                "medium": 0.55,
+                "low": 0.35,
+                "info": 0.30,
+                "informational": 0.30,
+            }
+            if value in levels:
+                return levels[value]
+
+        try:
+            numeric = float(confidence)
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+
+        if not math.isfinite(numeric) or not 0.0 <= numeric <= 1.0:
+            return fallback
+        return numeric
 
     @staticmethod
     def _estimate_confidence(name: str) -> float:
-        """[V8] تقدير يقين الكشف من اسم الثغرة حين لا تمرر الوحدة قيمة صريحة.
-
-        المسميات في قاعدة الشيفرة تتبع اصطلاحاً ثابتاً (Confirmed/OOB للقطعيات،
-        Potential للمؤشرات الوقتية...) فنستثمره بدون لمس أي وحدة قائمة.
-        """
-        n = (name or '').lower()
-        if 'confirmed' in n or 'interaction' in n or 'blind' in n:
+        """Conservative fallback for modules that do not provide confidence."""
+        normalized_name = str(name or "").casefold()
+        if any(token in normalized_name for token in ("confirmed", "interaction", "blind")):
             return 0.95
-        if 'potential' in n or 'possible' in n or 'suspected' in n or 'time-based' in n:
-            return 0.6
-        if 'detected' in n or 'missing' in n or 'enabled' in n or 'exposed' in n or 'revealed' in n or 'weak' in n:
+        if any(token in normalized_name for token in ("potential", "possible", "suspected", "time-based")):
+            return 0.60
+        if any(token in normalized_name for token in ("detected", "missing", "enabled", "exposed", "revealed", "weak")):
             return 0.75
-        return 0.8
+        return 0.80
 
     def _update_progress(self, progress: int, message: str):
         if not redis_client:
