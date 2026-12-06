@@ -18,6 +18,9 @@ from . import db, redis_client
 from .base_module import OOBInteractionManager
 from .models import Scan, Vulnerability
 from .utils import clean_for_json
+from .finding_quality import (
+    DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
+)
 from .scan_context import ScanContext
 from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
 from .scoped_browser_proxy import ScopedBrowserProxy
@@ -1190,12 +1193,11 @@ class EthicalSecurityScannerV7:
         return aliases.get(value, "Info")
 
     def add_vulnerability(self, name, severity, description, cwe, remediation, evidence, cve=None, confidence=None):
-        """Add a normalized finding without allowing malformed metadata to corrupt reports.
+        """Add a normalized finding with evidence-aware confidence and deduplication.
 
-        Confidence is a probability in the closed interval [0, 1]. Invalid or
-        non-finite values fall back to the conservative name-based estimate.
-        CVSS remains explicitly marked as an internal severity-bucket estimate,
-        not a standards-compliant CVSS vector or score.
+        A module's confidence is treated as a claim, not ground truth: the
+        evidence assessment applies a transparent upper bound. Weakly evidenced
+        Critical/High findings remain visible but are explicitly flagged for review.
         """
         finding_name = str(name or "Unclassified finding").strip()[:200]
         if not finding_name:
@@ -1212,6 +1214,7 @@ class EthicalSecurityScannerV7:
                 raw_severity,
             )
 
+        cwe_value = str(cwe)[:32] if cwe is not None else None
         normalized_evidence = clean_for_json(evidence if evidence is not None else {})
         if not isinstance(normalized_evidence, dict):
             normalized_evidence = {"raw_evidence": normalized_evidence}
@@ -1219,15 +1222,30 @@ class EthicalSecurityScannerV7:
         url_key = str(
             normalized_evidence.get("url")
             or normalized_evidence.get("vulnerable_url")
+            or normalized_evidence.get("source_url")
+            or normalized_evidence.get("checked_url")
             or ""
+        ).strip()
+        param_key = str(normalized_evidence.get("parameter") or "").strip()
+        confidence_claim, confidence_source = normalize_confidence(confidence)
+        evidence_assessment = assess_evidence(normalized_evidence)
+        effective_confidence = round(
+            min(confidence_claim, evidence_assessment["confidence_cap"]), 2
         )
-        param_key = str(normalized_evidence.get("parameter") or "")
+        needs_review = (
+            normalized_severity in {"Critical", "High"}
+            and (
+                evidence_assessment["strength"] in {"limited", "insufficient"}
+                or effective_confidence < 0.65
+            )
+        )
 
         with self.vulnerability_lock:
             vulnerabilities = self.results.setdefault("vulnerabilities", [])
             self.results.setdefault("risk_score", 0)
 
-            # Dedupe defensively: a malformed legacy entry must not abort the scan.
+            # A malformed legacy entry must not abort the scan. CWE is part of
+            # identity: one endpoint/parameter can contain distinct weakness classes.
             for existing in vulnerabilities:
                 if not isinstance(existing, dict):
                     continue
@@ -1237,28 +1255,72 @@ class EthicalSecurityScannerV7:
                 existing_url = str(
                     existing_evidence.get("url")
                     or existing_evidence.get("vulnerable_url")
+                    or existing_evidence.get("source_url")
+                    or existing_evidence.get("checked_url")
                     or ""
-                )
-                existing_param = str(existing_evidence.get("parameter") or "")
+                ).strip()
+                existing_param = str(existing_evidence.get("parameter") or "").strip()
+                existing_cwe = existing.get("cwe")
                 if (
                     existing.get("name") == finding_name
                     and existing_url == url_key
                     and existing_param == param_key
+                    and str(existing_cwe or "").casefold() == str(cwe_value or "").casefold()
                 ):
+                    merged_evidence = merge_observation(
+                        existing_evidence, normalized_evidence
+                    )
+                    merged_assessment = assess_evidence(merged_evidence)
+                    prior_claim = existing.get(
+                        "confidence_before_evidence_cap",
+                        existing.get("confidence", DEFAULT_CONFIDENCE),
+                    )
+                    try:
+                        prior_claim = float(prior_claim)
+                    except (TypeError, ValueError, OverflowError):
+                        prior_claim = DEFAULT_CONFIDENCE
+                    if not math.isfinite(prior_claim) or not 0.0 <= prior_claim <= 1.0:
+                        prior_claim = DEFAULT_CONFIDENCE
+
+                    if confidence_claim > prior_claim:
+                        best_claim = confidence_claim
+                        best_source = confidence_source
+                    else:
+                        best_claim = prior_claim
+                        best_source = existing.get("confidence_source", confidence_source)
+
+                    merged_confidence = round(
+                        min(best_claim, merged_assessment["confidence_cap"]), 2
+                    )
+                    existing["evidence"] = merged_evidence
+                    existing["evidence_assessment"] = merged_assessment
+                    existing["confidence_before_evidence_cap"] = round(best_claim, 2)
+                    existing["confidence_source"] = best_source
+                    existing["confidence"] = merged_confidence
+                    existing["corroboration_count"] = merged_assessment["observation_count"]
+                    existing["evidence_review_required"] = (
+                        existing.get("severity") in {"Critical", "High"}
+                        and (
+                            merged_assessment["strength"] in {"limited", "insufficient"}
+                            or merged_confidence < 0.65
+                        )
+                    )
                     return
 
-            normalized_confidence = round(
-                self._coerce_confidence(confidence, finding_name), 2
-            )
             self.results["vulnerabilities"].append({
                 "name": finding_name,
                 "severity": normalized_severity,
                 "description": str(description or ""),
-                "cwe": str(cwe)[:32] if cwe is not None else None,
+                "cwe": cwe_value,
                 "remediation": str(remediation or ""),
                 "evidence": normalized_evidence,
                 "cve": str(cve)[:64] if cve is not None else None,
-                "confidence": normalized_confidence,
+                "confidence": effective_confidence,
+                "confidence_before_evidence_cap": round(confidence_claim, 2),
+                "confidence_source": confidence_source,
+                "evidence_assessment": evidence_assessment,
+                "corroboration_count": 1,
+                "evidence_review_required": needs_review,
                 "cvss_score": APPROX_CVSS_SCORES[normalized_severity],
                 "cvss_is_estimate": True,
                 "cvss_estimate_method": "severity_bucket_not_official_cvss",
@@ -1273,51 +1335,14 @@ class EthicalSecurityScannerV7:
                     self.logger.exception("Unable to update Redis finding counter.")
 
     @staticmethod
-    def _coerce_confidence(confidence, name: str) -> float:
-        """Accept numeric probabilities and named levels; reject malformed values.
-
-        The only accepted numeric range is [0, 1]. Out-of-range, boolean,
-        non-finite, and otherwise invalid inputs use the name-based estimate
-        rather than being silently promoted to certainty.
-        """
-        fallback = EthicalSecurityScannerV7._estimate_confidence(name)
-        if confidence is None or isinstance(confidence, bool):
-            return fallback
-
-        if isinstance(confidence, str):
-            value = confidence.strip().casefold()
-            levels = {
-                "certain": 0.95,
-                "confirmed": 0.95,
-                "high": 0.85,
-                "medium": 0.55,
-                "low": 0.35,
-                "info": 0.30,
-                "informational": 0.30,
-            }
-            if value in levels:
-                return levels[value]
-
-        try:
-            numeric = float(confidence)
-        except (TypeError, ValueError, OverflowError):
-            return fallback
-
-        if not math.isfinite(numeric) or not 0.0 <= numeric <= 1.0:
-            return fallback
-        return numeric
+    def _coerce_confidence(confidence, name: str = "") -> float:
+        """Compatibility wrapper; confidence is no longer inferred from titles."""
+        return normalize_confidence(confidence)[0]
 
     @staticmethod
     def _estimate_confidence(name: str) -> float:
-        """Conservative fallback for modules that do not provide confidence."""
-        normalized_name = str(name or "").casefold()
-        if any(token in normalized_name for token in ("confirmed", "interaction", "blind")):
-            return 0.95
-        if any(token in normalized_name for token in ("potential", "possible", "suspected", "time-based")):
-            return 0.60
-        if any(token in normalized_name for token in ("detected", "missing", "enabled", "exposed", "revealed", "weak")):
-            return 0.75
-        return 0.80
+        """Conservative fallback retained for callers of the previous API."""
+        return normalize_confidence(None)[0]
 
     def _update_progress(self, progress: int, message: str):
         if not redis_client:
