@@ -237,7 +237,6 @@ def test_orphaned_worker_reconciliation_preserves_snapshot_and_deletes_secret(mo
         failure_ttl=600,
     )
     failed_job.set_status(JobStatus.FAILED)
-    failed_job.exc_info = "rq.exceptions.AbandonedJobError: worker process terminated unexpectedly"
     failed_job.save()
     queue.failed_job_registry.add(failed_job, ttl=600)
     assert scan_id in queue.failed_job_registry
