@@ -29,7 +29,9 @@ The goal is a safe, evidence-driven web application security assessment platform
 - [x] Route Access Control identity sessions through the scoped HTTP transport.
 - [x] Route TLS certificate checks and raw Request Smuggling sockets to policy-validated numeric addresses.
 - [x] Require an explicit port list and separate authorization before port scanning; no implicit default port sweep.
+- [x] Require an explicit port list and separate authorization before port scanning; no implicit default port sweep.
 - [x] Gate Selenium/Chrome behind an explicitly configured egress proxy declaration.
+- [ ] Independently validate browser proxy enforcement and block unproxied worker egress at the container/network firewall.
 - [x] Move Web UI and REST API scan submission away from Flask daemon threads to a durable Redis/RQ queue.
 - [x] Encrypt scan options (including submitted account credentials) with Fernet before storing them in Redis; RQ job arguments contain only the scan ID.
 - [x] Add a separate RQ worker entry point and separate binary Redis connection for RQ serialization.
@@ -47,7 +49,8 @@ The goal is a safe, evidence-driven web application security assessment platform
 
 ### Still required to close Phase 1
 
-- [ ] Add a real end-to-end integration test with Redis, PostgreSQL, the RQ worker, job enqueue, job execution, status polling, cancellation, and result persistence.
+- [x] Add a real Redis-backed RQ integration test for job enqueue, encrypted payload storage, scan-id-only job arguments, and queued cancellation.
+- [ ] Add an end-to-end test that executes a job in a live worker with PostgreSQL, status polling, cancellation, and result persistence.
 - [ ] Run and verify the complete Docker Compose stack; this environment has validated CI, not a live Compose deployment.
 - [ ] Prove egress controls at the container/network firewall boundary, including DNS rebinding and all supported socket/browser paths.
 - [ ] Configure and independently validate a real scope-enforcing browser egress proxy; the current Selenium gate trusts the operator's proxy declaration and does not itself prove proxy enforcement.
@@ -61,15 +64,15 @@ The goal is a safe, evidence-driven web application security assessment platform
 
 ### Phase 1 verification evidence
 
-The GitHub Actions run for commit `d24c4cfeb787e68903088953d0dd3e7b44d6c54e` completed successfully on Python 3.12:
+The GitHub Actions run for commit `6e243eeae023c520cee37b538cbd03b2a649e6d4` completed successfully on Python 3.12:
 
 - Python compile check: passed.
-- Automated tests: **53 passed, 0 failed**.
+- Automated tests: **54 passed, 0 failed**, including a real Redis/RQ integration test.
 - Flask Application Factory smoke check: passed.
 
-The test suite includes crawler scope/redirect regressions, a real local HTTP transport test proving that Requests connects to the validated numeric IP, private/mixed DNS rejection, explicit port-scan authorization, encrypted queue payloads, Redis binary-connection contract, cancellation-state behavior, production-secret policy, account-security regressions, and safe log rendering.
+The test suite includes crawler scope/redirect regressions, a real local HTTP transport test proving that Requests connects to the validated numeric IP, private/mixed DNS rejection, explicit port-scan authorization, encrypted queue payloads, Redis binary-connection contract, a real Redis/RQ enqueue-and-cancel test, cancellation-state behavior, production-secret policy, account-security regressions, and safe log rendering.
 
-These are unit/regression and smoke checks. They do not replace the outstanding Redis/PostgreSQL/RQ integration run, Docker Compose validation, external egress/firewall assessment, or full module benchmark.
+These are unit/regression and smoke checks. The Redis test verifies queue creation, encrypted payload storage, job arguments, and queued cancellation, but does not execute a job in a live worker or prove PostgreSQL result persistence. Docker Compose validation, worker crash/restart tests, external egress/firewall assessment, and full module benchmarks remain outstanding.
 
 ## Phase 2 — Discovery and crawling
 
