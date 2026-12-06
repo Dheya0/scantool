@@ -76,6 +76,8 @@ class HttpsModule(ScannerModule):
         context = ssl.create_default_context()
 
         for address in addresses:
+            if not self.context.consume_network_operation("tls_certificate_trust"):
+                return False
             try:
                 with socket.create_connection((address, port), timeout=5) as sock:
                     with context.wrap_socket(sock, server_hostname=host):
@@ -111,6 +113,8 @@ class HttpsModule(ScannerModule):
         context.verify_mode = ssl.CERT_NONE
 
         for address in addresses:
+            if not self.context.consume_network_operation("tls_certificate_details"):
+                return
             try:
                 with socket.create_connection((address, port), timeout=5) as sock:
                     with context.wrap_socket(sock, server_hostname=host) as ssock:
