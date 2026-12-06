@@ -28,8 +28,7 @@ The goal is a safe, evidence-driven web application security assessment platform
 - [x] Route aiohttp crawler DNS through a scope-validating resolver.
 - [x] Route Access Control identity sessions through the scoped HTTP transport.
 - [x] Route TLS certificate checks and raw Request Smuggling sockets to policy-validated numeric addresses.
-- [x] Require an explicit port list and separate authorization before port scanning; no implicit default port sweep.
-- [x] Require an explicit port list and separate authorization before port scanning; no implicit default port sweep.
+- [x] Require an explicit port list and separate authorization before port scanning; every host/port pair is checked before its TCP connection.
 - [x] Gate Selenium/Chrome behind an explicitly configured egress proxy declaration.
 - [ ] Independently validate browser proxy enforcement and block unproxied worker egress at the container/network firewall.
 - [x] Move Web UI and REST API scan submission away from Flask daemon threads to a durable Redis/RQ queue.
@@ -39,6 +38,10 @@ The goal is a safe, evidence-driven web application security assessment platform
 - [x] Replace finalization from request/module cancellation paths with a cooperative cancellation signal and orchestration-owned finalization.
 - [x] Distinguish completed, aborted, module-failed, and fatal/timeout outcomes; do not turn a fatal orchestration error into `completed`.
 - [x] Add per-module state and progress events, request/blocked/error counters, and bounded live logs in Redis.
+- [x] Enforce a server-capped per-scan target-network-operation budget and wall-clock budget; clamp HTTP, crawler, TLS, raw TCP, and browser-navigation timeouts to the remaining scan time.
+- [x] Count automatic in-scope HTTP redirects and refuse further redirects when the operation budget is exhausted.
+- [x] Apply Docker Compose CPU, memory, and PID limits to Web, Worker, PostgreSQL, and Redis services; disable the inherited Web healthcheck for the non-HTTP Worker.
+- [x] Validate the Docker Compose configuration with `docker compose config --quiet` in CI.
 - [x] Require a non-placeholder production Flask secret of at least 32 characters.
 - [x] Require password plus current TOTP before disabling 2FA.
 - [x] Use POST + CSRF for logout and require confirmed email at login.
@@ -49,12 +52,16 @@ The goal is a safe, evidence-driven web application security assessment platform
 
 ### Still required to close Phase 1
 
-- [x] Add a real Redis-backed RQ integration test for job enqueue, encrypted payload storage, scan-id-only job arguments, and queued cancellation.
-- [ ] Add an end-to-end test that executes a job in a live worker with PostgreSQL, status polling, cancellation, and result persistence.
+- [x] Add a Redis-backed RQ enqueue/cancel integration test with encrypted payload storage and scan-id-only job arguments.
+- [x] Execute the real `run_scan_job` entry point using RQ `SimpleWorker` against real Redis and PostgreSQL; verify decryption, result persistence, final status, and payload cleanup.
+- [x] Test orphaned-worker reconciliation against real Redis/PostgreSQL, preserving the partial report and deleting its orphaned encrypted payload.
+- [ ] Run the separate `rq worker` container through a full Compose deployment and verify Web/API enqueue, live polling, cancellation, and PostgreSQL result persistence end to end.
 - [ ] Run and verify the complete Docker Compose stack; this environment has validated CI, not a live Compose deployment.
 - [ ] Prove egress controls at the container/network firewall boundary, including DNS rebinding and all supported socket/browser paths.
 - [ ] Configure and independently validate a real scope-enforcing browser egress proxy; the current Selenium gate trusts the operator's proxy declaration and does not itself prove proxy enforcement.
-- [ ] Add hard per-scan CPU, memory, request-rate, wall-clock, and total-request budgets; current worker concurrency is capped, but resource budgets are not complete.
+- [x] Add hard per-scan total network-operation and wall-clock budgets, plus per-service CPU/memory/PID ceilings in Compose.
+- [ ] Add token-bucket request-rate limits per target/tenant and usage quotas.
+- [ ] Measure per-scan CPU and memory consumption and enforce a per-job limit inside the worker; current Compose limits are per service/container.
 - [ ] Add retry/backoff/dead-letter behavior for transient queue/worker infrastructure faults.
 - [ ] Prove that cancellation of every supported module type leaves no worker making requests or writing results after finalization.
 - [ ] Make the scan lifecycle and event persistence fully transactional/idempotent across PostgreSQL and Redis. Current snapshots and queue state are separate persistence operations.
@@ -64,15 +71,16 @@ The goal is a safe, evidence-driven web application security assessment platform
 
 ### Phase 1 verification evidence
 
-The GitHub Actions run for commit `6e243eeae023c520cee37b538cbd03b2a649e6d4` completed successfully on Python 3.12:
+The latest verified GitHub Actions run for commit `f244557841996490c277d46d9e40e4dac6aa8e2c` completed successfully on Python 3.12:
 
 - Python compile check: passed.
-- Automated tests: **54 passed, 0 failed**, including a real Redis/RQ integration test.
+- Docker Compose configuration validation: passed.
+- Automated tests: **80 passed, 0 failed**.
 - Flask Application Factory smoke check: passed.
 
-The test suite includes crawler scope/redirect regressions, a real local HTTP transport test proving that Requests connects to the validated numeric IP, private/mixed DNS rejection, explicit port-scan authorization, encrypted queue payloads, Redis binary-connection contract, a real Redis/RQ enqueue-and-cancel test, cancellation-state behavior, production-secret policy, account-security regressions, and safe log rendering.
+The suite covers DNS/IP pinning, host/port scope, per-port authorization, actual local HTTP transport, redirect accounting, crawler/TLS/raw-socket budget refusal, hard-capped network and duration budgets, encrypted RQ payloads, real Redis/PostgreSQL worker-task execution through `SimpleWorker`, orphan recovery, partial-report preservation, production-secret policy, account-security regressions, and safe scan-log rendering.
 
-These are unit/regression and smoke checks. The Redis test verifies queue creation, encrypted payload storage, job arguments, and queued cancellation, but does not execute a job in a live worker or prove PostgreSQL result persistence. Docker Compose validation, worker crash/restart tests, external egress/firewall assessment, and full module benchmarks remain outstanding.
+The RQ worker task is tested against real Redis and PostgreSQL, but it is invoked through `SimpleWorker` in CI. A full separate Worker container lifecycle through Docker Compose has not yet been run. CI validates Compose syntax/configuration only; it does not prove container startup, live network-firewall enforcement, or browser subresource isolation. The full module benchmark and worker crash/restart test remain outstanding.
 
 ## Phase 2 — Discovery and crawling
 
