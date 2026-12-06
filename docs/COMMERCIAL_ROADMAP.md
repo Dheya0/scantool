@@ -112,6 +112,16 @@ Phase 1 still remains **in progress**. Independent firewall/browser-subresource 
 
 ## Phase 3 — Detection engine
 
+### Evidence-quality foundation implemented
+
+- [x] Normalize numeric and named module confidence values with explicit provenance; use a conservative engine default instead of confidence inferred from finding titles.
+- [x] Classify evidence by auditable structure: cross-origin matrix, differential response, response-backed probe, static source-to-sink trace, configuration observation, structured observation, or location-only evidence.
+- [x] Apply transparent evidence-based confidence ceilings without silently changing a module's declared severity.
+- [x] Preserve distinct corroborating observations when deduplicating the same finding; include CWE in finding identity and avoid double-counting risk.
+- [x] Flag Critical/High findings whose evidence is limited or whose calibrated confidence is low.
+- [x] Display calibrated confidence, evidence class, module confidence claim, and review flags in generated reports.
+
+
 - [ ] Define a common module contract and normalized finding schema.
 - [ ] Separate passive, active, authenticated, intrusive, and experimental modules.
 - [ ] Rework SQLi, XSS/DOM XSS, SSRF, XXE, SSTI, command injection, IDOR/BAC, JWT, GraphQL, and misconfiguration checks.
