@@ -115,9 +115,23 @@ def _load_configuration(app: Flask):
     os.makedirs(app.instance_path, exist_ok=True)  # Ensure instance folder exists
 
     is_production = os.getenv('FLASK_ENV') == 'production'
+    configured_secret = (os.getenv('FLASK_SECRET_KEY') or '').strip()
+    development_secret = 'a-super-secret-key-for-development'
+
+    if is_production:
+        if (
+            not configured_secret
+            or configured_secret == development_secret
+            or configured_secret.lower().startswith(("change-me", "replace-with", "your-secret"))
+            or len(configured_secret) < 32
+        ):
+            raise RuntimeError(
+                "Production startup refused: FLASK_SECRET_KEY must be a unique random value "
+                "of at least 32 characters. Generate one with secrets.token_urlsafe(48)."
+            )
 
     app.config.from_mapping(
-        SECRET_KEY=os.getenv('FLASK_SECRET_KEY', 'a-super-secret-key-for-development'),
+        SECRET_KEY=configured_secret or development_secret,
         SQLALCHEMY_DATABASE_URI=_resolve_database_uri(app),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         TEMPLATES_AUTO_RELOAD=not is_production,
