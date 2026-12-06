@@ -35,17 +35,25 @@ APPROX_CVSS_SCORES = {'Critical': 9.3, 'High': 7.5, 'Medium': 5.4, 'Low': 3.1, '
 
 
 class _ScopedSession(requests.Session):
-    """[فحص 2026-12 — H2] جلسة ترفض متابعة إعادة توجيه تخرج عن النطاق المصرح به."""
+    """Session that enforces scope and accounts for every followed redirect."""
 
-    def __init__(self, is_in_scope):
+    def __init__(self, is_in_scope, consume_operation=None):
         super().__init__()
         self._scope_check = is_in_scope
+        self._consume_operation = consume_operation
 
     def get_redirect_target(self, resp):
         target = super().get_redirect_target(resp)
-        if target and self._scope_check(urljoin(resp.url, target)):
-            return target
-        return None
+        if not target:
+            return None
+        absolute_target = urljoin(resp.url, target)
+        if not self._scope_check(absolute_target):
+            return None
+        # Requests follows redirects inside Session.send(); each redirect must
+        # consume a new operation because it opens another outbound connection.
+        if self._consume_operation and not self._consume_operation("http_redirect"):
+            return None
+        return target
 
 
 class EthicalSecurityScannerV7:
@@ -255,7 +263,7 @@ class EthicalSecurityScannerV7:
 
     def _create_scoped_session(self) -> requests.Session:
         pool_size = min(max(4, int(self.options.get('thread_count', 20))), 32)
-        session = _ScopedSession(self._is_in_scope)
+        session = _ScopedSession(self._is_in_scope, self.consume_network_operation)
         session.trust_env = False
         adapter = PinnedScopeHTTPAdapter(
             self.network_policy,
