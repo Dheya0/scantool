@@ -1,0 +1,160 @@
+"""Durable Redis/RQ dispatch for scan jobs.
+
+Sensitive scan options (especially authentication credentials) are encrypted with
+Fernet before being placed in Redis. RQ job arguments contain only the scan ID.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Dict
+
+from cryptography.fernet import Fernet, InvalidToken
+from rq import Queue
+
+import scanner
+
+
+class ScanQueueError(RuntimeError):
+    """Raised when a scan cannot be safely persisted and queued."""
+
+
+PAYLOAD_PREFIX = "scan_payload:"
+PAYLOAD_TTL_SECONDS = 7 * 24 * 60 * 60
+SCAN_STATE_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+def _redis():
+    connection = scanner.redis_client
+    if connection is None:
+        raise ScanQueueError("Redis is unavailable; scan queueing is disabled.")
+    return connection
+
+
+def _fernet() -> Fernet:
+    key = (os.getenv("SCANNER_JOB_ENCRYPTION_KEY") or "").strip()
+    if not key:
+        raise ScanQueueError(
+            "SCANNER_JOB_ENCRYPTION_KEY is required to queue scans safely. "
+            "Generate one with Fernet.generate_key() and store it in the secret manager."
+        )
+    try:
+        return Fernet(key.encode("ascii"))
+    except Exception as exc:
+        raise ScanQueueError("SCANNER_JOB_ENCRYPTION_KEY is not a valid Fernet key.") from exc
+
+
+def encrypt_scan_options(options: Dict[str, Any]) -> bytes:
+    payload = json.dumps(options, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return _fernet().encrypt(payload)
+
+
+def decrypt_scan_options(encrypted_payload: bytes | str) -> Dict[str, Any]:
+    try:
+        raw = encrypted_payload.encode("ascii") if isinstance(encrypted_payload, str) else encrypted_payload
+        decoded = _fernet().decrypt(raw)
+        value = json.loads(decoded.decode("utf-8"))
+    except (InvalidToken, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ScanQueueError("Encrypted scan options could not be authenticated or decoded.") from exc
+
+    if not isinstance(value, dict):
+        raise ScanQueueError("Encrypted scan options must contain a JSON object.")
+    return value
+
+
+def payload_key(scan_id: str) -> str:
+    return f"{PAYLOAD_PREFIX}{scan_id}"
+
+
+def get_scan_queue() -> Queue:
+    timeout = int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "5400"))
+    if timeout < 300 or timeout > 24 * 60 * 60:
+        raise ScanQueueError("SCAN_JOB_TIMEOUT_SECONDS must be between 300 and 86400.")
+    return Queue(
+        name=os.getenv("SCAN_QUEUE_NAME", "scans"),
+        connection=_redis(),
+        default_timeout=timeout,
+    )
+
+
+def enqueue_scan(scan_id: str, target_url: str, owner: str, options: Dict[str, Any]):
+    """Encrypt options, create scan state, then enqueue one durable RQ job."""
+    connection = _redis()
+    encrypted = encrypt_scan_options(options)
+    key = payload_key(scan_id)
+    queue = get_scan_queue()
+    timeout = int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "5400"))
+
+    try:
+        pipe = connection.pipeline()
+        pipe.set(key, encrypted, ex=PAYLOAD_TTL_SECONDS)
+        pipe.hset(f"scan:{scan_id}", mapping={
+            "status": "queued",
+            "progress": 0,
+            "phase": "Queued",
+            "target_url": target_url,
+            "owner": owner,
+            "requests_made": 0,
+            "requests_blocked": 0,
+            "vulnerabilities_found": 0,
+            "errors_encountered": 0,
+            "modules_total": 0,
+        })
+        pipe.expire(f"scan:{scan_id}", SCAN_STATE_TTL_SECONDS)
+        pipe.expire(f"scan_log:{scan_id}", SCAN_STATE_TTL_SECONDS)
+        pipe.execute()
+
+        job = queue.enqueue_call(
+            func="scanner.tasks.run_scan_job",
+            args=(scan_id,),
+            job_id=scan_id,
+            timeout=timeout,
+            result_ttl=24 * 60 * 60,
+            failure_ttl=7 * 24 * 60 * 60,
+            description=f"Authorized scan {scan_id} for {target_url}",
+        )
+        connection.hset(f"scan:{scan_id}", "job_id", job.id)
+        connection.rpush(
+            f"scan_log:{scan_id}",
+            "[QUEUE] Scan safely encrypted and accepted by the durable worker queue."
+        )
+        connection.ltrim(f"scan_log:{scan_id}", -200, -1)
+        return job
+    except Exception as exc:
+        try:
+            connection.delete(key)
+            connection.hset(f"scan:{scan_id}", mapping={
+                "status": "error",
+                "phase": "Queue Error",
+            })
+            connection.rpush(f"scan_log:{scan_id}", f"[QUEUE ERROR] {type(exc).__name__}")
+        except Exception:
+            pass
+        raise ScanQueueError(f"Unable to enqueue scan {scan_id}.") from exc
+
+
+def cancel_queued_scan(scan_id: str) -> bool:
+    """Cancel a job only while it is still queued; running jobs use cooperative abort."""
+    connection = _redis()
+    queue = get_scan_queue()
+    job = queue.fetch_job(scan_id)
+    if job is None:
+        return False
+
+    try:
+        status = job.get_status(refresh=True)
+    except Exception:
+        return False
+    if status != "queued":
+        return False
+
+    job.cancel()
+    connection.hset(f"scan:{scan_id}", mapping={
+        "status": "aborted",
+        "phase": "Cancelled Before Start",
+    })
+    connection.rpush(f"scan_log:{scan_id}", "[USER ACTION] Queued scan cancelled before execution.")
+    connection.ltrim(f"scan_log:{scan_id}", -200, -1)
+    connection.delete(payload_key(scan_id))
+    return True
