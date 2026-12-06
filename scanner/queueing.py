@@ -90,8 +90,16 @@ def _rq_connection():
 
 def get_scan_queue() -> Queue:
     timeout = int(os.getenv("SCAN_JOB_TIMEOUT_SECONDS", "6000"))
-    if timeout < 300 or timeout > 24 * 60 * 60:
-        raise ScanQueueError("SCAN_JOB_TIMEOUT_SECONDS must be between 300 and 86400.")
+    hard_duration = min(
+        max(int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")), 60),
+        24 * 60 * 60 - 300,
+    )
+    required_timeout = hard_duration + 300
+    if timeout < required_timeout or timeout > 24 * 60 * 60:
+        raise ScanQueueError(
+            "SCAN_JOB_TIMEOUT_SECONDS must be at least 300 seconds greater than "
+            "SCAN_HARD_MAX_DURATION_SECONDS and no more than 86400 seconds."
+        )
     return Queue(
         name=os.getenv("SCAN_QUEUE_NAME", "scans"),
         connection=_rq_connection(),
