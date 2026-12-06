@@ -306,7 +306,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         options['modules'] = [v for k, v in form_data.items() if k == 'modules[]']
     if not options['modules']:
         # Set default modules if none selected
-        options['modules'] = ['FingerprintModule', 'SecurityHeadersModule', 'SQLInjectionModuleV5']
+        options['modules'] = ['FingerprintModule', 'SecurityHeadersModule', 'SQLInjectionModuleV5', 'ModernAttackSurfaceModule']
 
     options['dynamic_analysis'] = 'on' if form_data.get('dynamic_analysis') else 'off'
     options['ai_enhanced_scan'] = 'on' if form_data.get('ai_enhanced_scan') else 'off'
