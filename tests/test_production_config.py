@@ -1,0 +1,82 @@
+"""Production configuration and explicit scan-scope authorization tests."""
+
+import pytest
+from flask import Flask
+
+from scanner import _load_configuration
+import scanner.utils as utils
+
+
+def test_production_refuses_missing_or_placeholder_secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("FLASK_ENV", "production")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "replace-with-a-long-random-secret")
+    app = Flask("secret-test", instance_relative_config=True)
+    app.instance_path = str(tmp_path)
+
+    with pytest.raises(RuntimeError, match="Production startup refused"):
+        _load_configuration(app)
+
+
+def test_production_accepts_a_strong_configured_secret(monkeypatch, tmp_path):
+    monkeypatch.setenv("FLASK_ENV", "production")
+    secret = "A" * 48
+    monkeypatch.setenv("FLASK_SECRET_KEY", secret)
+    app = Flask("secret-test", instance_relative_config=True)
+    app.instance_path = str(tmp_path)
+
+    _load_configuration(app)
+
+    assert app.config["SECRET_KEY"] == secret
+    assert app.config["SESSION_COOKIE_SECURE"] is True
+
+
+def test_port_scan_requires_a_separate_explicit_authorization(monkeypatch):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+
+    options = utils.validate_scan_options({
+        "target_url": "https://authorized.example.test/",
+        "authorization": True,
+        "modules": ["PortScanningModule"],
+    })
+
+    assert options["scope_ports"] == []
+    assert options["port_scan_authorized"] is False
+
+
+def test_port_scan_rejects_enablement_without_listed_ports(monkeypatch):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+
+    with pytest.raises(ValueError, match="List the authorized ports"):
+        utils.validate_scan_options({
+            "target_url": "https://authorized.example.test/",
+            "authorization": True,
+            "authorize_port_scan": "on",
+        })
+
+
+def test_port_scan_accepts_only_explicit_valid_ports(monkeypatch):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+
+    options = utils.validate_scan_options({
+        "target_url": "https://authorized.example.test/",
+        "authorization": True,
+        "authorize_port_scan": "on",
+        "scope_ports": "80,443, 8443",
+        "modules": ["PortScanningModule"],
+    })
+
+    assert options["scope_ports"] == [80, 443, 8443]
+    assert options["port_scan_authorized"] is True
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "65536", "abc", "80,65536"])
+def test_port_scan_rejects_invalid_port_values(monkeypatch, value):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+
+    with pytest.raises(ValueError):
+        utils.validate_scan_options({
+            "target_url": "https://authorized.example.test/",
+            "authorization": True,
+            "authorize_port_scan": "on",
+            "scope_ports": value,
+        })
