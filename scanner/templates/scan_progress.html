@@ -142,6 +142,28 @@
                     </div>
                 </div>
 
+                <div class="mt-3 p-3 rounded bg-dark border border-secondary border-opacity-25" id="scan-budget-card">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <small class="text-muted fw-bold">NETWORK RESOURCE BUDGET</small>
+                        <span id="network-budget-text" class="small text-white fw-bold">0 / 0</span>
+                    </div>
+                    <div class="progress mb-3" style="height: 7px;">
+                        <div id="network-budget-bar" class="progress-bar" role="progressbar"
+                             aria-label="Network operation budget" aria-valuemin="0" aria-valuemax="100"
+                             aria-valuenow="0" style="width: 0%"></div>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">Blocked requests</span>
+                        <span id="stat-blocked" class="text-white">0</span>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-2">
+                        <span class="text-muted">Modules completed / active / failed</span>
+                        <span id="stat-module-summary" class="text-white">0 / 0 / 0</span>
+                    </div>
+                    <div id="resource-budget-alert" class="small text-warning" role="status"
+                         aria-live="polite" hidden></div>
+                </div>
+
                 <div class="mt-4 p-3 rounded bg-dark border border-secondary border-opacity-25">
                     <small class="text-muted d-block mb-2 fw-bold">ENGINE INFO</small>
                     <div class="d-flex justify-content-between small mb-1">
