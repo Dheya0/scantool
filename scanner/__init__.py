@@ -9,7 +9,8 @@ import click
 import redis
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
-from flask import Flask, Blueprint
+from flask import Flask
+from werkzeug.middleware.proxy_fix import ProxyFix, Blueprint
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager
@@ -59,6 +60,20 @@ def create_app():
     This is the central entry point for creating app instances for running or testing.
     """
     app = Flask(__name__, instance_relative_config=True)
+
+    # Docker Compose binds the web port to loopback and expects a trusted TLS
+    # reverse proxy in production. Trust exactly one proxy hop only when the
+    # operator explicitly enables it; direct clients cannot spoof request scheme.
+    trust_proxy = os.getenv("SCANNER_TRUST_PROXY", "0").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    if trust_proxy:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=1,
+            x_proto=1,
+            x_host=1,
+        )
 
     _load_configuration(app)
     _initialize_extensions(app)
