@@ -67,6 +67,12 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q scanner run.py
 
+      - name: Validate Docker Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          rm .env
+
       - name: Run automated tests
         run: python -m pytest tests/ -v --tb=short
 
