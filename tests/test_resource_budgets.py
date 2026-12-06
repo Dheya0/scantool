@@ -44,6 +44,7 @@ def bare_budget_scanner(monkeypatch, *, max_operations=2, max_duration=60, elaps
         "requests_blocked": 0,
         "errors_encountered": 0,
     }}
+    scanner._check_if_aborted = lambda: scanner._cancel_event.is_set()
     return scanner
 
 
@@ -210,3 +211,119 @@ def test_core_redirect_callback_counts_out_of_scope_redirect_as_blocked(monkeypa
     assert session.get_redirect_target(response) is None
     assert scanner._network_operations == 0
     assert scanner.results["scan_stats"]["requests_blocked"] == 1
+
+
+def test_local_token_bucket_waits_then_replenishes(monkeypatch):
+    import scanner.scanner_core as core_module
+
+    scanner = bare_budget_scanner(monkeypatch)
+    scanner._network_rate_per_second = 4.0
+    scanner._network_rate_burst = 1
+    scanner._local_rate_tokens = 1.0
+    scanner._local_rate_updated = 0.0
+
+    clock = [0.0]
+    monkeypatch.setattr(core_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(core_module.time, "sleep", lambda value: clock.__setitem__(0, clock[0] + value))
+
+    assert scanner._acquire_network_rate_token() is True
+    assert scanner._acquire_network_rate_token() is True
+    assert clock[0] >= 0.25
+    assert scanner._rate_limit_waits >= 1
+
+
+def test_rate_limiter_fails_closed_if_redis_is_unavailable(monkeypatch):
+    import scanner.scanner_core as core_module
+
+    scanner = bare_budget_scanner(monkeypatch)
+
+    class BrokenRedis:
+        def eval(self, *_args):
+            raise ConnectionError("redis rate store unavailable")
+
+    monkeypatch.setattr(core_module, "redis_client", BrokenRedis())
+    assert scanner._acquire_network_rate_token() is False
+    assert scanner._cancel_event.is_set()
+    assert "rate limiter unavailable" in str(scanner._fatal_error).lower()
+
+
+@pytest.mark.skipif(
+    not __import__("os").getenv("REDIS_URL"),
+    reason="REDIS_URL is required for distributed token-bucket tests",
+)
+def test_distributed_bucket_is_shared_by_tenant_and_target_across_scans(monkeypatch):
+    import os
+    import uuid
+    import redis
+    import scanner.scanner_core as core_module
+
+    connection = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    scan_suffix = uuid.uuid4().hex
+    shared_tenant_key = f"scanner:rate:tenant:test-{scan_suffix}"
+    shared_target_key = f"scanner:rate:target:test-{scan_suffix}"
+    scan_key_a = f"scanner:rate:scan:a-{scan_suffix}"
+    scan_key_b = f"scanner:rate:scan:b-{scan_suffix}"
+
+    first = bare_budget_scanner(monkeypatch)
+    second = bare_budget_scanner(monkeypatch)
+    for scanner, scan_key in ((first, scan_key_a), (second, scan_key_b)):
+        scanner._network_rate_per_second = 20.0
+        scanner._network_rate_burst = 1
+        scanner._network_rate_keys = (shared_tenant_key, shared_target_key, scan_key)
+        scanner._check_if_aborted = lambda: False
+
+    monkeypatch.setattr(core_module, "redis_client", connection)
+    try:
+        assert first._acquire_network_rate_token() is True
+        assert second._acquire_network_rate_token() is True
+        assert second._rate_limit_waits >= 1
+    finally:
+        connection.delete(
+            shared_tenant_key,
+            shared_target_key,
+            scan_key_a,
+            scan_key_b,
+        )
+        connection.close()
+
+
+@pytest.mark.skipif(
+    not __import__("os").getenv("REDIS_URL"),
+    reason="REDIS_URL is required for distributed token-bucket tests",
+)
+def test_distributed_buckets_do_not_share_tokens_between_different_tenants_and_targets(monkeypatch):
+    import os
+    import uuid
+    import redis
+    import scanner.scanner_core as core_module
+
+    connection = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
+    suffix = uuid.uuid4().hex
+    first = bare_budget_scanner(monkeypatch)
+    second = bare_budget_scanner(monkeypatch)
+
+    first_keys = (
+        f"scanner:rate:tenant:user-a-{suffix}",
+        f"scanner:rate:target:host-a-{suffix}",
+        f"scanner:rate:scan:scan-a-{suffix}",
+    )
+    second_keys = (
+        f"scanner:rate:tenant:user-b-{suffix}",
+        f"scanner:rate:target:host-b-{suffix}",
+        f"scanner:rate:scan:scan-b-{suffix}",
+    )
+    for scanner, keys in ((first, first_keys), (second, second_keys)):
+        scanner._network_rate_per_second = 20.0
+        scanner._network_rate_burst = 1
+        scanner._network_rate_keys = keys
+        scanner._check_if_aborted = lambda: False
+
+    monkeypatch.setattr(core_module, "redis_client", connection)
+    try:
+        assert first._acquire_network_rate_token() is True
+        assert second._acquire_network_rate_token() is True
+        assert first._rate_limit_waits == 0
+        assert second._rate_limit_waits == 0
+    finally:
+        connection.delete(*(first_keys + second_keys))
+        connection.close()
