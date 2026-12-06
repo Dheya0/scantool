@@ -53,72 +53,97 @@ class HttpsModule(ScannerModule):
 
         self.logger.info("HTTPS/SSL module (Active Phase) finished.")
 
-    def _verify_certificate_trust(self) -> bool:
-        """يتحقق من صحة سلسلة الثقة (Chain of Trust) للشهادة."""
-        context = ssl.create_default_context()
+    def _validated_tls_target(self):
+        """Return the approved host, port and DNS-pinned addresses for TLS checks."""
+        from urllib.parse import urlparse
+
+        parsed = urlparse(self.context.target_url)
+        host = (parsed.hostname or '').lower()
+        port = parsed.port or 443
         try:
-            with socket.create_connection((self.context.domain, 443), timeout=5) as sock:
-                with context.wrap_socket(sock, server_hostname=self.context.domain):
-                    # إذا نجح الاتصال هنا، فالشهادة موثوقة والـ Hostname متطابق
-                    return True
-        except ssl.SSLCertVerificationError as e:
-            self.context.add_vulnerability(
-                name="SSL Certificate Untrusted / Invalid",
-                severity="High",
-                description=f"The server's SSL certificate is untrusted or invalid. Reason: {e.reason}. This leaves the connection vulnerable to Man-in-the-Middle (MitM) attacks.",
-                cwe="CWE-295",
-                remediation="Install a valid SSL certificate signed by a trusted Certificate Authority (CA).",
-                evidence={'host': self.context.domain, 'ssl_error': str(e)}
-            )
+            endpoint = self.context.resolve_outbound_endpoint(host, port, "https", "http")
+            return host, port, endpoint.addresses
+        except Exception as exc:
+            self.logger.warning("TLS socket check blocked by scope policy: %s", exc)
+            return None
+
+    def _verify_certificate_trust(self) -> bool:
+        """Verify TLS trust while connecting only to a policy-approved numeric IP."""
+        target = self._validated_tls_target()
+        if not target:
             return False
-        except socket.timeout:
-            self.logger.debug("Trust verification timed out.")
-            return False
-        except Exception as e:
-            self.logger.debug(f"Trust verification failed: {e}")
-            return False
+        host, port, addresses = target
+        context = ssl.create_default_context()
+
+        for address in addresses:
+            try:
+                with socket.create_connection((address, port), timeout=5) as sock:
+                    with context.wrap_socket(sock, server_hostname=host):
+                        return True
+            except ssl.SSLCertVerificationError as exc:
+                self.context.add_vulnerability(
+                    name="SSL Certificate Untrusted / Invalid",
+                    severity="High",
+                    description=(
+                        f"The server's SSL certificate is untrusted or invalid. "
+                        f"Reason: {exc.reason}. This can expose users to MitM attacks."
+                    ),
+                    cwe="CWE-295",
+                    remediation="Install a valid SSL certificate signed by a trusted Certificate Authority (CA).",
+                    evidence={'host': host, 'port': port, 'ssl_error': str(exc)}
+                )
+                return False
+            except (socket.timeout, OSError, ssl.SSLError) as exc:
+                self.logger.debug("TLS trust check failed for %s: %s", address, exc)
+        return False
 
     def _analyze_certificate_details(self, is_trusted: bool):
-        """يجلب الشهادة (متجاهلاً أخطاء الثقة) لتحليل تاريخ الانتهاء والإصدار والأسماء."""
-        # ننشئ سياقاً يتجاهل الأخطاء لكي نتمكن من سحب بيانات الشهادة الموقعة ذاتياً مثلاً
+        """Inspect the TLS peer certificate using only previously approved IPs."""
+        target = self._validated_tls_target()
+        if not target:
+            return
+        host, port, addresses = target
+
+        # Certificate verification is intentionally disabled only for this
+        # metadata-inspection pass; the trust result is checked separately above.
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
 
-        try:
-            with socket.create_connection((self.context.domain, 443), timeout=5) as sock:
-                with context.wrap_socket(sock, server_hostname=self.context.domain) as ssock:
+        for address in addresses:
+            try:
+                with socket.create_connection((address, port), timeout=5) as sock:
+                    with context.wrap_socket(sock, server_hostname=host) as ssock:
+                        protocol_version = ssock.version()
+                        if protocol_version in ["TLSv1", "TLSv1.1", "SSLv3", "SSLv2"]:
+                            self.context.add_vulnerability(
+                                name=f"Weak Protocol Enabled ({protocol_version})",
+                                severity="High",
+                                description=(
+                                    f"The server negotiated a connection using {protocol_version}, "
+                                    "which is deprecated and insecure."
+                                ),
+                                cwe="CWE-326",
+                                remediation="Disable obsolete protocols and support TLS 1.2 and TLS 1.3.",
+                                evidence={'host': host, 'port': port, 'protocol_negotiated': protocol_version}
+                            )
 
-                    # --- 1. فحص إصدار بروتوكول TLS ---
-                    protocol_version = ssock.version()
-                    if protocol_version in ["TLSv1", "TLSv1.1", "SSLv3", "SSLv2"]:
-                        self.context.add_vulnerability(
-                            name=f"Weak Protocol Enabled ({protocol_version})",
-                            severity="High",  # تم الرفع لخطورتها في الوقت الحالي
-                            description=f"The server negotiated a connection using {protocol_version}, which is deprecated and highly insecure.",
-                            cwe="CWE-326",
-                            remediation="Configure the web server to disable older protocols and only support TLSv1.2 and TLSv1.3.",
-                            evidence={'protocol_negotiated': protocol_version}
-                        )
-
-                    # --- 2. فحص الشهادة عبر cryptography ---
-                    if CRYPTOGRAPHY_AVAILABLE:
-                        cert_binary = ssock.getpeercert(binary_form=True)
-                        if cert_binary:
-                            cert = x509.load_der_x509_certificate(cert_binary, default_backend())
-                            self._check_expiry(cert)
-                            # إذا كانت غير موثوقة في خطوة _verify_certificate_trust، فقد يكون السبب هو عدم تطابق الاسم
-                            if not is_trusted:
-                                self._check_hostname_match(cert)
+                        if CRYPTOGRAPHY_AVAILABLE:
+                            cert_binary = ssock.getpeercert(binary_form=True)
+                            if cert_binary:
+                                cert = x509.load_der_x509_certificate(cert_binary, default_backend())
+                                self._check_expiry(cert)
+                                if not is_trusted:
+                                    self._check_hostname_match(cert)
+                            else:
+                                self.logger.warning("Could not retrieve binary certificate.")
                         else:
-                            self.logger.warning("Could not retrieve binary certificate.")
-                    else:
-                        self.logger.warning(
-                            "Module 'cryptography' not installed. Advanced certificate analysis skipped.")
-
-        except Exception as e:
-            self.logger.debug(f"Advanced certificate analysis failed: {e}")
-
+                            self.logger.warning(
+                                "Module 'cryptography' not installed. Advanced certificate analysis skipped."
+                            )
+                        return
+            except (OSError, ssl.SSLError) as exc:
+                self.logger.debug("TLS certificate detail check failed for %s: %s", address, exc)
     def _check_expiry(self, cert: Any):  # استخدمنا Any لتجنب NameError إذا لم تكن المكتبة مثبتة
         """يتحقق من تاريخ انتهاء الشهادة."""
         days_left = (cert.not_valid_after_utc - datetime.now(timezone.utc)).days
