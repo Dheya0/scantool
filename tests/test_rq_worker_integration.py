@@ -80,6 +80,7 @@ def test_real_rq_worker_decrypts_options_and_persists_scan(monkeypatch, tmp_path
             assert received_scan_id == scan_id
             assert options == expected_options
             self.app = app
+            self.scan_id = received_scan_id
 
         def start(self):
             with self.app.app_context():
