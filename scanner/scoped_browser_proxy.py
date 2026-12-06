@@ -31,6 +31,7 @@ class ScopedBrowserProxy:
         self._thread = None
         self._lock = threading.Lock()
         self._closed = False
+        self._active_sockets = set()
         owner = self
 
         class ProxyHandler(BaseHTTPRequestHandler):
@@ -38,10 +39,20 @@ class ScopedBrowserProxy:
 
             def setup(self):
                 self.connection = self.request
+                self._tracked_connection = owner._register_socket(self.connection)
                 # An unbuffered stream prevents the HTTP parser from reading
                 # ahead into the TLS ClientHello after a CONNECT request.
                 self.rfile = self.connection.makefile("rb", buffering=0)
                 self.wfile = self.connection.makefile("wb", buffering=0)
+                if not self._tracked_connection:
+                    self.close_connection = True
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    if self._tracked_connection:
+                        owner._unregister_socket(self.connection)
 
             def log_message(self, _format, *_args):
                 return
@@ -174,6 +185,8 @@ class ScopedBrowserProxy:
                         (endpoint.addresses[0], endpoint.port),
                         timeout=timeout,
                     )
+                    if not owner._register_socket(upstream):
+                        raise ScopeViolation("The scoped browser proxy is shutting down.")
                     upstream.setblocking(False)
 
                     self.send_response(200, "Connection Established")
@@ -193,6 +206,7 @@ class ScopedBrowserProxy:
                     self._send_error(502, "The scoped browser CONNECT tunnel could not be opened.")
                 finally:
                     if upstream is not None:
+                        owner._unregister_socket(upstream)
                         try:
                             upstream.close()
                         except OSError:
@@ -295,6 +309,21 @@ class ScopedBrowserProxy:
         self._server_class = ThreadedProxyServer
         self._handler_class = ProxyHandler
 
+    def _register_socket(self, sock) -> bool:
+        with self._lock:
+            if self._closed:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                return False
+            self._active_sockets.add(sock)
+            return True
+
+    def _unregister_socket(self, sock) -> None:
+        with self._lock:
+            self._active_sockets.discard(sock)
+
     def start(self):
         with self._lock:
             if self._closed:
@@ -328,8 +357,22 @@ class ScopedBrowserProxy:
             self._closed = True
             server = self._server
             thread = self._thread
+            active_sockets = list(self._active_sockets)
+            self._active_sockets.clear()
             self._server = None
             self._thread = None
+
+        # Closing accepted client and upstream sockets terminates active CONNECT
+        # tunnels as well as the listening endpoint during scanner finalization.
+        for sock in active_sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
 
         if server is not None:
             try:
