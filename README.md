@@ -17,7 +17,8 @@
 | 🧭 سياسة اتصال موحدة | سياسة host/IP/port مع DNS validation وIP pinning في مسارات HTTP وaiohttp والمقابس المدعومة، مع عدّاد للطلبات المحجوبة |
 | 📡 OOB حقيقي | عميل interactsh مدمج (RSA + AES-GCM) مع اختبار ذاتي — عند الفشل يظل الكشف معطلًا بأمانة (لا ثغرات وهمية) |
 | ⚙️ تنفيذ دائم | خدمة ويب مستقلة عن RQ workers، مع إيقاف تعاوني ومصالحة حالات المهام اليتيمة |
-| ⏱️ ميزانية لكل فحص | افتراضيًا 2,000 عملية اتصال بالهدف و60 دقيقة؛ حدّ المشغّل الأعلى 5,000 عملية و90 دقيقة، مع تقليص مهلات الاتصالات تلقائيًا |
+| ⏱️ ميزانية لكل فحص | افتراضيًا 2,000 عملية و60 دقيقة؛ حدّ المشغّل الأعلى 5,000 عملية و90 دقيقة، مع تقليص المهلات تلقائيًا |
+| 🚦 تحكم موزع في المعدل | Token Bucket ذري في Redis لكل مستخدم وهدف وفحص؛ افتراضيًا 5 اتصالات/ثانية، وحد أعلى للمشغّل 20/ثانية |
 | 📦 حدود التشغيل | قيود CPU/Memory/PIDs مستقلة لخدمات Web وWorker وPostgreSQL وRedis في Docker Compose |
 | 🛡️ 27+ وحدة كشف | من SQLi/XSS/SSRF/XXE/SSTI/LFI إلى GraphQL و JWT وتهريب الطلبات وتسميم الذاكرة المؤقتة و DOM XSS |
 | 🧠 ثقة كل ثغرة | كل نتيجة تحمل `confidence` (0..1) ودرجة CVSS تقريبية — لا ضجيج أصفر بلا تمييز |
@@ -161,7 +162,8 @@ MIT — انظر [LICENSE](LICENSE).
 ## English Summary
 
 Flask-based **authorized-use-only** web vulnerability scanner (pentesting tool). 5-phase pipeline
-(Recon → Discovery → Crawl → Attack → Enrich), centralized scope-enforced HTTP core, real
+(Recon → Discovery → Crawl → Attack → Enrich), centralized scope-enforced HTTP core, DNS/IP pinning,
+Redis token-bucket rate limits per tenant/target/scan, per-scan network and wall-clock budgets, real
 interactsh OOB client with self-test, progressive result snapshots and orphan-scan recovery.
 27+ detection modules including new V8 ones: **GraphQL, JWT, HTTP Request Smuggling, Web Cache
 Poisoning, DOM XSS, Deep Discovery (robots/sitemap/JS mining)**. Every finding carries a
