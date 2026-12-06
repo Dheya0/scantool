@@ -109,6 +109,10 @@ jobs:
           SCAN_HARD_MAX_NETWORK_OPERATIONS=5000
           SCAN_DEFAULT_MAX_DURATION_SECONDS=3600
           SCAN_HARD_MAX_DURATION_SECONDS=5400
+          SCAN_DEFAULT_MAX_CPU_SECONDS=600
+          SCAN_HARD_MAX_CPU_SECONDS=900
+          SCAN_DEFAULT_MAX_MEMORY_MB=512
+          SCAN_HARD_MAX_MEMORY_MB=1024
           EOF
 
       - name: Build and start the full production stack
