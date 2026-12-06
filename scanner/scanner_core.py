@@ -578,18 +578,20 @@ class EthicalSecurityScannerV7:
             self._persist_vulnerabilities(findings_snapshot)
 
         if redis_client:
-            redis_client.hset(f"scan:{self.scan_id}", 'status', status)
-            self._update_progress(100, f"Scan finalized. {vuln_count} findings found.")
-
-        if redis_client:
             try:
-                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                pipe = redis_client.pipeline()
+                pipe.hset(f"scan:{self.scan_id}", mapping={
                     "status": status,
                     "phase": "Finalized",
-                    "progress": 100 if status == "completed" else int(
-                        redis_client.hget(f"scan:{self.scan_id}", "progress") or 0
-                    ),
                 })
+                if status == "completed":
+                    pipe.hset(f"scan:{self.scan_id}", "progress", 100)
+                pipe.rpush(
+                    f"scan_log:{self.scan_id}",
+                    f"[{datetime.now().strftime('%H:%M:%S')}] Scan finalized as {status}. {vuln_count} findings saved."
+                )
+                pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                pipe.execute()
             except Exception:
                 self.logger.exception("Unable to publish final scan status.")
 
