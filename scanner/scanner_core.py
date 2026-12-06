@@ -343,8 +343,14 @@ class EthicalSecurityScannerV7:
         return False
 
     def consume_network_operation(self, operation_type: str = "http") -> bool:
-        """Atomically consume one outbound operation from this scan's total budget."""
-        if self._check_resource_time_budget():
+        """Atomically consume one outbound operation from this scan's total budget.
+
+        This is also the final cooperative-cancellation gate for direct network
+        sinks (aiohttp, raw TCP/TLS, browser navigation and HTTP redirects).
+        A user abort in Redis therefore blocks the next outbound operation even
+        when a module does not call the Requests-based core transport.
+        """
+        if self._check_if_aborted():
             return False
 
         # Fast pre-check avoids sleeping for a token once the total operation
