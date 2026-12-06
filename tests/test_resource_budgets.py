@@ -18,6 +18,7 @@ def bare_budget_scanner(monkeypatch, *, max_operations=2, max_duration=60, elaps
     scanner = object.__new__(EthicalSecurityScannerV7)
     scanner.scan_id = "budget-test"
     scanner.logger = logging.getLogger("resource-budget-tests")
+    scanner.options = {"timeout": 20}
     scanner._budget_lock = threading.Lock()
     scanner._cancel_event = threading.Event()
     scanner._scan_monotonic_start = time.monotonic() - elapsed
