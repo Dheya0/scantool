@@ -257,3 +257,129 @@ def test_port_scanner_never_connects_when_policy_rejects_ports():
 
     assert calls == [("app.example.test", 8443, "port_scan")]
     assert scanned == []
+
+
+def test_automatic_in_scope_redirect_consumes_an_operation():
+    from scanner.scanner_core import _ScopedSession
+
+    consumed = []
+    session = _ScopedSession(
+        lambda _url: True,
+        lambda operation: consumed.append(operation) or True,
+    )
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "/next"
+    response.url = "https://app.example.test/start"
+    response.request = requests.Request("GET", response.url).prepare()
+
+    assert session.get_redirect_target(response) == "/next"
+    assert consumed == ["http_redirect"]
+
+
+def test_automatic_redirect_is_not_followed_when_budget_is_exhausted():
+    from scanner.scanner_core import _ScopedSession
+
+    consumed = []
+    session = _ScopedSession(
+        lambda _url: True,
+        lambda operation: consumed.append(operation) or False,
+    )
+    response = requests.Response()
+    response.status_code = 302
+    response.headers["Location"] = "/next"
+    response.url = "https://app.example.test/start"
+    response.request = requests.Request("GET", response.url).prepare()
+
+    assert session.get_redirect_target(response) is None
+    assert consumed == ["http_redirect"]
+
+
+def test_async_crawler_does_not_issue_http_request_after_budget_exhaustion():
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
+
+    crawler = object.__new__(UniversalCrawlerModule)
+    crawler.polite_delay = 0
+    crawler.logger = logging.getLogger("crawler-budget-tests")
+    crawler.context = SimpleNamespace(
+        options={"timeout": 5},
+        resolve_outbound_endpoint=lambda *_args: SimpleNamespace(addresses=("8.8.8.8",)),
+        consume_network_operation=lambda _kind: False,
+    )
+    session = SimpleNamespace(get=Mock())
+
+    result = asyncio.run(
+        crawler._fetch_async(session, "https://app.example.test/")
+    )
+
+    assert result == (None, "")
+    session.get.assert_not_called()
+
+
+def test_port_scanner_does_not_open_socket_after_budget_exhaustion(monkeypatch):
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from scanner.modules.PortScanningModule import PortScanningModule
+
+    module = object.__new__(PortScanningModule)
+    module.context = SimpleNamespace(consume_network_operation=lambda _kind: False)
+    module.logger = logging.getLogger("port-budget-test")
+    monkeypatch.setattr(
+        "scanner.modules.PortScanningModule.asyncio.open_connection",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("socket must not be opened")
+        ),
+    )
+
+    assert asyncio.run(module._scan_port_async("8.8.8.8", 443)) is None
+
+
+def test_request_smuggling_does_not_open_socket_after_budget_exhaustion(monkeypatch):
+    import logging
+    from types import SimpleNamespace
+
+    from scanner.modules.RequestSmugglingModule import RequestSmugglingModule
+
+    module = object.__new__(RequestSmugglingModule)
+    module.context = SimpleNamespace(consume_network_operation=lambda _kind: False)
+    module.logger = logging.getLogger("smuggling-budget-test")
+    monkeypatch.setattr(
+        "scanner.modules.RequestSmugglingModule.socket.create_connection",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("socket must not be opened")
+        ),
+    )
+
+    assert module._send_raw(
+        "https", "8.8.8.8", "app.example.test", 443, b"GET / HTTP/1.1\\r\\n\\r\\n"
+    ) == b""
+
+
+def test_https_module_does_not_open_socket_after_budget_exhaustion(monkeypatch):
+    import logging
+    from types import SimpleNamespace
+
+    from scanner.modules.HttpsModule import HttpsModule
+
+    module = object.__new__(HttpsModule)
+    module.logger = logging.getLogger("https-budget-test")
+    module.context = SimpleNamespace(
+        target_url="https://app.example.test/",
+        resolve_outbound_endpoint=lambda *_args: SimpleNamespace(addresses=("8.8.8.8",)),
+        consume_network_operation=lambda _kind: False,
+    )
+    monkeypatch.setattr(
+        "scanner.modules.HttpsModule.socket.create_connection",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("socket must not be opened")
+        ),
+    )
+
+    assert module._verify_certificate_trust() is False
