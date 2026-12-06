@@ -18,6 +18,9 @@ def crash_after_persisting_partial_scan(scan_id: str) -> None:
 
     app = scanner.create_app()
     with app.app_context():
+        # Discard any SQLAlchemy pool inherited from the parent worker process.
+        scanner.db.session.remove()
+        scanner.db.engine.dispose(close=False)
         scan = scanner.db.session.get(Scan, scan_id)
         if scan is None:
             raise RuntimeError(f"Crash fixture scan {scan_id} does not exist.")
