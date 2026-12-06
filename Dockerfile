@@ -9,9 +9,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FLASK_ENV=production \
     FLASK_RUN_HOST=0.0.0.0 \
     FLASK_RUN_PORT=5003 \
-    REDIS_URL=redis://redis:6379/0
+    REDIS_URL=redis://redis:6379/0 \
+    CHROME_BIN=/usr/bin/chromium \
+    CHROMEDRIVER_PATH=/usr/bin/chromedriver
 
 WORKDIR /app
+
+# Install a matched Chromium/ChromeDriver pair; Selenium does not download
+# browser binaries at scan time in the production image.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    chromium chromium-driver fonts-liberation ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 # التبعيات أولاً لاستفادة طبقة الكاش في Docker
 COPY requirements.txt .
