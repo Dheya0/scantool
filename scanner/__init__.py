@@ -1,5 +1,6 @@
 # /scanner/__init__.py
 
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -451,6 +452,7 @@ def _recover_orphaned_scans(app: Flask):
         recovery_stats.update({
             "status": "error",
             "error_type": type(exc).__name__,
+            "error_name": getattr(exc, "name", None),
         })
         app.logger.exception("Durable scan recovery failed: %s", exc)
         try:
