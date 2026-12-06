@@ -35,8 +35,10 @@ csrf = CSRFProtect()
 # [فحص 2026-12 — نتيجة M7] يُنشأ كائن Limiter مرة واحدة هنا (وليس None) حتى تعمل
 # مُزخرِفات @limiter.limit في main_routes وapi_routes عند الاستيراد، ثم يُربط
 # بالتطبيق في _initialize_extensions (مع Redis إن توفر وإلا memory).
-limiter = Limiter(key_func=get_remote_address, storage_uri="memory://",
-                  default_limits=["200 per day", "50 per hour"])
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=["200 per day", "50 per hour"],
+)
 
 talisman = Talisman()
 redis_client = None
@@ -166,11 +168,14 @@ def _initialize_extensions(app: Flask):
     _configure_login_manager()
     _connect_to_redis(app)
 
-    # [فحص 2026-12 — نتيجة M7] ربط الـ Limiter المشترك (مع Redis إن كان متاحاً)
-    if redis_client:
-        limiter.init_app(app, storage_uri=os.getenv('REDIS_URL'))
-    else:
-        limiter.init_app(app)
+    # Flask-Limiter reads storage from Flask config during init_app();
+    # storage_uri is a Limiter constructor argument, not an init_app argument.
+    # Configure it before initialization so each app instance gets its own
+    # Redis-backed storage without changing the shared decorator object.
+    app.config["RATELIMIT_STORAGE_URI"] = (
+        os.getenv("REDIS_URL") if redis_client else "memory://"
+    )
+    limiter.init_app(app)
 
     is_production = os.getenv('FLASK_ENV') == 'production'
 
