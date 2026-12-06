@@ -26,6 +26,16 @@ def bare_budget_scanner(monkeypatch, *, max_operations=2, max_duration=60, elaps
     scanner._max_duration_seconds = max_duration
     scanner._network_operations = 0
     scanner._network_operations_by_type = {}
+    scanner._network_rate_per_second = 5.0
+    scanner._network_rate_burst = 10
+    scanner._network_rate_keys = (
+        "scanner:rate:tenant:test-tenant",
+        "scanner:rate:target:test-target",
+        "scanner:rate:scan:budget-test",
+    )
+    scanner._local_rate_tokens = 10.0
+    scanner._local_rate_updated = time.monotonic()
+    scanner._rate_limit_waits = 0
     scanner._budget_exhausted = False
     scanner._fatal_error = None
     scanner.vulnerability_lock = threading.Lock()
