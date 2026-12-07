@@ -11,8 +11,9 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from difflib import SequenceMatcher
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 from ..base_module import ScannerModule
 
@@ -20,13 +21,19 @@ from ..base_module import ScannerModule
 class AdaptiveBehaviorModule(ScannerModule):
     PHASE = 4
 
-    MAX_POINTS = 30
+    MAX_POINTS = 20
     MAX_REQUESTS = 120
+    MAX_PROBES_PER_POINT = 3
     MAX_BODY_CHARS = 24000
     MIN_ANOMALY_SCORE = 0.34
     MAX_BASELINE_NOISE = 0.30
 
     _SAFE_METHODS = {"get", "head", "options"}
+    _STATEFUL_ROUTE_PARTS = {
+        "logout", "signout", "delete", "remove", "destroy", "reset",
+        "transfer", "payment", "checkout", "purchase", "unsubscribe",
+        "revoke", "confirm", "submit", "create", "update", "upload",
+    }
     _SENSITIVE_PARTS = (
         "password", "passwd", "secret", "token", "csrf", "session",
         "authorization", "credential", "apikey", "privatekey", "signature",
@@ -39,23 +46,26 @@ class AdaptiveBehaviorModule(ScannerModule):
             return
 
         summary = {
-            "engine": "adaptive_response_differential",
+            "engine": "adaptive_hypothesis_and_differential_reasoning",
             "signature_independent": True,
+            "payload_catalog_required": False,
             "input_points_found": 0,
             "input_points_tested": 0,
             "probes_sent": 0,
             "candidate_count": 0,
+            "confirmed_anomalies": 0,
+            "rejected_unstable_anomalies": 0,
             "skipped_sensitive": 0,
             "skipped_stateful": 0,
+            "skipped_high_risk_route": 0,
             "skipped_out_of_scope": 0,
             "unstable_baselines": 0,
             "request_budget": self.MAX_REQUESTS,
-            "browser_network_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
-            "browser_dom_transitions": len(self.context.get_shared_data("browser_dom_transitions", []) or []),
-            "browser_derived_form_inputs": sum(
-                len(item.get("inputs", []))
-                for item in (self.context.get_shared_data("forms_found", []) or [])
-                if isinstance(item, dict) and item.get("source") == "browser_network"
+            "browser_network_observations": len(
+                self.context.get_shared_data("browser_network_observations", []) or []
+            ),
+            "browser_dom_transitions": len(
+                self.context.get_shared_data("browser_dom_transitions", []) or []
             ),
         }
 
@@ -70,25 +80,16 @@ class AdaptiveBehaviorModule(ScannerModule):
             ),
         )
         summary["input_points_found"] = len(points)
-
-        allowed_methods = set(self._SAFE_METHODS)
-        if options.get("behavioral_allow_stateful_methods", False):
-            configured = options.get("behavioral_allowed_methods") or ["post", "put", "patch"]
-            allowed_methods.update(
-                str(method).strip().lower()
-                for method in configured
-                if str(method).strip().lower() in {"post", "put", "patch", "delete"}
-            )
-
         request_count = 0
+        reasoning_traces = []
+
+        # Safe mode is invariant: configuration cannot silently enable POST/PUT/PATCH/DELETE.
         for point in points[: self.MAX_POINTS]:
-            if request_count >= self.MAX_REQUESTS:
-                break
-            if self.context.remaining_scan_seconds <= 0:
+            if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
                 break
 
             method = str(point.get("method", "get")).lower()
-            if method not in allowed_methods:
+            if method not in self._SAFE_METHODS:
                 summary["skipped_stateful"] += 1
                 continue
 
@@ -102,38 +103,43 @@ class AdaptiveBehaviorModule(ScannerModule):
             if not url or not self.context.is_in_scope(url):
                 summary["skipped_out_of_scope"] += 1
                 continue
+            if self._is_high_risk_route(url, parameter):
+                summary["skipped_high_risk_route"] += 1
+                continue
 
             baseline_value = self._raw_baseline_value(point)
-            probes = self._generate_probes(baseline_value)
+            probes = self._generate_probes(baseline_value, point)[: self.MAX_PROBES_PER_POINT]
             if not probes:
                 continue
-            if request_count + 2 + len(probes) > self.MAX_REQUESTS:
-                break
 
+            if request_count + 2 > self.MAX_REQUESTS:
+                break
             baseline_response, _ = self._send_payload(point, baseline_value)
             request_count += 1
             control_response, _ = self._send_payload(point, baseline_value)
             request_count += 1
+            summary["probes_sent"] += 2
             if baseline_response is None or control_response is None:
                 continue
 
             baseline = self._profile(baseline_response)
             control = self._profile(control_response)
-            baseline_noise, _ = self._distance(baseline, control)
+            baseline_noise, baseline_signals = self._distance(baseline, control)
             if baseline_noise >= self.MAX_BASELINE_NOISE:
                 summary["unstable_baselines"] += 1
                 continue
 
             summary["input_points_tested"] += 1
             threshold = max(self.MIN_ANOMALY_SCORE, baseline_noise + 0.15)
-            anomalies = []
+            evaluated = []
 
-            for probe_kind, probe_value in probes:
-                if request_count >= self.MAX_REQUESTS:
+            # Active learning: evaluate cheap type/shape probes first. A later probe
+            # is considered only if the earlier one was inconclusive or exposed a new
+            # response contract; no exploit-string dictionary is consulted.
+            ordered_probes = self._prioritize_probes(probes, point, baseline)
+            for probe_kind, probe_value in ordered_probes:
+                if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
                     break
-                if self.context.remaining_scan_seconds <= 0:
-                    break
-
                 response, _ = self._send_payload(point, probe_value)
                 request_count += 1
                 summary["probes_sent"] += 1
@@ -142,22 +148,75 @@ class AdaptiveBehaviorModule(ScannerModule):
 
                 observed = self._profile(response)
                 score, signals = self._distance(baseline, observed)
-                if score < threshold:
-                    continue
-
-                anomalies.append({
+                evaluated.append({
                     "probe_kind": probe_kind,
                     "probe_value": self._safe_probe_label(probe_value),
-                    "score": round(score, 3),
+                    "score": score,
                     "signals": signals,
-                    "probe_status": observed["status"],
-                    "probe_length": observed["length"],
-                    "probe_hash": observed["body_hash"],
+                    "profile": observed,
+                    "raw_value": probe_value,
                 })
 
-            if anomalies:
+                if score >= threshold:
+                    # New evidence changes the next action: repeat this exact benign
+                    # transformation, then restore the original value to see whether
+                    # the application returns to its baseline behavior.
+                    break
+
+            anomalies = [item for item in evaluated if item["score"] >= threshold]
+            if not anomalies:
+                continue
+
+            best = max(anomalies, key=lambda item: item["score"])
+            if request_count + 2 > self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
                 summary["candidate_count"] += 1
-                best = max(anomalies, key=lambda item: item["score"])
+                summary["rejected_unstable_anomalies"] += 1
+                reasoning_traces.append(self._reasoning_trace(point, baseline, best, False, "verification_budget_exhausted"))
+                continue
+
+            confirm_response, _ = self._send_payload(point, best["raw_value"])
+            request_count += 1
+            summary["probes_sent"] += 1
+            restore_response, _ = self._send_payload(point, baseline_value)
+            request_count += 1
+            summary["probes_sent"] += 1
+
+            if confirm_response is None or restore_response is None:
+                summary["candidate_count"] += 1
+                summary["rejected_unstable_anomalies"] += 1
+                reasoning_traces.append(self._reasoning_trace(point, baseline, best, False, "confirmation_request_failed"))
+                continue
+
+            confirmation_profile = self._profile(confirm_response)
+            restore_profile = self._profile(restore_response)
+            repeat_distance, repeat_signals = self._distance(best["profile"], confirmation_profile)
+            restore_distance, restore_signals = self._distance(baseline, restore_profile)
+
+            repeat_threshold = max(0.20, baseline_noise + 0.10)
+            confirmed = repeat_distance <= repeat_threshold and restore_distance < threshold
+            summary["candidate_count"] += 1
+            if confirmed:
+                summary["confirmed_anomalies"] += 1
+            else:
+                summary["rejected_unstable_anomalies"] += 1
+
+            verification = {
+                "repeat_distance": repeat_distance,
+                "repeat_threshold": round(repeat_threshold, 3),
+                "repeat_signals": repeat_signals,
+                "restore_distance": restore_distance,
+                "restore_threshold": round(threshold, 3),
+                "restore_signals": restore_signals,
+                "repeatable": repeat_distance <= repeat_threshold,
+                "baseline_restored": restore_distance < threshold,
+                "confirmed_behavioral_anomaly": confirmed,
+            }
+            reasoning_traces.append(
+                self._reasoning_trace(point, baseline, best, confirmed, "verified" if confirmed else "not_reproducible", verification)
+            )
+
+            if confirmed:
+                best["confirmation"] = verification
                 self._report_candidate(
                     point=point,
                     baseline=baseline,
@@ -170,7 +229,72 @@ class AdaptiveBehaviorModule(ScannerModule):
         summary["requests_sent"] = request_count
         summary["input_points_truncated"] = max(0, len(points) - self.MAX_POINTS)
         self.context.set_shared_data("adaptive_behavior_summary", summary)
-        self.logger.info("Adaptive behavioral discovery summary: %s", summary)
+        self.context.set_shared_data("adaptive_reasoning_traces", reasoning_traces[:100])
+        self.logger.info("Adaptive reasoning summary: %s", summary)
+
+    @classmethod
+    def _is_high_risk_route(cls, url, parameter):
+        parsed = urlparse(str(url or ""))
+        path_parts = {
+            part.casefold()
+            for part in re.split(r"[/_.\-]+", parsed.path or "")
+            if part
+        }
+        if path_parts.intersection(cls._STATEFUL_ROUTE_PARTS):
+            return True
+        return str(parameter or "").casefold() in {
+            "action", "operation", "submit", "confirm", "delete", "remove",
+            "transfer", "payment", "checkout", "purchase", "logout", "reset",
+        }
+
+    @staticmethod
+    def _prioritize_probes(probes, point, baseline):
+        """Prioritize probes using the inferred field contract and response type."""
+        field = point.get("context", {}).get("field", {})
+        declared = str(field.get("type", "") if isinstance(field, dict) else "").lower()
+        content_type = str(baseline.get("content_type", ""))
+        def score(item):
+            kind = item[0]
+            value = 0
+            if declared in {"number", "integer", "decimal", "float"} and "numeric" in kind:
+                value += 5
+            if declared in {"boolean", "bool", "checkbox"} and ("boolean" in kind or "toggle" in kind):
+                value += 5
+            if "json" in content_type and ("type" in kind or "null" in kind):
+                value += 2
+            if "unicode" in kind or "normalization" in kind:
+                value += 1
+            return -value
+        return sorted(probes, key=score)
+
+    def _reasoning_trace(self, point, baseline, anomaly, confirmed, outcome, verification=None):
+        return {
+            "endpoint": point.get("url"),
+            "method": str(point.get("method", "GET")).upper(),
+            "input": {
+                "name": point.get("param"),
+                "location": point.get("input_location", "query"),
+                "body_kind": point.get("body_kind", "none"),
+            },
+            "inferred_contract": self._infer_input_contract(point, self._raw_baseline_value(point)),
+            "baseline": {
+                "status": baseline.get("status"),
+                "content_type": baseline.get("content_type"),
+                "json_shape": baseline.get("json_shape"),
+                "response_hash": baseline.get("body_hash"),
+            },
+            "hypothesis": self._derive_hypotheses(anomaly.get("signals", []), point),
+            "probe": {
+                "transformation": anomaly.get("probe_kind"),
+                "value_fingerprint": anomaly.get("probe_value"),
+                "anomaly_score": anomaly.get("score"),
+                "signals": anomaly.get("signals"),
+            },
+            "verification": verification or {},
+            "outcome": outcome,
+            "confirmed_behavioral_anomaly": bool(confirmed),
+            "security_vulnerability_confirmed": False,
+        }
 
     @classmethod
     def _is_sensitive_input(cls, name, location):
@@ -204,38 +328,158 @@ class AdaptiveBehaviorModule(ScannerModule):
                 output.append(character)
         return "".join(output)
 
-    @classmethod
-    def _generate_probes(cls, value):
-        """Create low-impact mutations from the observed type and shape, not payload lists."""
-        candidates = []
+    @staticmethod
+    def _infer_input_contract(point, value):
+        field = point.get("context", {}).get("field", {})
+        field = field if isinstance(field, dict) else {}
+        declared = str(field.get("type") or field.get("format") or "").lower()
+        constraints = {
+            key: field[key]
+            for key in ("min", "max", "minimum", "maximum", "minLength", "maxLength", "enum", "pattern")
+            if key in field
+        }
         if isinstance(value, bool):
-            candidates = [("type_preserving_toggle", not value)]
+            inferred = "boolean"
         elif isinstance(value, int):
-            candidates = [("numeric_neighbor", value + 1), ("numeric_boundary", 0)]
-        elif isinstance(value, float) and math.isfinite(value):
-            candidates = [("numeric_neighbor", value + 0.5), ("numeric_boundary", 0.0)]
-        elif isinstance(value, str):
-            if len(value) > 128:
-                return []
-            if value:
-                candidates = [
-                    ("shape_preserving_substitution", cls._shape_preserving_string(value)),
-                    ("empty_boundary", ""),
-                ]
-            else:
-                candidates = [("empty_to_text", "x"), ("empty_to_numeric_text", "0")]
+            inferred = "integer"
+        elif isinstance(value, float):
+            inferred = "number"
+        elif isinstance(value, dict):
+            inferred = "object"
+        elif isinstance(value, list):
+            inferred = "array"
         elif value is None:
-            candidates = [("null_to_text", "x")]
+            inferred = "null"
+        elif isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+            inferred = "numeric_string"
+        elif isinstance(value, str) and value.strip().lower() in {"true", "false", "yes", "no", "on", "off"}:
+            inferred = "boolean_string"
         else:
-            return []
+            inferred = "string"
+        return {
+            "declared_type": declared or None,
+            "observed_type": inferred,
+            "length": len(value) if isinstance(value, str) else None,
+            "constraints": constraints,
+            "source": point.get("context", {}).get("source", "observed_request"),
+        }
 
-        unique = []
-        for kind, candidate in candidates:
-            if candidate != value and all(candidate != item[1] for item in unique):
-                unique.append((kind, candidate))
-            if len(unique) >= 2:
-                break
-        return unique
+    @classmethod
+    def _generate_probes(cls, value, point=None):
+        """Synthesize harmless input transformations from the observed contract.
+
+        These are data mutations, not exploit payloads: no command execution,
+        time delays, script execution, database extraction, file access, or
+        external callback is requested.
+        """
+        point = point or {}
+        field = point.get("context", {}).get("field", {})
+        field = field if isinstance(field, dict) else {}
+        candidates = []
+
+        def add(kind, candidate):
+            if candidate == value:
+                return
+            if any(existing == candidate for _name, existing in candidates):
+                return
+            # Keep generated values small; oversized requests are never synthesized.
+            if isinstance(candidate, str) and len(candidate.encode("utf-8", "replace")) > 256:
+                return
+            candidates.append((kind, candidate))
+
+        if isinstance(value, bool):
+            add("boolean_toggle", not value)
+            add("boolean_alternate_representation", "false" if value else "true")
+        elif isinstance(value, int) and not isinstance(value, bool):
+            add("numeric_neighbor", value + 1)
+            add("numeric_zero_boundary", 0)
+            minimum = field.get("minimum", field.get("min"))
+            maximum = field.get("maximum", field.get("max"))
+            if isinstance(minimum, (int, float)) and value == minimum:
+                add("numeric_declared_lower_boundary", value - 1)
+            if isinstance(maximum, (int, float)) and value == maximum:
+                add("numeric_declared_upper_boundary", value + 1)
+        elif isinstance(value, float):
+            if math.isfinite(value):
+                add("numeric_precision_boundary", value + 0.1)
+                add("numeric_zero_boundary", 0.0)
+        elif isinstance(value, str):
+            stripped = value.strip()
+            if re.fullmatch(r"-?\d+", stripped or ""):
+                number = int(stripped)
+                add("numeric_string_neighbor", str(number + 1))
+                add("numeric_string_zero_boundary", "0")
+                add("numeric_string_negative_boundary", "-1")
+            elif stripped.lower() in {"true", "false", "yes", "no", "on", "off"}:
+                toggles = {
+                    "true": "false", "false": "true", "yes": "no",
+                    "no": "yes", "on": "off", "off": "on",
+                }
+                add("boolean_string_toggle", toggles[stripped.lower()])
+            else:
+                if value:
+                    add("shape_preserving_substitution", cls._shape_preserving_string(value))
+                    add("empty_boundary", "")
+                    add("whitespace_boundary", " " + value + " ")
+                    # Single delimiters expose parser/encoding boundaries without an
+                    # executable expression or an attempt to extract application data.
+                    add("quote_boundary", value + "'")
+                    add("separator_boundary", value + "/")
+                else:
+                    add("empty_to_text_boundary", "x")
+                    add("empty_to_numeric_boundary", "0")
+                nfc = unicodedata.normalize("NFC", value)
+                nfd = unicodedata.normalize("NFD", value)
+                if nfc != nfd:
+                    add("unicode_normalization_nfc", nfc)
+                    add("unicode_normalization_nfd", nfd)
+                max_length = field.get("maxLength")
+                if isinstance(max_length, int) and 0 <= max_length < 255:
+                    add("declared_length_boundary", "x" * (max_length + 1))
+                elif value and len(value) <= 64:
+                    add("observed_length_extension", value + ("x" * min(len(value), 16)))
+        elif value is None:
+            add("null_to_empty_boundary", "")
+            add("null_to_text_boundary", "x")
+        elif isinstance(value, list):
+            add("array_cardinality_boundary", value[:1])
+        elif isinstance(value, dict):
+            # Preserve the observed schema; reorder keys rather than inventing a
+            # new object with unknown side effects.
+            add("object_key_order_variation", dict(reversed(list(value.items()))))
+
+        enum_values = field.get("enum")
+        if isinstance(enum_values, list):
+            for candidate in enum_values:
+                if candidate != value:
+                    add("declared_enum_alternative", candidate)
+                    break
+
+        return candidates
+
+    @classmethod
+    def _derive_hypotheses(cls, signals, point):
+        """Translate observed response deltas into testable, non-exploit hypotheses."""
+        hypotheses = []
+        mapping = {
+            "status_transition": "input_validation_or_server_error_branch",
+            "redirect_target_change": "routing_or_redirect_policy_branch",
+            "content_type_change": "response_dispatch_or_serializer_branch",
+            "json_contract_change": "input_type_or_schema_dispatch_branch",
+            "material_body_change": "input_dependent_content_or_business_rule",
+            "large_body_divergence": "conditional_response_content",
+            "response_size_shift": "response_boundary_or_filtering_difference",
+        }
+        for signal in signals or []:
+            hypothesis = mapping.get(signal)
+            if hypothesis and hypothesis not in hypotheses:
+                hypotheses.append(hypothesis)
+        if not hypotheses:
+            hypotheses.append("unclassified_input_dependent_behavior")
+        location = str(point.get("input_location", "query")).lower()
+        if location in {"body", "path", "header", "cookie"}:
+            hypotheses.append(f"{location}_specific_input_handling")
+        return hypotheses
 
     @staticmethod
     def _safe_probe_label(value):
@@ -364,6 +608,9 @@ class AdaptiveBehaviorModule(ScannerModule):
             },
             "finding_type": "unclassified_behavioral_candidate",
             "candidate_only": True,
+            "confirmation": anomaly.get("confirmation", {}),
+            "inferred_hypotheses": self._derive_hypotheses(anomaly.get("signals", []), point),
+            "security_vulnerability_confirmed": False,
         }
         self.context.add_vulnerability(
             name="Unclassified Application Behavior Anomaly",
@@ -381,5 +628,5 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "changes authorization, data integrity, confidentiality, or availability."
             ),
             evidence=evidence,
-            confidence=0.40,
+            confidence=0.45 if anomaly.get("confirmation", {}).get("confirmed_behavioral_anomaly") else 0.30,
         )
