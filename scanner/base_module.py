@@ -340,6 +340,8 @@ class ScannerModule:
                 # The caller has classified this specific POST as a read-only
                 # query/validation operation (e.g. search or GraphQL query).
                 request_kwargs["assessment_read_only"] = True
+            if context.get("allow_redirects") is not None:
+                request_kwargs["allow_redirects"] = bool(context["allow_redirects"])
 
             response = self.context.make_request(method, test_url, **request_kwargs)
             return response, test_url
