@@ -82,3 +82,29 @@ def test_worker_error_redaction_masks_key_value_and_url_credentials():
     assert "abc123" not in safe
     assert "user:pass" not in safe
     assert "[REDACTED]" in safe
+
+
+
+def test_worker_error_redaction_masks_bearer_basic_cookie_and_json_secrets():
+    diagnostic = (
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.signature "
+        "Proxy-Authorization=Basic dXNlcjpwYXNzd29yZA== "
+        "Cookie: sessionid=private-session; csrf=private-csrf "
+        '{"password":"json-password","client_secret":"json-client-secret"} '
+        "https://example.test/path?access_token=query-secret&api_key=query-key"
+    )
+
+    safe = _redact_worker_error(diagnostic)
+
+    for secret in (
+        "eyJhbGciOiJIUzI1NiJ9.secret.signature",
+        "dXNlcjpwYXNzd29yZA==",
+        "private-session",
+        "private-csrf",
+        "json-password",
+        "json-client-secret",
+        "query-secret",
+        "query-key",
+    ):
+        assert secret not in safe
+    assert safe.count("[REDACTED]") >= 6
