@@ -1,7 +1,7 @@
 # /scanner/modules/LFIModule.py
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
