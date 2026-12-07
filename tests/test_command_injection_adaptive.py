@@ -68,3 +68,57 @@ def test_command_injection_uses_only_inert_baseline_and_echo_printf_canaries():
     assert context.probes[0] == "esscan"
     assert all("dangerous-captured-value" not in value for value in context.probes)
     assert all("printf" in value for value in context.probes[1:])
+
+
+
+def test_execution_surface_inference_uses_schema_description_and_route_not_name_only():
+    candidate, signals = CommandInjectionModule._is_execution_surface({
+        "url": "https://app.example.test/api/tools/convert",
+        "method": "get",
+        "param": "input",
+        "context": {
+            "field": {
+                "name": "input",
+                "type": "string",
+                "description": "Text passed to the external image converter executable",
+            },
+            "operation_summary": "Convert an image using a server-side tool",
+        },
+    })
+    assert candidate is True
+    assert "schema_description_or_operation_semantics" in signals
+    assert "route_context:convert" in signals
+
+
+def test_execution_surface_inference_avoids_generic_text_fields_without_execution_context():
+    candidate, signals = CommandInjectionModule._is_execution_surface({
+        "url": "https://app.example.test/profile/update",
+        "method": "get",
+        "param": "input",
+        "context": {
+            "field": {
+                "name": "input",
+                "type": "string",
+                "description": "User-visible profile biography text",
+            },
+        },
+    })
+    assert candidate is False
+    assert signals == []
+
+
+def test_execution_surface_inference_handles_non_english_schema_descriptions():
+    candidate, signals = CommandInjectionModule._is_execution_surface({
+        "url": "https://app.example.test/api/tools",
+        "method": "get",
+        "param": "input",
+        "context": {
+            "field": {
+                "name": "input",
+                "type": "string",
+                "description": "النص الذي سيتم تمريره إلى برنامج المعالجة",
+            },
+        },
+    })
+    assert candidate is True
+    assert "schema_description_or_operation_semantics" in signals
