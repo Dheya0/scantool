@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from urllib.parse import urlparse, urljoin
 import time
 from copy import deepcopy
 from difflib import SequenceMatcher
