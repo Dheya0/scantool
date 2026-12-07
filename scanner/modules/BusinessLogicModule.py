@@ -261,10 +261,162 @@ class BusinessLogicModule(ScannerModule):
         for finding in findings:
             self.context.add_vulnerability(**finding)
 
+        self._inventory_discovered_api_invariants()
+
         self.logger.info(
             "Business logic static reasoning completed: %s workflow(s), %s invariant candidate(s); no workflow executed.",
             len(inventory), len(findings),
         )
+
+    def _inventory_discovered_api_invariants(self):
+        """Infer business invariants from discovered API contracts without sending requests."""
+        patterns = {
+            "price_and_amount_integrity": re.compile(
+                r"(?i)(?:^|[^\w])(?:price|amount|total|subtotal|fee|balance|credit|debit|cost|rate)(?:$|[^\w])|"
+                r"(?:سعر|مبلغ|قيمة|رصيد|تكلفة)"
+            ),
+            "quantity_and_inventory": re.compile(
+                r"(?i)(?:^|[^\w])(?:quantity|qty|stock|inventory|units|available_count)(?:$|[^\w])|"
+                r"(?:كمية|مخزون|وحدات)"
+            ),
+            "object_ownership_and_authorization": re.compile(
+                r"(?i)(?:^|[^\w])(?:owner|user|account|cart|order|invoice|profile|tenant|resource)_?id?(?:$|[^\w])|"
+                r"(?:مالك|مستخدم|حساب|طلب|ملف)"
+            ),
+            "coupon_and_discount_rules": re.compile(
+                r"(?i)(?:^|[^\w])(?:coupon|promo|discount|voucher|reward|redeem)(?:_?code)?(?:$|[^\w])|"
+                r"(?:قسيمة|كوبون|خصم|مكافأة)"
+            ),
+            "workflow_state_transitions": re.compile(
+                r"(?i)(?:^|[^\w])(?:status|state|stage|transaction|payment|confirm|approve|cancel|finalize)(?:$|[^\w])|"
+                r"(?:حالة|معاملة|دفع|تأكيد|موافقة|إلغاء)"
+            ),
+        }
+        stateful_actions = {
+            "create", "update", "delete", "remove", "destroy", "transfer",
+            "checkout", "purchase", "redeem", "claim", "reserve", "booking",
+            "confirm", "approve", "cancel", "submit", "apply", "consume",
+            "withdraw", "deposit", "charge", "finalize", "place", "pay",
+        }
+        readonly_types = {"query", "read", "read_only", "readonly"}
+        records = []
+        findings = []
+        seen = set()
+
+        for form in self.context.get_shared_data("forms_found", []) or []:
+            if not isinstance(form, dict) or not form.get("url"):
+                continue
+            url = str(form.get("url", ""))
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                continue
+
+            method = str(form.get("method", "GET")).upper()
+            if method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                continue
+
+            operation = form.get("operation", {})
+            operation = operation if isinstance(operation, dict) else {}
+            operation_type = str(
+                form.get("operation_type")
+                or form.get("graphql_operation")
+                or operation.get("operation_type")
+                or operation.get("type")
+                or ""
+            ).strip().casefold()
+            route_tokens = {
+                token.casefold()
+                for token in re.split(r"[/_.\-]+", parsed.path or "")
+                if token
+            }
+            action_matches = sorted(route_tokens.intersection(stateful_actions))
+            explicit_stateful = operation_type in {
+                "mutation", "write", "stateful", "action"
+            }
+            stateful_route = bool(action_matches)
+            stateful_method = method in {"POST", "PUT", "PATCH", "DELETE"}
+            if not (explicit_stateful or stateful_route or (
+                stateful_method and operation_type not in readonly_types
+            )):
+                continue
+
+            field_names = []
+            semantic_fragments = [
+                parsed.path,
+                str(form.get("summary", "") or ""),
+                str(form.get("description", "") or ""),
+                str(operation.get("summary", "") or ""),
+                str(operation.get("description", "") or ""),
+            ]
+            for field in form.get("inputs", []) or []:
+                if not isinstance(field, dict):
+                    continue
+                name = str(field.get("name") or field.get("property") or field.get("key") or "")
+                description = str(field.get("description", "") or "")
+                if name:
+                    field_names.append(name)
+                    semantic_fragments.append(name)
+                if description:
+                    semantic_fragments.append(description)
+
+            semantic_text = " ".join(semantic_fragments)
+            detected = [
+                invariant for invariant, pattern in patterns.items()
+                if pattern.search(semantic_text)
+            ]
+            if not detected:
+                continue
+
+            key = (parsed.scheme, parsed.netloc, parsed.path, method)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            record = {
+                "url": f"{parsed.scheme}://{parsed.netloc}{parsed.path}",
+                "method": method,
+                "operation_id": form.get("operation_id") or operation.get("operationId"),
+                "operation_type": operation_type or None,
+                "field_names": sorted(set(field_names))[:40],
+                "business_invariants_detected": detected,
+                "stateful_route_signals": action_matches,
+                "candidate_only": True,
+                "request_sent": False,
+                "state_change_attempted": False,
+            }
+            records.append(record)
+            findings.append({
+                "name": "Discovered API Business Invariant Review Candidate",
+                "severity": "Info",
+                "description": (
+                    "The discovered API contract exposes business-sensitive fields or workflow transitions "
+                    "that commonly require server-side invariants. The scanner inferred the review surface "
+                    "from endpoint metadata only; it did not send requests, mutate objects, or exercise "
+                    "payment, inventory, coupon, or ownership transitions."
+                ),
+                "cwe": "CWE-840",
+                "remediation": (
+                    "Validate prices, quantities, ownership, discounts, limits, and state transitions on "
+                    "the server. Perform final checks and updates atomically, with authorization on every "
+                    "object operation and idempotency controls where appropriate."
+                ),
+                "evidence": {
+                    **record,
+                    "sensitive_values_retained": False,
+                    "business_invariants": detected,
+                },
+                "confidence": 0.45,
+            })
+
+        self.context.set_shared_data("business_logic_api_inventory", records)
+        self.context.set_shared_data("business_logic_api_summary", {
+            "endpoints_reviewed": len(self.context.get_shared_data("forms_found", []) or []),
+            "stateful_api_candidates": len(records),
+            "requests_sent": 0,
+            "state_change_attempted": False,
+        })
+        for finding in findings:
+            self.context.add_vulnerability(**finding)
 
     def _execute_workflow(self, filepath: str):
         try:
