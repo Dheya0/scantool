@@ -8,6 +8,7 @@ from scanner.modules.BusinessLogicModule import BusinessLogicModule
 
 class FakeContext:
     def __init__(self, workflow_dir):
+        self.target_url = "https://app.example.test/"
         self.options = {"workflow_dir": str(workflow_dir)}
         self.shared = {}
         self.findings = []
