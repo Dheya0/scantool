@@ -48,7 +48,6 @@ def test_read_only_post_is_allowed_for_search_and_graphql():
         "https://app.example.test/search?q=sleep%285%29",
         "https://app.example.test/search?q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E",
         "https://app.example.test/search?q=..%2F..%2Fetc%2Fpasswd",
-        "https://app.example.test/search?q=%7B%7B7*7%7D%7D",
         "https://app.example.test/search?q=http%3A%2F%2Flocalhost%2F",
         "https://app.example.test/search?q=http%3A%2F%2F127.0.0.1%2F",
     ],
@@ -85,3 +84,21 @@ def test_ordinary_text_is_not_mistaken_for_a_network_destination():
         "GET", "https://app.example.test/search", {"params": {"q": "localhost is a word"}}
     )
     assert allowed is True
+
+
+
+def test_constant_arithmetic_template_probe_is_permitted_for_ssti_detection():
+    allowed, _reason = check_safe_request(
+        "GET", "https://app.example.test/render",
+        {"params": {"view": "{{7*7}}"}},
+    )
+    assert allowed is True
+
+
+def test_identifier_union_select_is_treated_as_data_extraction_not_a_benign_boundary_probe():
+    allowed, reason = check_safe_request(
+        "GET", "https://app.example.test/search",
+        {"params": {"q": "union select password"}},
+    )
+    assert allowed is False
+    assert reason == "active_execution_or_extraction_probe"
