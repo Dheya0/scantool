@@ -56,6 +56,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             "probes_sent": 0,
             "candidate_count": 0,
             "confirmed_anomalies": 0,
+            "independently_corroborated_candidates": 0,
             "rejected_unstable_anomalies": 0,
             "skipped_sensitive": 0,
             "skipped_stateful": 0,
@@ -143,19 +144,31 @@ class AdaptiveBehaviorModule(ScannerModule):
             # Active learning: evaluate cheap type/shape probes first. A later probe
             # is considered only if the earlier one was inconclusive or exposed a new
             # response contract; no exploit-string dictionary is consulted.
-            ordered_probes = self._prioritize_probes(probes, point, baseline)
-            for probe_kind, probe_value in ordered_probes:
+            pending_probes = list(self._prioritize_probes(probes, point, baseline))
+            first_anomaly = None
+            probes_attempted = 0
+            while pending_probes and probes_attempted < self.MAX_PROBES_PER_POINT:
                 if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
                     break
+
+                if first_anomaly is not None:
+                    # The first observation changes the next experiment. Prefer a
+                    # different transformation that challenges the same inferred branch.
+                    pending_probes = self._prioritize_followup_probes(
+                        pending_probes, first_anomaly.get("signals", []), point, baseline
+                    )
+
+                probe_kind, probe_value = pending_probes.pop(0)
                 response, _ = self._send_payload(point, probe_value)
                 request_count += 1
+                probes_attempted += 1
                 summary["probes_sent"] += 1
                 if response is None:
                     continue
 
                 observed = self._profile(response)
                 score, signals = self._distance(baseline, observed)
-                evaluated.append({
+                item = {
                     "probe_kind": probe_kind,
                     "probe_value": self._safe_probe_label(probe_value),
                     "score": score,
@@ -165,13 +178,20 @@ class AdaptiveBehaviorModule(ScannerModule):
                     "probe_length": observed["length"],
                     "probe_hash": observed["body_hash"],
                     "raw_value": probe_value,
-                })
+                    "independent_corroboration": False,
+                }
+                evaluated.append(item)
 
                 if score >= threshold:
-                    # New evidence changes the next action: repeat this exact benign
-                    # transformation, then restore the original value to see whether
-                    # the application returns to its baseline behavior.
-                    break
+                    if first_anomaly is None:
+                        first_anomaly = item
+                    elif item.get("raw_value") != first_anomaly.get("raw_value"):
+                        item["independent_corroboration"] = True
+                        first_anomaly["independent_corroboration"] = True
+                        summary["independently_corroborated_candidates"] += 1
+                        # Two distinct transformations reached the same anomalous
+                        # branch; the remaining budget is better spent on restore.
+                        break
 
             anomalies = [item for item in evaluated if item["score"] >= threshold]
             if not anomalies:
@@ -321,6 +341,38 @@ class AdaptiveBehaviorModule(ScannerModule):
 
         return sorted(probes, key=score)
 
+    @staticmethod
+    def _prioritize_followup_probes(probes, signals, point, baseline):
+        """Choose a second, independent experiment from the first observed response delta."""
+        preferences = []
+        signal_set = set(signals or [])
+        if "json_contract_change" in signal_set:
+            preferences.extend(("json_", "enum", "type", "null"))
+        if "status_transition" in signal_set:
+            preferences.extend(("numeric", "boolean", "empty", "enum", "quote"))
+        if "redirect_target_change" in signal_set:
+            preferences.extend(("separator", "whitespace", "empty", "shape"))
+        if "access_control_policy_transition" in signal_set:
+            preferences.extend(("enum", "boolean", "numeric", "shape"))
+        if "cache_policy_transition" in signal_set:
+            preferences.extend(("shape", "whitespace", "empty", "normalization"))
+        if "security_header_transition" in signal_set:
+            preferences.extend(("shape", "type", "enum", "empty"))
+        if "material_body_change" in signal_set or "large_body_divergence" in signal_set:
+            preferences.extend(("shape", "empty", "whitespace", "numeric", "enum"))
+
+        if not preferences:
+            preferences = ["shape", "numeric", "boolean", "empty", "enum", "quote"]
+
+        def rank(item):
+            kind = item[0]
+            for index, token in enumerate(preferences):
+                if token in kind:
+                    return index
+            return len(preferences)
+
+        return sorted(probes, key=rank)
+
     def _reasoning_trace(self, point, baseline, anomaly, confirmed, outcome, verification=None):
         return {
             "endpoint": point.get("url"),
@@ -343,6 +395,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "value_fingerprint": anomaly.get("probe_value"),
                 "anomaly_score": anomaly.get("score"),
                 "signals": anomaly.get("signals"),
+                "independent_corroboration": bool(anomaly.get("independent_corroboration")),
             },
             "verification": verification or {},
             "outcome": outcome,
@@ -740,6 +793,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "baseline_noise": round(baseline_noise, 3),
                 "signals": anomaly["signals"],
                 "distinct_probe_variations": anomaly_count,
+                "independent_probe_corroboration": bool(anomaly.get("independent_corroboration")),
             },
             "finding_type": "unclassified_behavioral_candidate",
             "candidate_only": True,
@@ -763,5 +817,9 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "changes authorization, data integrity, confidentiality, or availability."
             ),
             evidence=evidence,
-            confidence=0.45 if anomaly.get("confirmation", {}).get("confirmed_behavioral_anomaly") else 0.30,
+            confidence=(
+                0.60 if anomaly.get("independent_corroboration")
+                else 0.45 if anomaly.get("confirmation", {}).get("confirmed_behavioral_anomaly")
+                else 0.30
+            ),
         )
