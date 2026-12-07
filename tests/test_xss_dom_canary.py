@@ -111,10 +111,21 @@ def test_xss_scan_does_not_initialize_selenium_without_html_reflection():
     context = FakeContext()
     browser_accesses = {"count": 0}
 
-    class LazyContext(FakeContext):
+    class LazyContext:
+        remaining_scan_seconds = 20
+
         @property
         def selenium_driver(self):
             browser_accesses["count"] += 1
+            return None
+
+        def get_shared_data(self, _key, default=None):
+            return default
+
+        def set_shared_data(self, _key, _value):
+            return None
+
+        def add_vulnerability(self, **_finding):
             return None
 
     lazy_context = LazyContext()
@@ -132,10 +143,6 @@ def test_xss_scan_does_not_initialize_selenium_without_html_reflection():
         FakeResponse(), "https://app.example.test/search?q=books"
     )
     module._test_dom_based_xss = lambda _url: None
-    module.context.get_shared_data = lambda _key, default=None: set()
-    module.context.set_shared_data = lambda _key, _value: None
-    module.context.add_vulnerability = lambda **_finding: None
-
     module._run_non_destructive_checks()
 
     assert browser_accesses["count"] == 0
