@@ -9,7 +9,7 @@ from typing import Dict, Any, List, Optional
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
 
 
 class CommandInjectionModule(ScannerModule):
@@ -74,10 +74,12 @@ class CommandInjectionModule(ScannerModule):
             if method not in {"get", "post"}:
                 continue
             if method == "post":
-                path = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
-                    str(point.get("url", ""))
-                ).path.lower()
-                if not re.search(r"/(?:diagnostic|preview|validate|search|query)(?:/|$)", path):
+                point_context = point.get("context", {}) or {}
+                if not is_read_only_assessment_endpoint(
+                    point.get("url", ""),
+                    point_context,
+                    ("diagnostic", "preview", "validate", "search", "query"),
+                ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
             points.append(point)
