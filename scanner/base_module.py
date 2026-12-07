@@ -157,6 +157,23 @@ class ScannerModule:
                 body_kind = "form"
 
             params = parse_qs(parsed.query, keep_blank_values=True)
+            operation_metadata = form.get("operation", {})
+            if not isinstance(operation_metadata, dict):
+                operation_metadata = {}
+            operation_type = str(
+                form.get("operation_type")
+                or form.get("graphql_operation")
+                or operation_metadata.get("operation_type")
+                or operation_metadata.get("type")
+                or ""
+            ).strip().lower()
+            explicit_read_only = bool(
+                form.get("read_only") is True
+                or form.get("x-read-only") is True
+                or operation_metadata.get("read_only") is True
+                or operation_metadata.get("x-read-only") is True
+                or operation_type == "query"
+            )
             common_context = {
                 "inputs": inputs,
                 "params": params,
@@ -164,6 +181,10 @@ class ScannerModule:
                 "body_content_type": form.get("body_content_type", ""),
                 "content_type": content_type,
                 "source": form.get("source", "crawler_or_api_discovery"),
+                "operation_id": form.get("operation_id") or operation_metadata.get("operationId"),
+                "operation_summary": form.get("summary") or operation_metadata.get("summary"),
+                "operation_type": operation_type or None,
+                "read_only": explicit_read_only,
             }
 
             for field in inputs:
