@@ -123,12 +123,47 @@ def _is_private_destination(value: str) -> bool:
     return False
 
 
+def _valid_xxe_oast_probe(body: str, expected_host: str) -> bool:
+    """Accept only one external entity pointing at the explicitly generated OAST host."""
+    body = str(body or "")
+    expected_host = str(expected_host or "").strip().lower().rstrip(".")
+    if not body or len(body) > 16_000 or not expected_host:
+        return False
+    if not re.search(r"(?is)<!\\s*DOCTYPE\\b", body) or not re.search(
+        r"(?is)<!\\s*ENTITY\\s+esscan\\s+SYSTEM", body
+    ):
+        return False
+    if not re.search(r"(?is)&esscan;", body):
+        return False
+    uris = re.findall(r"""(?i)https?://[^\\s"'<>]+""", body)
+    if len(uris) != 1:
+        return False
+    parsed_uri = urlparse(uris[0])
+    if (
+        parsed_uri.scheme.lower() != "https"
+        or (parsed_uri.hostname or "").lower().rstrip(".") != expected_host
+        or parsed_uri.username or parsed_uri.password
+        or parsed_uri.port not in (None, 443)
+    ):
+        return False
+    try:
+        ipaddress.ip_address(expected_host)
+        return False
+    except ValueError:
+        pass
+    if _is_private_destination(uris[0]):
+        return False
+    return True
+
+
 def check_safe_request(
     method: str,
     url: str,
     kwargs: dict | None = None,
     *,
     assessment_read_only: bool = False,
+    assessment_probe_kind: str | None = None,
+    assessment_oast_host: str | None = None,
 ) -> tuple[bool, str]:
     """Allow safe active assessment requests while rejecting clearly harmful probes."""
     method = str(method or "GET").upper()
@@ -136,10 +171,23 @@ def check_safe_request(
         return False, "unsupported_or_stateful_http_method"
 
     kwargs = kwargs or {}
-    if method == "POST" and not _is_read_only_route(url, explicit=assessment_read_only):
+    values = []
+    xxe_oast_allowed = False
+    if assessment_probe_kind == "xxe_oast":
+        if method != "POST":
+            return False, "xxe_oast_requires_post"
+        xxe_oast_allowed = _valid_xxe_oast_probe(
+            str(kwargs.get("data", "")), assessment_oast_host or ""
+        )
+        if not xxe_oast_allowed:
+            return False, "invalid_xxe_oast_canary"
+    if (
+        method == "POST"
+        and assessment_probe_kind != "xxe_oast"
+        and not _is_read_only_route(url, explicit=assessment_read_only)
+    ):
         return False, "post_requires_read_only_contract"
 
-    values = []
     try:
         parsed_url = urlparse(str(url or ""))
         values.extend(value for _key, value in parse_qsl(parsed_url.query, keep_blank_values=True))
@@ -154,6 +202,10 @@ def check_safe_request(
     for value in values:
         decoded = unquote(str(value or ""))
         for pattern in _BLOCKED_VALUE_PATTERNS:
+            if xxe_oast_allowed and pattern.pattern in {
+                r"(?i)<!\\s*(?:DOCTYPE|ENTITY)\\b",
+            }:
+                continue
             if pattern.search(decoded):
                 return False, "active_execution_or_extraction_probe"
         if _is_private_destination(decoded):
