@@ -19,7 +19,7 @@ _READ_ONLY_ROUTE_HINTS = frozenset({
 })
 _MUTATING_ROUTE_HINTS = frozenset({
     "create", "update", "delete", "remove", "destroy", "transfer",
-    "payment", "checkout", "purchase", "unsubscribe", "revoke",
+    "checkout", "purchase", "unsubscribe", "revoke",
     "logout", "reset", "upload", "submit", "confirm",
 })
 
@@ -76,10 +76,20 @@ def _route_tokens(url: str) -> set[str]:
     }
 
 
+def _is_mutating_route(url: str) -> bool:
+    """Recognize explicit action path segments across GET and POST alike."""
+    segments = {
+        re.sub(r"\\.(?:json|xml|html?)$", "", part.casefold())
+        for part in (urlparse(str(url or "")).path or "").split("/")
+        if part
+    }
+    return bool(segments.intersection(_MUTATING_ROUTE_HINTS))
+
+
 def _is_read_only_route(url: str, explicit: bool = False) -> bool:
-    tokens = _route_tokens(url)
-    if tokens.intersection(_MUTATING_ROUTE_HINTS):
+    if _is_mutating_route(url):
         return False
+    tokens = _route_tokens(url)
     return bool(tokens.intersection(_READ_ONLY_ROUTE_HINTS)) or explicit
 
 
@@ -174,6 +184,12 @@ def check_safe_request(
         return False, "unsupported_or_stateful_http_method"
 
     kwargs = kwargs or {}
+    # GET is not inherently read-only: older applications sometimes expose
+    # logout/delete/reset/submit actions through query routes. Block those
+    # explicit action segments before any scan module can send a probe.
+    if _is_mutating_route(url):
+        return False, "stateful_route_not_probeable_by_default"
+
     values = []
     xxe_oast_allowed = False
     if assessment_probe_kind == "xxe_oast":
