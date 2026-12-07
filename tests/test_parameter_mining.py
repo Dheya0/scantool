@@ -96,8 +96,8 @@ def test_reflection_only_change_is_not_treated_as_hidden_parameter():
 
 
 def test_equivalence_checks_response_content_not_only_equal_length():
-    left = FakeResponse("Account feature enabled")
-    right = FakeResponse("Account feature denied")
+    left = FakeResponse("RESULT: ALPHA")
+    right = FakeResponse("RESULT: OMEGA")
 
     assert len(left.text) == len(right.text)
     assert ParameterMiningModule._equivalent(left, right) is False
