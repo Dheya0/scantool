@@ -54,7 +54,7 @@ class RaceConditionModule(ScannerModule):
         # State-changing concurrency probes require both an explicit opt-in and
         # an isolated synthetic fixture, independent of the global scan mode.
         post_points = [p for p in self._collect_injection_points()
-                       if str(p.get('method', '')).lower() in {'post', 'put', 'patch'}][:self.MAX_ENDPOINTS]
+                       if str(p.get('method', '')).lower() == 'post'][:self.MAX_ENDPOINTS]
         if not post_points:
             self.logger.info("No state-changing (POST) endpoints found for race testing.")
             return
