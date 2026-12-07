@@ -8,6 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class SSTIModule(ScannerModule):
@@ -26,6 +27,9 @@ class SSTIModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Server-Side Template Injection (SSTI) module...")
+        if is_safe_assessment(self.context.options):
+            self._run_adaptive_math_checks()
+            return
 
         all_ssti_payloads = self.context.payloads.get('ssti', [])
         if not all_ssti_payloads:
@@ -50,6 +54,124 @@ class SSTIModule(ScannerModule):
                     self.logger.error(f"Error testing SSTI point: {e}")
 
         self.logger.info("SSTI module finished.")
+
+
+    @staticmethod
+    def _generate_math_canaries():
+        """Generate unique constant-only arithmetic expressions; no object or environment access."""
+        a, b, c, d = (random.randint(31, 97) for _ in range(4))
+        return [
+            (f"{{{{{a}*{b}}}}}", str(a * b), "curly_arithmetic_product"),
+            (f"{{{{{c}+{d}}}}}", str(c + d), "curly_arithmetic_sum"),
+        ]
+
+    @staticmethod
+    def _is_read_only_template_point(point):
+        method = str(point.get("method", "get")).lower()
+        if method == "get":
+            return True
+        if method != "post":
+            return False
+        path = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
+            str(point.get("url", ""))
+        ).path.lower()
+        return bool(re.search(
+            r"/(?:search|query|filter|lookup|preview|validate|calculate)(?:/|$)",
+            path,
+        ))
+
+    def _run_adaptive_math_checks(self):
+        """Prove template evaluation with harmless arithmetic; do not attempt RCE."""
+        points = []
+        for point in self._collect_injection_points():
+            location = str(point.get("input_location", "query")).lower()
+            if location not in {"query", "body"} or not self._is_read_only_template_point(point):
+                continue
+            if re.search(
+                r"(?i)password|passwd|secret|token|session|auth|csrf|api.?key|command|shell|exec",
+                str(point.get("param", "")),
+            ):
+                continue
+            if str(point.get("method", "get")).lower() == "post":
+                point.setdefault("context", {})["assessment_read_only"] = True
+            points.append(point)
+
+        summary = {
+            "mode": "adaptive_math_only",
+            "points_discovered": len(points),
+            "points_tested": 0,
+            "evaluations_confirmed": 0,
+            "rce_attempted": False,
+            "data_access_attempted": False,
+        }
+        for point in points[:30]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            baseline_value = self._baseline_value(point)
+            baseline, _ = self._send_payload(point, baseline_value)
+            if not got_response(baseline) or not baseline.text:
+                continue
+            summary["points_tested"] += 1
+            baseline_text = str(baseline.text or "")
+
+            confirmations = []
+            for expression, expected, kind in self._generate_math_canaries():
+                if self.context.remaining_scan_seconds <= 0:
+                    break
+                response, test_url = self._send_payload(point, expression)
+                if not got_response(response) or not response.text:
+                    continue
+                body = str(response.text or "")
+                if expected in body and expression not in body and expected not in baseline_text:
+                    confirmations.append({
+                        "expression": expression,
+                        "expected": expected,
+                        "kind": kind,
+                        "url": test_url,
+                        "status": response.status_code,
+                    })
+
+            # Two independently generated arithmetic results reduce accidental
+            # number matches and distinguish evaluation from ordinary reflection.
+            if len(confirmations) >= 2:
+                summary["evaluations_confirmed"] += 1
+                evidence = confirmations[:2]
+                self.context.add_vulnerability(
+                    name="Server-Side Template Injection (Arithmetic Evaluation Confirmed)",
+                    severity="High",
+                    description=(
+                        "Two independent constant-only arithmetic expressions were evaluated by the "
+                        "server-side template layer. No object traversal, environment access, command "
+                        "execution, file access, or external callback was attempted."
+                    ),
+                    cwe="CWE-1336",
+                    remediation=(
+                        "Do not interpolate user-controlled strings into template source. Pass values "
+                        "as data variables and use the template engine's context-aware escaping."
+                    ),
+                    evidence={
+                        "url": point.get("url"),
+                        "method": str(point.get("method", "GET")).upper(),
+                        "parameter": point.get("param"),
+                        "input_location": point.get("input_location", "query"),
+                        "independent_math_proofs": [
+                            {
+                                "expression": item["expression"],
+                                "expected_result": item["expected"],
+                                "observed_status": item["status"],
+                            }
+                            for item in evidence
+                        ],
+                        "baseline_did_not_contain_results": True,
+                        "rce_attempted": False,
+                        "file_access_attempted": False,
+                        "oast_callback_attempted": False,
+                    },
+                    confidence=0.90,
+                )
+
+        self.context.set_shared_data("ssti_adaptive_summary", summary)
+        self.logger.info("Adaptive SSTI summary: %s", summary)
 
     def _get_baseline_text(self, point: Dict) -> str:
         """[فحص 2026-12] نص الخط الأساس: نفس الطلب بقيمة بريئة."""
