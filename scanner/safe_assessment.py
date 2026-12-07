@@ -129,13 +129,13 @@ def _valid_xxe_oast_probe(body: str, expected_host: str) -> bool:
     expected_host = str(expected_host or "").strip().lower().rstrip(".")
     if not body or len(body) > 16_000 or not expected_host:
         return False
-    if not re.search(r"(?is)<!\\s*DOCTYPE\\b", body) or not re.search(
-        r"(?is)<!\\s*ENTITY\\s+esscan\\s+SYSTEM", body
+    if not re.search(r"(?is)<!\s*DOCTYPE\b", body) or not re.search(
+        r"(?is)<!\s*ENTITY\s+esscan\s+SYSTEM", body
     ):
         return False
     if not re.search(r"(?is)&esscan;", body):
         return False
-    uris = re.findall(r"""(?i)https?://[^\\s"'<>]+""", body)
+    uris = re.findall(r"""(?i)https?://[^\s"'<>]+""", body)
     if len(uris) != 1:
         return False
     parsed_uri = urlparse(uris[0])
@@ -202,9 +202,7 @@ def check_safe_request(
     for value in values:
         decoded = unquote(str(value or ""))
         for pattern in _BLOCKED_VALUE_PATTERNS:
-            if xxe_oast_allowed and pattern.pattern in {
-                r"(?i)<!\\s*(?:DOCTYPE|ENTITY)\\b",
-            }:
+            if xxe_oast_allowed and pattern.pattern == r"(?i)<!\s*(?:DOCTYPE|ENTITY)\b":
                 continue
             if pattern.search(decoded):
                 return False, "active_execution_or_extraction_probe"
