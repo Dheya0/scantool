@@ -129,8 +129,11 @@ def _valid_xxe_oast_probe(body: str, expected_host: str) -> bool:
     expected_host = str(expected_host or "").strip().lower().rstrip(".")
     if not body or len(body) > 16_000 or not expected_host:
         return False
-    if not re.search(r"(?is)<!\s*DOCTYPE\b", body) or not re.search(
-        r"(?is)<!\s*ENTITY\s+esscan\s+SYSTEM", body
+    if (
+        len(re.findall(r"(?is)<!\s*DOCTYPE\b", body)) != 1
+        or len(re.findall(r"(?is)<!\s*ENTITY\b", body)) != 1
+        or re.search(r"(?is)<!\s*ENTITY\s+%", body)
+        or not re.search(r"(?is)<!\s*ENTITY\s+esscan\s+SYSTEM", body)
     ):
         return False
     if not re.search(r"(?is)&esscan;", body):
