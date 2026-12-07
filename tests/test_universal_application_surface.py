@@ -199,7 +199,7 @@ def test_wadl_inventory_builds_only_safe_read_forms_and_holds_mutations_back():
     module._record_wadl_forms(contract, forms)
 
     assert contract["operation_count"] == 3
-    assert [item["method"] for item in forms] == ["GET"]
+    assert [item["method"] for item in forms] == ["get"]
     assert forms[0]["inputs"][0]["in"] == "path"
     assert forms[0]["inputs"][0]["value"] == ""
     assert sum(item["operator_opt_in_required"] for item in contract["operations"]) == 2
@@ -356,7 +356,7 @@ def test_wadl_stateful_methods_require_explicit_allowlist():
     forms = []
     module._record_wadl_forms(contract, forms)
 
-    assert [item["method"] for item in forms] == ["GET", "POST"]
+    assert [item["method"] for item in forms] == ["get", "post"]
     delete = next(item for item in contract["operations"] if item["method"] == "DELETE")
     assert delete["operator_opt_in_required"] is True
 

@@ -37,15 +37,6 @@ class FakeContext:
     def add_vulnerability(self, **finding):
         self.findings.append(finding)
 
-    def merge_discovery_results(self, urls=None, forms=None):
-        if urls:
-            self.shared.setdefault("urls_found", set()).update(urls)
-        if forms:
-            existing = self.shared.setdefault("forms_found", [])
-            for form in forms:
-                if form not in existing:
-                    existing.append(form)
-
     def make_request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
         return SimpleNamespace(status_code=200, text="ok")

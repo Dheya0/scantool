@@ -21,6 +21,7 @@ class APIDiscoveryModule(ScannerModule):
     تكتشف وتحلل ملفات مواصفات API (OpenAPI/Swagger) لزيادة نطاق الفحص (Coverage).
     """
     PHASE = 2  # مرحلة الاستطلاع (Recon/Discovery)
+    MAX_SPEC_BYTES = 350_000
 
     SENSITIVE_INPUT_PARTS = (
         "password", "passwd", "secret", "token", "csrf", "xsrf", "session",
