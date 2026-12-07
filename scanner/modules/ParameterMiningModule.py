@@ -166,6 +166,7 @@ class ParameterMiningModule(ScannerModule):
                     name = str(match).strip()
                     if self._is_sensitive_name(name):
                         continue
+                    found.add(name)
                     found.update(self._name_tokens(name))
                     if len(found) >= self.MAX_CONTEXTUAL_CANDIDATES:
                         break
@@ -193,6 +194,7 @@ class ParameterMiningModule(ScannerModule):
                     continue
                 raw = field.get("name") or field.get("property") or field.get("key")
                 if raw and not self._is_sensitive_name(raw):
+                    names.add(str(raw).strip())
                     names.update(self._name_tokens(raw))
 
         urls = self.context.get_shared_data("urls_found", set()) or set()
@@ -204,6 +206,7 @@ class ParameterMiningModule(ScannerModule):
                 continue
             for key in parse_qs(parsed.query, keep_blank_values=True):
                 if not self._is_sensitive_name(key):
+                    names.add(str(key).strip())
                     names.update(self._name_tokens(key))
 
         # Browser-derived request observations and API schema metadata may carry
@@ -235,6 +238,7 @@ class ParameterMiningModule(ScannerModule):
         if isinstance(value, dict):
             for key, child in list(value.items())[:80]:
                 if isinstance(key, str) and not self._is_sensitive_name(key):
+                    names.add(key.strip())
                     names.update(self._name_tokens(key))
                 self._collect_dict_keys(child, names, depth + 1)
                 if len(names) >= self.MAX_CONTEXTUAL_CANDIDATES:
