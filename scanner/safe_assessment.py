@@ -119,6 +119,11 @@ def is_read_only_assessment_endpoint(
     field = context.get("field", {})
     field = field if isinstance(field, dict) else {}
 
+    # Explicit write/stream operation metadata always overrides route-name hints
+    # and contradictory read-only flags.
+    if operation_type in {"mutation", "subscription", "write", "stateful", "action"}:
+        return False
+
     explicit_read_only = (
         context.get("read_only") is True
         or context.get("assessment_read_only") is True
