@@ -48,6 +48,7 @@ class ParameterMiningModule(ScannerModule):
     MAX_CANDIDATES_PER_URL = 110
     DYNAMIC_SUFFIXES = ("id", "type", "status", "role", "scope", "owner", "fields", "expand")
     GENERIC_PATH_TOKENS = {"api", "v1", "v2", "v3", "www", "static", "assets", "public", "private", "index", "html", "json", "js", "css"}
+    SENSITIVE_NAME_TOKENS = {"password", "passwd", "secret", "token", "session", "cookie", "authorization", "credential", "apikey", "privatekey"}
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
@@ -151,7 +152,8 @@ class ParameterMiningModule(ScannerModule):
             resource_tokens.append(token)
 
         for field_name in observed_field_names:
-            add(field_name)
+            # Use observed labels as vocabulary for related resource selectors, but do
+            # not re-test parameters already declared by the application as "hidden".
             resource_tokens.extend(self._name_tokens(field_name))
 
         # Infer related identifiers and selectors from application vocabulary. This is
@@ -163,6 +165,7 @@ class ParameterMiningModule(ScannerModule):
             if (
                 len(token) < 2
                 or token in self.GENERIC_PATH_TOKENS
+                or token.casefold() in self.SENSITIVE_NAME_TOKENS
                 or token.casefold() in seen_resources
             ):
                 continue
