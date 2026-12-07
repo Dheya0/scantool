@@ -18,7 +18,7 @@ except ImportError:
 # [1. التغيير المعماري] استيراد الفئات الأساسية
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
 
 
 class XSSModuleV5(ScannerModule):
@@ -90,19 +90,12 @@ class XSSModuleV5(ScannerModule):
             ):
                 continue
             if method == "post":
-                context = point.get("context", {}) or {}
-                field = context.get("field", {})
-                read_only = (
-                    context.get("read_only") is True
-                    or context.get("operation_type") == "query"
-                    or (isinstance(field, dict) and field.get("read_only") is True)
-                )
-                path = urlparse(str(point.get("url", ""))).path.lower()
-                read_only = read_only or bool(re.search(
-                    r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)",
-                    path,
-                ))
-                if not read_only:
+                point_context = point.get("context", {}) or {}
+                if not is_read_only_assessment_endpoint(
+                    point.get("url", ""),
+                    point_context,
+                    ("graphql", "search", "query", "filter", "lookup", "preview", "validate", "calculate"),
+                ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
             points.append(point)
