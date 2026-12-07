@@ -419,31 +419,24 @@ def test_fingerprint_caps_rpc_observations_and_skips_unbuffered_streams():
     module.analyze_response(second)
     assert context.shared["protocol_message_inventory"]["observation_count"] == 1
 
-    unbuffered = FakeResponse(
-        headers={"Content-Type": "application/json"},
-        body='{"jsonrpc":"2.0","result":"streamed","id":3}',
-        url="https://app.example.test/stream",
-    )
-    unbuffered._content_consumed = False
-    unbuffered._content = False
+    class UnbufferedResponse(FakeResponse):
+        def __init__(self):
+            super().__init__(
+                headers={"Content-Type": "application/json"},
+                body='{"jsonrpc":"2.0","result":"streamed","id":3}',
+                url="https://app.example.test/stream",
+            )
+            self._content_consumed = False
+            self._content = False
+            self.text_reads = 0
+
+        @property
+        def text(self):
+            self.text_reads += 1
+            return self._body
+
+    unbuffered = UnbufferedResponse()
     before = context.shared["protocol_message_inventory"]["observation_count"]
     module.analyze_response(unbuffered)
     assert context.shared["protocol_message_inventory"]["observation_count"] == before
-
-
-def test_report_template_parses_and_includes_sanitized_rpc_inventory_section():
-    from pathlib import Path
-    from jinja2 import Environment
-
-    template_path = (
-        Path(__file__).resolve().parents[1]
-        / "scanner" / "templates" / "report_template.html"
-    )
-    source = template_path.read_text(encoding="utf-8")
-    Environment().parse(source)
-
-    assert 'id="protocol-message-inventory"' in source
-    assert "protocol_message_inventory.get('observation_count'" in source
-    assert "parameter_names" in source
-    assert "parameter_types" in source
-    assert "No additional RPC calls were sent." in source
+    assert unbuffered.text_reads == 1

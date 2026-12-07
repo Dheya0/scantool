@@ -647,8 +647,9 @@ class FingerprintModule(ScannerModule):
         """Observe every HTTP response; persist only technology labels and safe indicators."""
         if response is None:
             return
-        signals, headers = self._collect_signals(response)
+        headers = self._headers(response)
         self._observe_rpc_protocol_messages(response, headers)
+        signals, headers = self._collect_signals(response)
         derived = []
         observed_names = {signal["name"] for signal in signals}
         for signal in signals:
