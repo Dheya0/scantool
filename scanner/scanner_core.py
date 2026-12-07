@@ -24,6 +24,7 @@ from .finding_quality import (
 from .scan_context import ScanContext
 from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
 from .scoped_browser_proxy import ScopedBrowserProxy
+from .safe_assessment import check_safe_request, is_safe_assessment
 
 # إعدادات ثابتة
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -111,6 +112,12 @@ class EthicalSecurityScannerV7:
 
         # الإعدادات
         self.options = scan_options.copy()
+        # Default to non-destructive assessment. Unknown modes never silently
+        # activate state-changing or exploit-style request behavior.
+        requested_mode = str(self.options.get("assessment_mode", "non_destructive")).strip().lower()
+        if requested_mode not in {"", "safe", "non_destructive", "non-destructive", "passive"}:
+            self.logger.warning("Unsupported assessment mode '%s'; enforcing non_destructive.", requested_mode)
+        self.options["assessment_mode"] = "non_destructive"
         self.options['project_root'] = os.path.dirname(SCANNER_DIR)
 
         # Per-scan resource budget. Requested values may lower these limits,
@@ -186,10 +193,14 @@ class EthicalSecurityScannerV7:
             port_scan_authorized=self.options.get('port_scan_authorized', False),
         )
 
-        # الجلسة وأدوات الـ OOB
+        # Third-party OAST callbacks are disabled by default. They require an
+        # explicit per-scan opt-in and are not part of the normal safe profile.
         self.session = self._create_session()
         oob_url = self.options.get('oob_url', '').strip()
-        self.oob_manager = OOBInteractionManager(oob_url) if oob_url else None
+        oast_enabled = bool(self.options.get("safe_oast_enabled", False))
+        self.oob_manager = OOBInteractionManager(oob_url) if oob_url and oast_enabled else None
+        if oob_url and not oast_enabled:
+            self.logger.info("OAST callbacks disabled by non-destructive assessment policy.")
 
         # إدارة النتائج
         self.results = self._initialize_results()
@@ -969,11 +980,39 @@ class EthicalSecurityScannerV7:
     def resolve_outbound_endpoint(self, host: str, port: int, scheme: str = "https",
                                   purpose: str = "http"):
         """Resolve a socket destination through the same policy used by HTTP."""
+        if is_safe_assessment(self.options) and purpose == "port_scan":
+            raise ScopeViolation("Raw port scanning is disabled in the non-destructive assessment profile.")
         return self.network_policy.resolve_endpoint(host, port, scheme, purpose)
+
+    def _safe_request_permitted(self, method: str, url: str, kwargs: dict) -> bool:
+        if not is_safe_assessment(self.options):
+            return True
+        allowed, reason = check_safe_request(method, url, kwargs)
+        if allowed:
+            return True
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+            stats["safe_policy_blocks"] = stats.get("safe_policy_blocks", 0) + 1
+            reasons = stats.setdefault("safe_policy_block_reasons", {})
+            reasons[reason] = reasons.get(reason, 0) + 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+            except Exception:
+                self.logger.debug("Unable to publish safe-policy block counter.", exc_info=True)
+        parsed = urlparse(str(url or ""))
+        self.logger.info(
+            "Non-destructive policy blocked %s request to %s%s (%s).",
+            str(method).upper(), parsed.netloc, parsed.path, reason,
+        )
+        return False
 
     def make_scoped_session_request(self, session: requests.Session, method: str,
                                     url: str, **kwargs) -> Optional[requests.Response]:
         """Run an isolated-auth request through scan accounting and the pinned adapter."""
+        if not self._safe_request_permitted(method, url, kwargs):
+            return None
         if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
             return None
         with self.vulnerability_lock:
@@ -1017,6 +1056,8 @@ class EthicalSecurityScannerV7:
     def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """Central target request path with DNS-pinned transport and scan accounting."""
         observe_passive = bool(kwargs.pop("observe_passive", True))
+        if not self._safe_request_permitted(method, url, kwargs):
+            return None
         if self._check_if_aborted() or not self.consume_network_operation("http"):
             return None
 
