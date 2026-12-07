@@ -119,7 +119,10 @@ class SQLInjectionModuleV5(ScannerModule):
             else:
                 # Preserve the original JSON primitive type in the baseline request.
                 baseline_response, _ = self._send_payload(point, raw_original)
-            if not got_response(baseline_response):
+            if (
+                not got_response(baseline_response)
+                or int(getattr(baseline_response, "status_code", 0) or 0) >= 400
+            ):
                 continue
 
             summary["points_tested"] += 1
