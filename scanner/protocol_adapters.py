@@ -147,7 +147,7 @@ class JSONRPCAdapter(ProtocolAdapter):
                 "error_code": code if isinstance(code, int) and not isinstance(code, bool) else None,
                 "error_message_retained": False,
             }
-        return {"message_kind": "unsupported_or_invalid", "version_valid": True}
+        return {"message_kind": "unsupported_or_invalid", "version_valid": False}
 
     def inspect(self, payload):
         text = _bounded_text(payload)
