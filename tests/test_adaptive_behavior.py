@@ -295,3 +295,22 @@ def test_followup_probe_order_adapts_to_first_observed_signal():
     )
     assert ordered[0][0] == "numeric_string_neighbor"
     assert ordered[1][0] == "empty_boundary"
+
+
+
+def test_graphql_mutations_are_never_classified_as_read_only_post():
+    assert AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/graphql",
+        "method": "post",
+        "context": {"operation_type": "mutation", "read_only": True},
+    }) is False
+    assert AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/graphql",
+        "method": "post",
+        "context": {"operation_type": "query"},
+    }) is True
+    assert AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/api/payment-methods",
+        "method": "post",
+        "context": {"operation_type": "query"},
+    }) is True
