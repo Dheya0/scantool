@@ -46,6 +46,8 @@ class FakeContext:
         self.calls.append((method, url, kwargs))
         values = parse_qs(urlparse(url).query)
         if not values:
+            if self.mode == "reflection":
+                return FakeResponse("<p>Echo: </p>")
             return FakeResponse("account feature disabled")
         value = values.get("feature", values.get("echo", [""]))[0]
         if self.mode == "reflection":
