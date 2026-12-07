@@ -220,7 +220,7 @@ def test_exact_dom_attribute_xss_canary_is_allowed_for_read_only_get_only():
 def test_dom_xss_canary_rejects_alert_or_network_capable_event_code():
     unsafe_probe = (
         '<svg xmlns="http://www.w3.org/2000/svg" '
-        'onload="fetch(\\'https://example.invalid/\\')"></svg>'
+        "onload=\"fetch('https://example.invalid/')\"></svg>"
     )
     allowed, reason = check_safe_request(
         "GET",
