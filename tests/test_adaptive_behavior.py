@@ -188,3 +188,76 @@ def test_high_risk_routes_and_action_inputs_are_not_mutated():
     assert AdaptiveBehaviorModule._is_high_risk_route(
         "https://app.example.test/search", "payment_action"
     )
+
+
+
+def test_json_body_probe_generation_preserves_and_varies_primitive_types():
+    point = {
+        "input_location": "body",
+        "body_kind": "json",
+        "context": {"field": {"type": "integer"}},
+    }
+    probes = AdaptiveBehaviorModule._generate_probes("41", point)
+    values = dict(probes)
+    assert values["json_string_to_integer"] == 41
+    assert "json_string_to_null" in values
+
+    ordered = AdaptiveBehaviorModule._prioritize_probes(
+        probes,
+        point,
+        {"content_type": "application/json"},
+    )
+    assert ordered[0][0].startswith("json_")
+
+
+def test_json_boolean_and_numeric_type_boundaries_are_generated():
+    point = {"input_location": "body", "body_kind": "json", "context": {"field": {"type": "boolean"}}}
+    bool_probes = dict(AdaptiveBehaviorModule._generate_probes("true", point))
+    assert bool_probes["json_string_to_boolean"] is True
+
+    number_probes = dict(AdaptiveBehaviorModule._generate_probes(12, point))
+    assert number_probes["json_integer_to_string"] == "12"
+    assert "json_integer_to_null" in number_probes
+
+
+def test_security_policy_header_transitions_contribute_to_behavioral_distance():
+    before = FakeResponse(
+        200, '{"ok":true}', "https://app.example.test/search",
+        {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "https://client.example",
+            "Cache-Control": "private",
+            "Content-Security-Policy": "default-src 'self'",
+        },
+    )
+    after = FakeResponse(
+        200, '{"ok":true}', "https://app.example.test/search",
+        {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "public",
+        },
+    )
+
+    left = AdaptiveBehaviorModule._profile(before)
+    right = AdaptiveBehaviorModule._profile(after)
+    score, signals = AdaptiveBehaviorModule._distance(left, right)
+
+    assert score >= 0.30
+    assert "access_control_policy_transition" in signals
+    assert "cache_policy_transition" in signals
+    assert "security_header_transition" in signals
+
+
+def test_security_header_hypotheses_are_exposed_in_reasoning_trace():
+    hypotheses = AdaptiveBehaviorModule._derive_hypotheses(
+        [
+            "access_control_policy_transition",
+            "cache_policy_transition",
+            "security_header_transition",
+        ],
+        {"input_location": "query"},
+    )
+    assert "authentication_or_cross_origin_policy_branch" in hypotheses
+    assert "cache_variance_or_cache_key_behavior" in hypotheses
+    assert "input_dependent_security_header_policy" in hypotheses
