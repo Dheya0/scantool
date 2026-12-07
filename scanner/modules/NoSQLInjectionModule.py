@@ -7,6 +7,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class NoSQLInjectionModule(ScannerModule):
@@ -41,6 +42,9 @@ class NoSQLInjectionModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting NoSQL Injection module...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_query_shape_inputs()
+            return
 
         payloads = self.context.payloads.get('nosql', [])
         if not payloads:
@@ -62,6 +66,38 @@ class NoSQLInjectionModule(ScannerModule):
                     self.logger.error(f"NoSQL test error: {e}")
 
         self.logger.info("NoSQL module finished.")
+
+
+    def _inventory_query_shape_inputs(self):
+        """Inventory query-shaped input names without sending NoSQL operators or JS expressions."""
+        pattern = re.compile(
+            r"(?i)(?:filter|query|where|criteria|selector|condition|sort|order|aggregate|pipeline|projection)"
+        )
+        candidates = []
+        seen = set()
+        for point in self._collect_injection_points():
+            name = str(point.get("param", ""))
+            if not pattern.search(name):
+                continue
+            key = (str(point.get("url", "")), str(point.get("method", "GET")).upper(), name)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append({
+                "url": key[0],
+                "method": key[1],
+                "parameter": name,
+                "input_location": point.get("input_location", "query"),
+                "candidate_only": True,
+                "operator_probe_sent": False,
+                "data_extraction_attempted": False,
+            })
+
+        self.context.set_shared_data("nosql_query_shape_inventory", candidates)
+        self.logger.info(
+            "Non-destructive NoSQL inventory completed: %s query-shaped input(s); no operators sent.",
+            len(candidates),
+        )
 
     def _test_point(self, point: Dict[str, Any], payloads: List[Dict]):
         base_resp, _ = self._send_payload(point, self._baseline_value(point) or 'test')
