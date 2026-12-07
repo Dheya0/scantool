@@ -261,3 +261,17 @@ def test_security_header_hypotheses_are_exposed_in_reasoning_trace():
     assert "authentication_or_cross_origin_policy_branch" in hypotheses
     assert "cache_variance_or_cache_key_behavior" in hypotheses
     assert "input_dependent_security_header_policy" in hypotheses
+
+
+
+def test_post_read_only_classification_uses_api_operation_metadata():
+    assert AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/api/v2/catalog/items",
+        "method": "post",
+        "context": {"operation_type": "query", "read_only": True},
+    })
+    assert not AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/api/v2/catalog/items/confirm",
+        "method": "post",
+        "context": {"operation_type": "query", "read_only": True},
+    })
