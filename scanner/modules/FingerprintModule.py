@@ -10,7 +10,7 @@ import threading
 from urllib.parse import urlparse
 
 from ..base_module import ScannerModule
-from ..protocol_adapters import JSONRPCAdapter, XMLRPCAdapter
+from ..protocol_adapters import JSONRPCAdapter, XMLRPCAdapter, GRPCAdapter, GRPCWebAdapter
 
 
 class FingerprintModule(ScannerModule):
@@ -206,7 +206,7 @@ class FingerprintModule(ScannerModule):
     def __init__(self, context):
         super().__init__(context)
         self._data_lock = threading.Lock()
-        self._rpc_adapters = (JSONRPCAdapter(), XMLRPCAdapter())
+        self._rpc_adapters = (JSONRPCAdapter(), XMLRPCAdapter(), GRPCAdapter(), GRPCWebAdapter())
         self.checked_headers_for_version = False
 
 
@@ -286,7 +286,13 @@ class FingerprintModule(ScannerModule):
         content_type = str(content_type or "").lower()
         if protocol == "json-rpc":
             return "json" in content_type or "json-rpc" in content_type
-        return "xml" in content_type or "xml-rpc" in content_type
+        if protocol == "xml-rpc":
+            return "xml" in content_type or "xml-rpc" in content_type
+        if protocol == "grpc":
+            return "application/grpc" in content_type and "grpc-web" not in content_type
+        if protocol == "grpc-web":
+            return "application/grpc-web" in content_type
+        return False
 
     def _rpc_safe_record(self, protocol, parsed, endpoint_path, direction, http_method, status):
         """Whitelist parser output fields; never persist parser input or arbitrary metadata."""
@@ -325,6 +331,23 @@ class FingerprintModule(ScannerModule):
                     or bool(parsed.get("truncated_batch", False)),
                 "messages": messages,
             })
+        elif protocol in {"grpc", "grpc-web"}:
+            record.update({
+                "transport": parsed.get("transport", ""),
+                "frame_count": int(parsed.get("frame_count", 0)),
+                "data_frame_count": int(parsed.get("data_frame_count", 0)),
+                "compressed_frame_count": int(parsed.get("compressed_frame_count", 0)),
+                "trailer_frame_count": int(parsed.get("trailer_frame_count", 0)),
+                "data_payload_bytes": int(parsed.get("data_payload_bytes", 0)),
+                "max_data_frame_bytes": int(parsed.get("max_data_frame_bytes", 0)),
+                "trailer_field_names": [
+                    str(name)[:80] for name in parsed.get("trailer_field_names", [])[:64]
+                    if isinstance(name, str)
+                ],
+                "truncated_frames": bool(parsed.get("truncated_frames", False)),
+                "protobuf_payloads_decoded": False,
+                "frame_payloads_persisted": False,
+            })
         else:
             record.update({
                 "message_kind": parsed.get("message_kind", "unknown"),
@@ -360,6 +383,9 @@ class FingerprintModule(ScannerModule):
                     for item in record.get("messages", [])
                 ),
                 record.get("method"), tuple(record.get("parameter_types", [])),
+                record.get("frame_count"), record.get("data_payload_bytes"),
+                record.get("compressed_frame_count"), record.get("trailer_frame_count"),
+                tuple(record.get("trailer_field_names", [])),
             )
             for existing in observations:
                 if not isinstance(existing, dict):
@@ -373,6 +399,9 @@ class FingerprintModule(ScannerModule):
                         for item in existing.get("messages", []) if isinstance(item, dict)
                     ),
                     existing.get("method"), tuple(existing.get("parameter_types", [])),
+                    existing.get("frame_count"), existing.get("data_payload_bytes"),
+                    existing.get("compressed_frame_count"), existing.get("trailer_frame_count"),
+                    tuple(existing.get("trailer_field_names", [])),
                 )
                 if existing_identity == identity:
                     return
@@ -417,7 +446,13 @@ class FingerprintModule(ScannerModule):
                 if not self._rpc_content_type_supported(content_type, adapter.protocol):
                     continue
                 try:
-                    parsed = adapter.inspect(bounded)
+                    if adapter.protocol == "grpc-web":
+                        parsed = adapter.inspect(
+                            bounded,
+                            text_encoded="grpc-web-text" in str(content_type or "").lower(),
+                        )
+                    else:
+                        parsed = adapter.inspect(bounded)
                 except Exception:
                     # Passive observers must fail closed without affecting scan execution.
                     self.logger.debug("RPC metadata parser rejected an observed envelope.", exc_info=True)
@@ -469,6 +504,13 @@ class FingerprintModule(ScannerModule):
         except ValueError:
             path = "/"
         return path[:240]
+
+    @staticmethod
+    def _content_type_matches(content_type, media_type):
+        content_type = str(content_type or "").lower()
+        if media_type == "application/grpc":
+            return "application/grpc" in content_type and "application/grpc-web" not in content_type
+        return media_type in content_type
 
     def _collect_signals(self, response):
         headers = self._headers(response)
@@ -526,7 +568,7 @@ class FingerprintModule(ScannerModule):
 
         # Streaming and typed API protocols are independent of backend language.
         for media_type, name, category, confidence, indicator in self.PROTOCOL_CONTENT_TYPES:
-            if media_type in content_type:
+            if self._content_type_matches(content_type, media_type):
                 add(name, category, "response_content_type", indicator, confidence)
 
         request = getattr(response, "request", None)
@@ -540,7 +582,7 @@ class FingerprintModule(ScannerModule):
         except (AttributeError, TypeError):
             pass
         for media_type, name, category, confidence, indicator in self.PROTOCOL_CONTENT_TYPES:
-            if media_type in request_content_type:
+            if self._content_type_matches(request_content_type, media_type):
                 add(name, category, "request_content_type", indicator, confidence)
 
         if re.search(r"/(?:api/)?graphql(?:/|$)", path, re.I):

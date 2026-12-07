@@ -444,3 +444,97 @@ def test_fingerprint_caps_rpc_observations_and_skips_unbuffered_streams():
     module.analyze_response(unbuffered)
     assert context.shared["protocol_message_inventory"]["observation_count"] == before
     assert unbuffered.text_reads == 1
+
+
+def _grpc_test_frame(payload, flags=0):
+    return bytes([flags]) + len(payload).to_bytes(4, "big") + payload
+
+
+def test_fingerprint_passively_inventories_grpc_frames_without_protobuf_values():
+    request_payload = b"request-private-protobuf-user-value"
+    response_payload = b"response-private-protobuf-result"
+    request = SimpleNamespace(
+        method="POST",
+        url="https://app.example.test/grpc.Inventory/Get",
+        headers={"Content-Type": "application/grpc+proto"},
+        body=_grpc_test_frame(request_payload),
+    )
+    response = FakeResponse(
+        headers={"Content-Type": "application/grpc+proto"},
+        body=_grpc_test_frame(response_payload, flags=1),
+        url="https://app.example.test/grpc.Inventory/Get",
+    )
+    response.request = request
+
+    module, context = _module()
+    module.analyze_response(response)
+
+    inventory = context.shared["protocol_message_inventory"]
+    observations = inventory["observations"]
+    request_record = next(item for item in observations if item["direction"] == "request")
+    response_record = next(item for item in observations if item["direction"] == "response")
+    assert request_record["protocol"] == "grpc"
+    assert request_record["frame_count"] == 1
+    assert response_record["compressed_frame_count"] == 1
+    serialized = repr(inventory)
+    assert "request-private-protobuf-user-value" not in serialized
+    assert "response-private-protobuf-result" not in serialized
+    assert inventory["active_protocol_requests_sent"] == 0
+
+
+def test_fingerprint_passively_inventories_grpc_web_text_and_trailer_names():
+    import base64
+
+    newline = bytes([13, 10])
+    trailer = (
+        b"grpc-status: 0" + newline
+        + b"x-request-id: private-rpc-id" + newline
+        + b"x-auth-token: private-token" + newline
+    )
+    request_frame = _grpc_test_frame(b"grpc-web-private-request")
+    response_frame = (
+        _grpc_test_frame(b"grpc-web-private-response")
+        + bytes([0x80]) + len(trailer).to_bytes(4, "big") + trailer
+    )
+    request = SimpleNamespace(
+        method="POST",
+        url="https://app.example.test/grpc-web/Inventory/Get",
+        headers={"Content-Type": "application/grpc-web-text+proto"},
+        body=base64.b64encode(request_frame),
+    )
+    response = FakeResponse(
+        headers={"Content-Type": "application/grpc-web+proto"},
+        body=response_frame,
+        url="https://app.example.test/grpc-web/Inventory/Get",
+    )
+    response.request = request
+
+    module, context = _module()
+    module.analyze_response(response)
+
+    observations = context.shared["protocol_message_inventory"]["observations"]
+    request_record = next(item for item in observations if item["direction"] == "request")
+    response_record = next(item for item in observations if item["direction"] == "response")
+    assert request_record["protocol"] == "grpc-web"
+    assert request_record["transport"] == "grpc_web_text"
+    assert response_record["trailer_field_names"] == ["grpc-status", "x-request-id"]
+    serialized = repr(context.shared["protocol_message_inventory"])
+    for secret in (
+        "grpc-web-private-request", "grpc-web-private-response",
+        "private-rpc-id", "private-token",
+    ):
+        assert secret not in serialized
+
+
+def test_grpc_web_content_type_is_not_misclassified_as_standard_grpc():
+    module, context = _module()
+    response = FakeResponse(
+        headers={"Content-Type": "application/grpc-web+proto"},
+        url="https://app.example.test/grpc-web/endpoint",
+    )
+
+    module.analyze_response(response)
+
+    names = _names(context)
+    assert "gRPC-Web" in names
+    assert "gRPC" not in names

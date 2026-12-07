@@ -281,6 +281,14 @@
                 <div class="value">{{ protocol_observations|selectattr('protocol', 'equalto', 'xml-rpc')|list|length }}</div>
                 <div class="label">XML-RPC</div>
             </div>
+            <div class="summary-card">
+                <div class="value">{{ protocol_observations|selectattr('protocol', 'equalto', 'grpc')|list|length }}</div>
+                <div class="label">gRPC</div>
+            </div>
+            <div class="summary-card">
+                <div class="value">{{ protocol_observations|selectattr('protocol', 'equalto', 'grpc-web')|list|length }}</div>
+                <div class="label">gRPC-Web</div>
+            </div>
         </div>
         <table class="workflow-table">
             <thead><tr>
@@ -306,6 +314,13 @@
                             {% endfor %}
                             {% if observation.get('messages_truncated') %}
                                 {% if lang == 'ar' %}؛ عُرض جزء من الرسائل{% else %}; messages truncated{% endif %}
+                            {% endif %}
+                        {% elif observation.get('protocol') in ['grpc', 'grpc-web'] %}
+                            {{ observation.get('frame_count', 0) }} frame(s);
+                            {{ observation.get('data_frame_count', 0) }} data;
+                            {{ observation.get('compressed_frame_count', 0) }} compressed
+                            {% if observation.get('trailer_frame_count', 0) %}
+                                ; trailers: {{ observation.get('trailer_field_names', [])|join(', ') }}
                             {% endif %}
                         {% else %}
                             {{ observation.get('message_kind', '—') }}

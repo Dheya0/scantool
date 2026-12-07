@@ -21,7 +21,7 @@ def test_rpc_report_section_renders_only_safe_metadata():
     section = source[start:end]
 
     inventory = {
-        "observation_count": 2,
+        "observation_count": 3,
         "observations": [
             {
                 "protocol": "json-rpc",
@@ -47,6 +47,19 @@ def test_rpc_report_section_renders_only_safe_metadata():
                 "method": "",
                 "parameter_types": ["string", "int"],
             },
+            {
+                "protocol": "grpc-web",
+                "endpoint_path": "/grpc-web/Inventory/Get",
+                "direction": "response",
+                "http_method": "POST",
+                "http_status": 200,
+                "transport": "grpc_web_binary",
+                "frame_count": 2,
+                "data_frame_count": 1,
+                "compressed_frame_count": 0,
+                "trailer_frame_count": 1,
+                "trailer_field_names": ["grpc-status", "content-type"],
+            },
         ],
         "raw_messages_persisted": False,
         "message_values_persisted": False,
@@ -62,6 +75,9 @@ def test_rpc_report_section_renders_only_safe_metadata():
     assert "profile.displayName" in rendered
     assert "xml-rpc" in rendered
     assert "string, int" in rendered
+    assert "grpc-web" in rendered
+    assert "2 frame(s)" in rendered
+    assert "grpc-status, content-type" in rendered
     assert "POST 200" in rendered
     assert "No additional RPC calls were sent." in rendered
     for secret in ("private-value", "request-id-value", "raw-message-value"):

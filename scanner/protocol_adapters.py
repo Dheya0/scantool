@@ -1,4 +1,6 @@
-"""Inventory-first JSON-RPC and XML-RPC metadata adapters."""
+"""Inventory-first JSON-RPC, XML-RPC, gRPC, and gRPC-Web metadata adapters."""
+import base64
+import binascii
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -8,6 +10,7 @@ MAX_BATCH_ITEMS = 100
 MAX_XML_NODES = 8_000
 MAX_PARAMETER_NAMES = 64
 MAX_PARAMETER_DEPTH = 5
+MAX_GRPC_FRAMES = 100
 SENSITIVE = (
     "password", "passwd", "secret", "token", "authorization", "credential",
     "apikey", "privatekey", "session", "cookie", "signature", "email",
@@ -292,11 +295,204 @@ class XMLRPCAdapter(ProtocolAdapter):
         return plan
 
 
-_ADAPTERS = {"json-rpc": JSONRPCAdapter(), "xml-rpc": XMLRPCAdapter()}
+
+def _bounded_bytes(payload):
+    if isinstance(payload, bytes):
+        return payload if len(payload) <= MAX_MESSAGE_BYTES else None
+    if isinstance(payload, bytearray):
+        return bytes(payload) if len(payload) <= MAX_MESSAGE_BYTES else None
+    if isinstance(payload, str):
+        try:
+            encoded = payload.encode("utf-8")
+        except UnicodeError:
+            return None
+        return encoded if len(encoded) <= MAX_MESSAGE_BYTES else None
+    return None
+
+
+def _grpc_trailer_names(payload):
+    names = []
+    for line in payload.splitlines()[:64]:
+        if not line or b":" not in line or len(line) > 512:
+            continue
+        raw_name = line.split(b":", 1)[0].strip()
+        try:
+            name = raw_name.decode("ascii").lower()
+        except UnicodeDecodeError:
+            continue
+        if (
+            re.fullmatch(r"[a-z0-9][a-z0-9-]{0,78}", name)
+            and not _sensitive(name)
+            and name not in names
+        ):
+            names.append(name)
+    return names
+
+
+def _inspect_grpc_frames(payload, web=False, text_encoded=False):
+    raw = _bounded_bytes(payload)
+    if raw is None or not raw:
+        return None
+    wire_bytes = len(raw)
+    if text_encoded:
+        compact = b"".join(raw.split())
+        try:
+            raw = base64.b64decode(compact, validate=True)
+        except (ValueError, binascii.Error):
+            return None
+        if not raw or len(raw) > MAX_MESSAGE_BYTES:
+            return None
+
+    offset = 0
+    frame_count = 0
+    data_frames = 0
+    compressed_frames = 0
+    trailer_frames = 0
+    data_payload_bytes = 0
+    max_data_frame_bytes = 0
+    trailer_names = []
+    truncated = False
+
+    while offset < len(raw):
+        if frame_count >= MAX_GRPC_FRAMES:
+            truncated = True
+            break
+        if len(raw) - offset < 5:
+            return None
+        flags = raw[offset]
+        frame_length = int.from_bytes(raw[offset + 1:offset + 5], "big")
+        offset += 5
+        if frame_length > MAX_MESSAGE_BYTES or frame_length > len(raw) - offset:
+            return None
+
+        is_trailer = web and flags == 0x80
+        if web:
+            if flags not in (0x00, 0x01, 0x80):
+                return None
+        elif flags not in (0x00, 0x01):
+            return None
+
+        frame_payload = raw[offset:offset + frame_length]
+        offset += frame_length
+        frame_count += 1
+
+        if is_trailer:
+            trailer_frames += 1
+            for name in _grpc_trailer_names(frame_payload):
+                if name not in trailer_names and len(trailer_names) < 64:
+                    trailer_names.append(name)
+        else:
+            data_frames += 1
+            if flags == 0x01:
+                compressed_frames += 1
+            data_payload_bytes += frame_length
+            max_data_frame_bytes = max(max_data_frame_bytes, frame_length)
+
+    if frame_count == 0:
+        return None
+    if offset < len(raw):
+        truncated = True
+
+    return {
+        "frame_count": frame_count,
+        "data_frame_count": data_frames,
+        "compressed_frame_count": compressed_frames,
+        "trailer_frame_count": trailer_frames,
+        "data_payload_bytes": data_payload_bytes,
+        "max_data_frame_bytes": max_data_frame_bytes,
+        "trailer_field_names": trailer_names,
+        "truncated_frames": truncated,
+        "wire_bytes": wire_bytes,
+        "protobuf_payloads_decoded": False,
+        "frame_payloads_persisted": False,
+        "trailer_values_persisted": False,
+    }
+
+
+class GRPCAdapter(ProtocolAdapter):
+    """gRPC five-byte message-frame inventory; protobuf payloads are opaque."""
+
+    protocol = "grpc"
+
+    def inspect(self, payload):
+        parsed = _inspect_grpc_frames(payload, web=False)
+        if parsed is None:
+            return None
+        parsed.update({
+            "protocol": self.protocol,
+            "transport": "grpc_http2",
+        })
+        return parsed
+
+    def describe(self):
+        description = super().describe()
+        description["protobuf_payloads_decoded"] = False
+        description["frame_payloads_persisted"] = False
+        return description
+
+    def build_test_plan(self, inventory=None):
+        plan = super().build_test_plan(inventory)
+        plan["candidate_checks"] = [
+            "grpc_frame_compression_flag_review",
+            "grpc_message_size_boundary_review",
+            "grpc_stream_message_count_review",
+            "grpc_http_status_and_content_type_review",
+        ]
+        plan["reason"] = (
+            "Framing metadata only. Protobuf payloads are not decoded, reflection is not queried, "
+            "and no RPC method is invoked."
+        )
+        return plan
+
+
+class GRPCWebAdapter(ProtocolAdapter):
+    """gRPC-Web binary/text frame inventory with trailer field-name-only parsing."""
+
+    protocol = "grpc-web"
+
+    def inspect(self, payload, text_encoded=False):
+        parsed = _inspect_grpc_frames(payload, web=True, text_encoded=text_encoded)
+        if parsed is None:
+            return None
+        parsed.update({
+            "protocol": self.protocol,
+            "transport": "grpc_web_text" if text_encoded else "grpc_web_binary",
+        })
+        return parsed
+
+    def describe(self):
+        description = super().describe()
+        description["protobuf_payloads_decoded"] = False
+        description["frame_payloads_persisted"] = False
+        description["trailer_values_persisted"] = False
+        return description
+
+    def build_test_plan(self, inventory=None):
+        plan = super().build_test_plan(inventory)
+        plan["candidate_checks"] = [
+            "grpc_web_frame_type_review",
+            "grpc_web_trailer_metadata_review",
+            "grpc_web_base64_transport_review",
+            "grpc_web_message_size_boundary_review",
+        ]
+        plan["reason"] = (
+            "Framing and trailer field names only. No protobuf decoding, trailer values, "
+            "application method invocation, or active request generation."
+        )
+        return plan
+
+
+_ADAPTERS = {
+    "json-rpc": JSONRPCAdapter(),
+    "xml-rpc": XMLRPCAdapter(),
+    "grpc": GRPCAdapter(),
+    "grpc-web": GRPCWebAdapter(),
+}
 
 
 def get_protocol_adapter(protocol):
     normalized = str(protocol or "").strip().lower().replace("_", "-")
+    normalized = {"grpcweb": "grpc-web", "grpc-web-text": "grpc-web"}.get(normalized, normalized)
     return _ADAPTERS.get(normalized)
 
 

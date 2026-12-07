@@ -24,7 +24,7 @@
 | 🧩 بصمة تقنية متعددة الإشارات | مؤشرات للغات وبيئات PHP وPython وJava و.NET وNode.js وRuby وGo وRust وElixir وKotlin وScala، مع أطر الواجهة الأمامية وCMS والخوادم والبوابات الطرفية |
 | 🗺️ خريطة واجهات التطبيق | جرد AsyncAPI 2/3 وWSDL وWADL، استخراج قنوات الرسائل وعمليات SOAP وREST، وبناء خطة توجيه استشارية لوحدات الفحص |
 | 🧾 عقود API آمنة | تحليل WSDL 1.1/2.0 وWADL وأجسام JSON/XML، مع رفض المراجع الخارجية وتنقيح أمثلة الحقول الحساسة |
-| 🔌 جرد البروتوكولات | REST/JSON وGraphQL وgRPC وgRPC-Web وSSE وWebSocket وSOAP وXML-RPC وJSON-RPC، مع التقاط بيانات المصافحة دون تسجيل محتوى الرسائل |
+| 🔌 جرد البروتوكولات | REST/JSON وGraphQL وgRPC وgRPC-Web وSSE وWebSocket وSOAP وXML-RPC وJSON-RPC، مع جرد إطارات gRPC وأعلام الضغط وحقول trailers دون فك Protobuf أو حفظ محتوى الرسائل |
 | 🎨 تغطية الأصول | استخراج مراجع CSS والأصول من النطاق المصرح به، وفهم أنواع MIME ذات JSON المخصص وملفات النص متعددة الترميزات |
 | 🧠 ثقة كل ثغرة | كل نتيجة تحمل `confidence` (0..1) ودرجة CVSS تقريبية — لا ضجيج أصفر بلا تمييز |
 | 🗄️ إدارة مخاطر RBVM | كل ثغرة تُحفظ في جدول `vulnerability` قابل للتتبع (first_seen/last_seen/status) |

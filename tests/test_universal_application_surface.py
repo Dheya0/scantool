@@ -599,16 +599,21 @@ def test_protocol_router_reports_inventory_parsers_without_enabling_active_check
         "JSON-RPC": {"name": "JSON-RPC"},
         "XML-RPC": {"name": "XML-RPC"},
         "gRPC": {"name": "gRPC"},
+        "gRPC-Web": {"name": "gRPC-Web"},
     }
     routing = _module(context)._routing_plan({"asyncapi": [], "wsdl": [], "wadl": [], "openapi": []})
     routes = {item["surface"]: item for item in routing["routes"]}
     assert routes["json-rpc"]["protocol_adapter"]["status"] == "inventory_parser_available"
     assert routes["xml-rpc"]["protocol_adapter"]["active_execution_enabled"] is False
     assert routes["json-rpc"]["execution_policy"] == "metadata_parser_available_active_execution_disabled"
-    assert routes["grpc"]["protocol_adapter"]["status"] == "no_dedicated_inventory_adapter"
+    assert routes["grpc"]["protocol_adapter"]["status"] == "inventory_parser_available"
+    assert routes["grpc-web"]["protocol_adapter"]["status"] == "inventory_parser_available"
+    assert routes["grpc"]["execution_policy"] == "metadata_parser_available_active_execution_disabled"
+    assert routes["grpc-web"]["protocol_adapter"]["protobuf_payloads_decoded"] is False
     assert routing["active_modules_auto_enabled"] == []
-    assert any(
-        item["surface"] == "json-rpc"
-        and item["status"] == "metadata_parser_available_active_testing_not_implemented"
-        for item in routing["coverage_gaps"]
-    )
+    for protocol in ("json-rpc", "grpc", "grpc-web"):
+        assert any(
+            item["surface"] == protocol
+            and item["status"] == "metadata_parser_available_active_testing_not_implemented"
+            for item in routing["coverage_gaps"]
+        )

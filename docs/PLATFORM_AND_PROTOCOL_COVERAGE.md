@@ -29,7 +29,7 @@ These are indicators, not exhaustive language recognizers. A proxy may hide orig
 |---|---|
 | REST / JSON | URL and typed inputs from discovered links and supported OpenAPI/Swagger documents |
 | GraphQL | Known routes, API references, and the dedicated GraphQL security module |
-| gRPC / gRPC-Web | Response/request content-type indicators |
+| gRPC / gRPC-Web | Content-type indicators plus bounded five-byte frame counts, compression flags, and gRPC-Web trailer field names; Protobuf payloads remain opaque |
 | Server-Sent Events | EventSource request, response status, MIME type, and message count; event data is never persisted |
 | WebSocket | Same-scope browser handshake URL, status, and close observation; frames and message payloads are never persisted |
 | SOAP / XML-RPC / JSON-RPC | Content-type and envelope/message indicators |
@@ -39,7 +39,7 @@ These are indicators, not exhaustive language recognizers. A proxy may hide orig
 ## Safety and evidence boundaries
 
 - Passive fingerprinting is enabled by default and sends no separate requests.
-- WebSocket and SSE message contents are deliberately excluded from stored scan data.
+- WebSocket and SSE message contents, gRPC/gRPC-Web frame payloads, and trailer values are deliberately excluded from stored scan data.
 - CSS references are inventoried only when they resolve within the authorized scope.
 - Technology evidence records indicator labels and URL paths only; it excludes cookie values, response body snippets, and query strings.
 - Discovery of a protocol or endpoint does not prove a vulnerability or full protocol coverage.
@@ -47,7 +47,7 @@ These are indicators, not exhaustive language recognizers. A proxy may hide orig
 
 ## Known gaps to prioritize
 
-1. gRPC reflection and protocol-aware request/response codecs for gRPC-Web, XML-RPC, JSON-RPC, CBOR, MessagePack, and Protocol Buffers.
+1. gRPC reflection and Protobuf descriptor/semantic decoding; operator-approved active protocol codecs for gRPC/gRPC-Web, XML-RPC, JSON-RPC, CBOR, and MessagePack.
 2. Role-aware comparison across authorized test identities and tenant contexts.
 3. Authenticated browser journeys with explicit operator-provided checkpoints.
 4. MQTT, Kafka, WebRTC, WebTransport, native mobile and desktop application surfaces.
@@ -85,11 +85,18 @@ The scanner now has a registry-backed adapter contract in scanner/protocol_adapt
 - Both adapters generate advisory review plans, not active probes. execute() raises PermissionError; no RPC methods are invoked, replayed, or fuzzed.
 - Parser availability does not imply active protocol coverage. Any future active adapter must be separately implemented with scope validation, operator selection, request budgets, and explicit state-change controls.
 
-The unified surface router now distinguishes a parser being available from an active testing adapter being available. gRPC, gRPC-Web, CBOR, MessagePack, Protocol Buffers, and the messaging brokers remain inventory-only gaps.
+The unified surface router distinguishes parser availability from active testing coverage. JSON-RPC, XML-RPC, gRPC, and gRPC-Web now have bounded metadata parsers, but active execution remains disabled. CBOR, MessagePack, Protocol Buffers, and the messaging brokers remain inventory-only gaps. gRPC reflection and semantic Protobuf decoding are not implemented.
 
 
 ## Passive RPC message metadata capture
 
-The default passive response observer now passes already-buffered, bounded HTTP request and response envelopes to the JSON-RPC and XML-RPC parsers. This adds no network calls and does not replay a request. The observer requires a same-scope response URL, accepts only JSON/XML media types, skips unbuffered streaming responses, and enforces the 256 KB parser limit. It stores the endpoint path shape (masking numeric and high-entropy path segments), HTTP method/status, direction, RPC operation name, and structural parameter metadata only. Request identifiers, cookies, query values, result values, fault text, and raw request/response bodies are never included in the persisted inventory. The per-scan list is capped at 300 observations and deduplicated.
+The default passive response observer passes already-buffered, bounded HTTP request and response envelopes to the JSON-RPC, XML-RPC, gRPC, and gRPC-Web parsers. This adds no network calls and does not replay a request. The observer requires a same-scope response URL, accepts only matching JSON/XML/gRPC media types, skips unbuffered streaming responses, and enforces the 256 KB parser limit. It stores the endpoint path shape, HTTP method/status, direction, safe RPC operation metadata, frame counts, compression flags, and trailer field names only. Request identifiers, cookies, query values, Protobuf payloads, trailer values, result values, fault text, and raw request/response bodies are never included in the persisted inventory. The per-scan list is capped at 300 observations and deduplicated.
 
-The HTML/PDF report includes a dedicated observed RPC inventory section with endpoint path shape, protocol, request/response direction, safe operation names, parameter names/types, and HTTP status. It does not render RPC values, request IDs, result bodies, or fault text.
+The HTML/PDF report includes a dedicated observed RPC inventory section with endpoint path shape, protocol, direction, safe operation names, parameter names/types, frame counts, compression counts, gRPC-Web trailer field names, and HTTP status. It does not render RPC values, request IDs, Protobuf payloads, trailer values, result bodies, or fault text.
+
+
+## gRPC and gRPC-Web frame inventory
+
+Dedicated inventory parsers now inspect already-buffered, same-scope gRPC and gRPC-Web HTTP request/response bodies. They validate the five-byte message-frame envelope, frame flags, declared lengths, and a maximum of 100 frames per observed body. gRPC-Web text mode is base64-decoded transiently to inspect framing; the decoded bytes are discarded after parsing.
+
+The stored record contains frame counts, compressed-frame counts, bounded byte totals, transport mode, and (for gRPC-Web trailers) safe field names only. Trailer values, Protobuf payloads, request/response message bytes, and raw bodies are never persisted. No Protobuf schema reflection, descriptor fetch, service invocation, or active gRPC request is performed. These adapters provide framing visibility, not semantic Protobuf decoding or active vulnerability testing.

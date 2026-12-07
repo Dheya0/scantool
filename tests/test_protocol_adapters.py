@@ -3,8 +3,8 @@ import json
 import pytest
 
 from scanner.protocol_adapters import (
-    JSONRPCAdapter, XMLRPCAdapter, build_protocol_test_plan,
-    describe_protocol_adapter, get_protocol_adapter,
+    JSONRPCAdapter, XMLRPCAdapter, GRPCAdapter, GRPCWebAdapter,
+    build_protocol_test_plan, describe_protocol_adapter, get_protocol_adapter,
 )
 
 
@@ -110,7 +110,104 @@ def test_registry_exposes_parsers_and_never_enables_active_execution():
 
 
 def test_unknown_protocol_has_no_phantom_adapter_or_active_execution():
-    assert get_protocol_adapter("grpc") is None
-    plan = build_protocol_test_plan("grpc")
+    assert get_protocol_adapter("protobuf") is None
+    plan = build_protocol_test_plan("protobuf")
     assert plan["adapter_status"] == "unavailable"
     assert plan["active_execution_enabled"] is False
+
+
+def _grpc_frame(payload, compressed=False):
+    return bytes([1 if compressed else 0]) + len(payload).to_bytes(4, "big") + payload
+
+
+def test_grpc_frame_inventory_records_only_counts_and_compression_metadata():
+    adapter = GRPCAdapter()
+    secret_a = b"protobuf-private-user-value"
+    secret_b = b"protobuf-private-billing-value"
+    inventory = adapter.inspect(
+        _grpc_frame(secret_a) + _grpc_frame(secret_b, compressed=True)
+    )
+
+    assert inventory["protocol"] == "grpc"
+    assert inventory["transport"] == "grpc_http2"
+    assert inventory["frame_count"] == 2
+    assert inventory["data_frame_count"] == 2
+    assert inventory["compressed_frame_count"] == 1
+    assert inventory["data_payload_bytes"] == len(secret_a) + len(secret_b)
+    assert inventory["protobuf_payloads_decoded"] is False
+    assert inventory["frame_payloads_persisted"] is False
+    serialized = repr(inventory)
+    assert "protobuf-private-user-value" not in serialized
+    assert "protobuf-private-billing-value" not in serialized
+
+
+def test_grpc_rejects_invalid_flags_truncated_lengths_and_oversized_input():
+    adapter = GRPCAdapter()
+    assert adapter.inspect(b"") is None
+    assert adapter.inspect(bytes([2, 0, 0, 0, 0])) is None
+    assert adapter.inspect(bytes([0, 0, 0, 0, 5]) + b"abc") is None
+    assert adapter.inspect(b"x" * 256_001) is None
+
+
+def test_grpc_web_binary_inventory_extracts_trailer_names_without_values():
+    adapter = GRPCWebAdapter()
+    payload = b"opaque-protobuf-secret"
+    newline = bytes([13, 10])
+    trailer = (
+        b"grpc-status: 0" + newline
+        + b"content-type: application/grpc" + newline
+        + b"x-request-id: private-correlation-value" + newline
+        + b"x-access-token: private-access-token" + newline
+    )
+    body = _grpc_frame(payload) + bytes([0x80]) + len(trailer).to_bytes(4, "big") + trailer
+    inventory = adapter.inspect(body)
+
+    assert inventory["protocol"] == "grpc-web"
+    assert inventory["transport"] == "grpc_web_binary"
+    assert inventory["frame_count"] == 2
+    assert inventory["data_frame_count"] == 1
+    assert inventory["trailer_frame_count"] == 1
+    assert inventory["trailer_field_names"] == ["grpc-status", "content-type", "x-request-id"]
+    assert "private-correlation-value" not in repr(inventory)
+    assert "private-access-token" not in repr(inventory)
+    assert "opaque-protobuf-secret" not in repr(inventory)
+    assert inventory["trailer_values_persisted"] is False
+
+
+def test_grpc_web_text_decodes_base64_framing_only():
+    import base64
+
+    adapter = GRPCWebAdapter()
+    payload = _grpc_frame(b"base64-private-protobuf")
+    encoded = base64.b64encode(payload)
+    inventory = adapter.inspect(encoded, text_encoded=True)
+
+    assert inventory["transport"] == "grpc_web_text"
+    assert inventory["frame_count"] == 1
+    assert inventory["data_payload_bytes"] == len(b"base64-private-protobuf")
+    assert "base64-private-protobuf" not in repr(inventory)
+
+
+def test_grpc_web_rejects_unknown_frame_types_and_invalid_text_base64():
+    import base64
+
+    adapter = GRPCWebAdapter()
+    assert adapter.inspect(bytes([0x82, 0, 0, 0, 0])) is None
+    assert adapter.inspect(b"not-valid-base64", text_encoded=True) is None
+    valid = base64.b64encode(_grpc_frame(b"secret"))
+    assert adapter.inspect(valid, text_encoded=True)["frame_count"] == 1
+
+
+def test_registry_exposes_grpc_parsers_but_keeps_active_execution_disabled():
+    for protocol in ("grpc", "grpc-web"):
+        adapter = get_protocol_adapter(protocol)
+        description = describe_protocol_adapter(protocol)
+        plan = build_protocol_test_plan(protocol)
+        assert adapter is not None
+        assert description["status"] == "inventory_parser_available"
+        assert description["active_execution_enabled"] is False
+        assert description["protobuf_payloads_decoded"] is False
+        assert plan["operator_selection_required"] is True
+        assert plan["candidate_checks"]
+        with pytest.raises(PermissionError):
+            adapter.execute("https://api.example.test/rpc")
