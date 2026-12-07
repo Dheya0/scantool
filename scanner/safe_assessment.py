@@ -79,7 +79,7 @@ def _route_tokens(url: str) -> set[str]:
 def _is_mutating_route(url: str) -> bool:
     """Recognize explicit action path segments across GET and POST alike."""
     segments = {
-        re.sub(r"\\.(?:json|xml|html?)$", "", part.casefold())
+        re.sub(r"\.(?:json|xml|html?)$", "", part.casefold())
         for part in (urlparse(str(url or "")).path or "").split("/")
         if part
     }
