@@ -127,17 +127,37 @@ def _mark_scan_retry_pending(app, scan_id: str, message: str, connection=None) -
 
 
 def _redact_worker_error(message: str) -> str:
-    """Remove common secret-bearing values before an error enters reports or logs."""
-    value = str(message or "")[:1000]
+    """Redact credentials in common header, URL, query-string, and JSON forms."""
+    value = str(message or "")[:2000]
+
+    # Handle complete authorization credentials before generic key/value redaction.
     value = re.sub(
-        r"(?i)(password|passwd|token|secret|authorization|api[_-]?key)(\s*[=:]\s*)([^&\s,;]+)",
+        r"(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)(?:bearer|basic)\s+[^\s,;]+",
         r"\1\2[REDACTED]",
         value,
     )
+    value = re.sub(
+        r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}",
+        r"\1 [REDACTED]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)\b(cookie|set-cookie)(\s*:\s*)[^\r\n]+",
+        r"\1\2[REDACTED]",
+        value,
+    )
+    value = re.sub(
+        r'''(?i)(["']?(?:password|passwd|token|secret|authorization|proxy-authorization|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^&\s,;]+)''',
+        r"\1[REDACTED]",
+        value,
+    )
     value = re.sub(r"(://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
+    value = re.sub(
+        r"(?i)([?&](?:password|token|access_token|refresh_token|api[_-]?key|secret|client_secret)=)[^&#\s]+",
+        r"\1[REDACTED]",
+        value,
+    )
     return value[:500]
-
-
 def _set_scan_error(app, scan_id: str, message: str):
     """Mark a failed worker without overwriting any snapshots/findings already saved."""
     import scanner
