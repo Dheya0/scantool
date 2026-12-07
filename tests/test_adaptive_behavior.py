@@ -114,7 +114,8 @@ def test_detects_unclassified_behavior_from_differential_response():
     summary = context.shared["adaptive_behavior_summary"]
     assert summary["candidate_count"] == 1
     assert summary["confirmed_anomalies"] == 1
-    assert summary["probes_sent"] >= 4
+    assert summary["independently_corroborated_candidates"] == 1
+    assert summary["probes_sent"] >= 5
     assert len(context.findings) == 1
     finding = context.findings[0]
     assert finding["name"] == "Unclassified Application Behavior Anomaly"
@@ -122,6 +123,7 @@ def test_detects_unclassified_behavior_from_differential_response():
     assert finding["cwe"] is None
     assert finding["evidence"]["finding_type"] == "unclassified_behavioral_candidate"
     assert "status_transition" in finding["evidence"]["comparison"]["signals"]
+    assert finding["evidence"]["comparison"]["independent_probe_corroboration"] is True
 
 
 def test_stable_response_does_not_create_a_candidate():
@@ -275,3 +277,21 @@ def test_post_read_only_classification_uses_api_operation_metadata():
         "method": "post",
         "context": {"operation_type": "query", "read_only": True},
     })
+
+
+
+def test_followup_probe_order_adapts_to_first_observed_signal():
+    probes = [
+        ("shape_preserving_substitution", "abc"),
+        ("empty_boundary", ""),
+        ("numeric_string_neighbor", "13"),
+        ("quote_boundary", "abc'"),
+    ]
+    ordered = AdaptiveBehaviorModule._prioritize_followup_probes(
+        probes,
+        ["status_transition"],
+        {"input_location": "query"},
+        {"content_type": "text/plain"},
+    )
+    assert ordered[0][0] == "numeric_string_neighbor"
+    assert ordered[1][0] == "empty_boundary"
