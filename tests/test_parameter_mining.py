@@ -55,10 +55,10 @@ class FakeContext:
         parameter, values_for_parameter = next(iter(values.items()))
         value = values_for_parameter[0]
         if self.mode == "reflection":
-            if parameter == "echo":
+            if parameter == "echo_id":
                 return FakeResponse(f"<p>Echo: {value}</p>")
             return FakeResponse("<p>Echo: </p>")
-        if parameter == "feature":
+        if parameter == "feature_id":
             return FakeResponse(f"<p>Account feature enabled: {value}</p>")
         return FakeResponse("account feature disabled")
 
@@ -71,6 +71,12 @@ def _module(context):
         debug=lambda *args, **kwargs: None,
     )
     module.length_ratio = 0.05
+    module._request_budget = 320
+    module._request_count = 0
+    import threading
+    module._request_lock = threading.Lock()
+    module._vocabulary_lock = threading.Lock()
+    module._js_vocabulary = None
     return module
 
 
@@ -94,8 +100,7 @@ def test_reflection_only_change_is_not_treated_as_hidden_parameter():
     reflected = FakeResponse("<p>Echo: zzprobeA1</p>")
 
     assert module._meaningful_change(
-        reflected, baseline.status_code, len(baseline.text),
-        baseline_response=baseline, probe_value="zzprobeA1",
+        reflected, baseline, probe_value="zzprobeA1", probe_name="echo_id",
     ) is False
 
 
@@ -109,25 +114,28 @@ def test_equivalence_checks_response_content_not_only_equal_length():
 
 def test_repeatable_server_side_change_is_detected_even_when_marker_is_echoed():
     context = FakeContext(mode="hidden")
+    context.target_url = "https://app.example.test/api/feature"
+    context.shared["forms_found"] = []
     module = _module(context)
-    module.CANDIDATE_PARAMS = ["feature"]
 
     findings = module._mine_url(context.target_url)
 
     assert len(findings) == 1
-    assert findings[0]["parameter"] == "feature"
+    assert findings[0]["parameter"] == "feature_id"
     assert len(context.findings) == 1
     assert context.findings[0]["severity"] == "Info"
     assert context.findings[0]["evidence"]["discovery_source"] == (
-        "application_derived_parameter_mining"
+        "application_derived_semantic_mining"
     )
-    assert any("feature=" in url for url in context.shared["urls_found"])
+    assert context.findings[0]["evidence"]["unknown_name_control_passed"] is True
+    assert any("feature_id=" in url for url in context.shared["urls_found"])
 
 
 def test_reflection_only_parameter_is_not_added_to_attack_surface():
     context = FakeContext(mode="reflection")
+    context.target_url = "https://app.example.test/api/echo"
+    context.shared["forms_found"] = []
     module = _module(context)
-    module.CANDIDATE_PARAMS = ["echo"]
 
     findings = module._mine_url(context.target_url)
 
