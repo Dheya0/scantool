@@ -93,6 +93,53 @@ def _is_read_only_route(url: str, explicit: bool = False) -> bool:
     return bool(tokens.intersection(_READ_ONLY_ROUTE_HINTS)) or explicit
 
 
+def is_read_only_assessment_endpoint(
+    url: str,
+    context: dict | None = None,
+    extra_read_only_hints=(),
+) -> bool:
+    """Classify a POST/query endpoint from explicit API semantics plus conservative route hints.
+
+    Explicit OpenAPI/GraphQL metadata takes precedence over naming heuristics,
+    but never overrides a route segment that clearly performs a state transition.
+    """
+    context = context if isinstance(context, dict) else {}
+    if _is_mutating_route(url):
+        return False
+
+    operation = context.get("operation", {})
+    operation = operation if isinstance(operation, dict) else {}
+    operation_type = str(
+        context.get("operation_type")
+        or context.get("graphql_operation")
+        or operation.get("operation_type")
+        or operation.get("type")
+        or ""
+    ).strip().casefold()
+    field = context.get("field", {})
+    field = field if isinstance(field, dict) else {}
+
+    explicit_read_only = (
+        context.get("read_only") is True
+        or context.get("assessment_read_only") is True
+        or context.get("x-read-only") is True
+        or operation.get("read_only") is True
+        or operation.get("x-read-only") is True
+        or field.get("read_only") is True
+        or operation_type in {"query", "read", "read_only", "readonly"}
+    )
+    if explicit_read_only:
+        return True
+
+    hints = set(_READ_ONLY_ROUTE_HINTS)
+    hints.update(
+        str(item).strip().casefold()
+        for item in extra_read_only_hints
+        if str(item).strip()
+    )
+    return bool(_route_tokens(url).intersection(hints))
+
+
 def _is_private_destination(value: str) -> bool:
     candidate = unquote(str(value or "")).strip().strip("\"'")
     if not candidate or len(candidate) > 4096:
