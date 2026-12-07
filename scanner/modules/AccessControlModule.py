@@ -109,6 +109,7 @@ class AccessControlModule(ScannerModule):
         self.logger.info("Starting Broken Access Control (IDOR) module...")
         if is_safe_assessment(self.context.options):
             self._inventory_object_reference_candidates()
+            self._verify_read_only_cross_account_access()
             return
 
         if not self._login_as_victim():
@@ -208,6 +209,180 @@ class AccessControlModule(ScannerModule):
             "Non-destructive authorization inventory completed: %s candidate endpoints; no identity swapping.",
             len(candidates),
         )
+
+    def _verify_read_only_cross_account_access(self):
+        """Compare two operator-provided test identities on existing GET object references only."""
+        attacker_cookies = self.context.options.get("cookies")
+        victim_cookies = self.context.options.get("victim_cookies")
+        summary = {
+            "mode": "read_only_two_account_comparison",
+            "configured_test_accounts": bool(attacker_cookies and victim_cookies),
+            "endpoints_tested": 0,
+            "same_resource_access_candidates": 0,
+            "state_changing_requests_sent": False,
+            "identifier_mutation_attempted": False,
+            "redirects_followed": False,
+        }
+        if not attacker_cookies or not victim_cookies:
+            self.context.set_shared_data("access_control_comparison_summary", summary)
+            self.logger.info(
+                "Cross-account authorization comparison skipped: provide two distinct test-account cookie sets."
+            )
+            return
+
+        def cookie_fingerprint(cookies):
+            values = []
+            for cookie in cookies or []:
+                if isinstance(cookie, dict):
+                    name, value = str(cookie.get("name", "")), str(cookie.get("value", ""))
+                elif isinstance(cookie, str) and "=" in cookie:
+                    name, value = cookie.split("=", 1)
+                else:
+                    continue
+                if name and value:
+                    values.append((name.strip(), value.strip()))
+            return tuple(sorted(values))
+
+        attacker_fp = cookie_fingerprint(attacker_cookies)
+        victim_fp = cookie_fingerprint(victim_cookies)
+        if not attacker_fp or not victim_fp or attacker_fp == victim_fp:
+            summary["configured_test_accounts"] = False
+            summary["skip_reason"] = "two_distinct_cookie_sets_required"
+            self.context.set_shared_data("access_control_comparison_summary", summary)
+            return
+
+        self.victim_session = self._build_session(victim_cookies)
+        stateful_tokens = {
+            "logout", "signout", "delete", "remove", "destroy", "reset",
+            "transfer", "payment", "checkout", "purchase", "unsubscribe",
+            "revoke", "confirm", "submit", "create", "update", "upload",
+        }
+        sensitive_keys = {
+            "password", "passwd", "secret", "token", "session", "authorization",
+            "cookie", "csrf", "apikey", "api_key", "signature",
+        }
+        seen = set()
+        findings = []
+
+        for url in self.context.get_shared_data("urls_found", set()) or set():
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            if not isinstance(url, str) or not self.context.is_in_scope(url):
+                continue
+            parsed = urlparse(url)
+            if parsed.scheme not in {"http", "https"} or parsed.path.lower().endswith(self.ignore_exts):
+                continue
+            route_tokens = {
+                token.casefold()
+                for token in re.split(r"[/_.\-]+", parsed.path or "")
+                if token
+            }
+            if route_tokens.intersection(stateful_tokens):
+                continue
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            if any(name.casefold() in sensitive_keys for name in params):
+                continue
+            has_object_ref = bool(re.search(r"(?<=/)\d+(?=/|$)", parsed.path)) or any(
+                values and (
+                    self.suspicious_params.search(name)
+                    or str(values[0]).isdigit()
+                )
+                for name, values in params.items()
+            )
+            if not has_object_ref:
+                continue
+
+            # Keep query value handling local; do not retain record identifiers in the report.
+            route_key = (parsed.scheme, parsed.netloc, parsed.path, tuple(sorted(params.keys())))
+            if route_key in seen:
+                continue
+            seen.add(route_key)
+
+            try:
+                attacker_response = self.context.make_scoped_session_request(
+                    self.attacker_session, "GET", url,
+                    timeout=10, allow_redirects=False,
+                )
+                victim_response = self.context.make_scoped_session_request(
+                    self.victim_session, "GET", url,
+                    timeout=10, allow_redirects=False,
+                )
+            except Exception as exc:
+                self.logger.debug("Read-only cross-account comparison failed: %s", exc)
+                continue
+
+            if (
+                attacker_response is None or victim_response is None
+                or attacker_response.status_code != 200
+                or victim_response.status_code != 200
+            ):
+                continue
+
+            attacker_body = str(attacker_response.text or "")[:50000]
+            victim_body = str(victim_response.text or "")[:50000]
+            if min(len(attacker_body), len(victim_body)) < 120:
+                continue
+            if re.search(r"(?i)(login|sign in|session expired|unauthorized)", attacker_body[:1000]):
+                continue
+            if re.search(r"(?i)(login|sign in|session expired|unauthorized)", victim_body[:1000]):
+                continue
+
+            normalized_attacker = re.sub(
+                r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+                "<uuid>", attacker_body, flags=re.I,
+            )
+            normalized_victim = re.sub(
+                r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+                "<uuid>", victim_body, flags=re.I,
+            )
+            similarity = SequenceMatcher(
+                None, normalized_attacker, normalized_victim, autojunk=True
+            ).ratio()
+            if similarity < 0.985:
+                continue
+
+            summary["endpoints_tested"] += 1
+            summary["same_resource_access_candidates"] += 1
+            import hashlib
+            item = {
+                "url": urlunparse(parsed._replace(query="")),
+                "method": "GET",
+                "query_parameter_names": sorted(params.keys()),
+                "attacker_status": attacker_response.status_code,
+                "second_account_status": victim_response.status_code,
+                "normalized_content_similarity": round(similarity, 4),
+                "attacker_body_sha256": hashlib.sha256(
+                    normalized_attacker.encode("utf-8", "replace")
+                ).hexdigest(),
+                "second_account_body_sha256": hashlib.sha256(
+                    normalized_victim.encode("utf-8", "replace")
+                ).hexdigest(),
+                "candidate_only": True,
+                "state_change_attempted": False,
+                "identifier_mutation_attempted": False,
+            }
+            findings.append(item)
+            self.context.add_vulnerability(
+                name="Potential Broken Object-Level Authorization (Two-Account Read)",
+                severity="Info",
+                description=(
+                    "The same object-like GET endpoint returned highly similar protected-looking "
+                    "content to two distinct operator-provided test accounts. This is a candidate "
+                    "for object ownership review; public resources and intentionally shared records "
+                    "must be ruled out before confirming IDOR."
+                ),
+                cwe="CWE-639",
+                remediation=(
+                    "Enforce object ownership or explicit sharing policy on every read endpoint. "
+                    "Verify with synthetic records deliberately owned by only one of the two test accounts."
+                ),
+                evidence=item,
+                confidence=0.60,
+            )
+
+        self.context.set_shared_data("access_control_comparison_summary", summary)
+        self.context.set_shared_data("access_control_cross_account_candidates", findings)
+        self.logger.info("Read-only cross-account access summary: %s", summary)
 
     def _test_idor_in_path(self, original_url: str, parsed, tested_attacks: set):
         """[ميزة مدمجة من الكود الأول] يستخرج الأرقام من المسار ويستبدلها."""
