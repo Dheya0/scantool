@@ -140,3 +140,22 @@ def test_inventory_does_not_retain_submitted_business_values():
 
     rendered = repr(context.shared["race_condition_review_candidates"])
     assert "999999" not in rendered
+
+
+
+def test_inventory_includes_legacy_state_changing_get_routes_without_calling_them():
+    context = FakeContext([{
+        "url": "https://app.example.test/api/v1/coupon/redeem",
+        "method": "get",
+        "param": "coupon_code",
+        "context": {"inputs": [{"name": "coupon_code"}]},
+    }])
+
+    _module(context).run()
+
+    candidates = context.shared["race_condition_review_candidates"]
+    assert len(candidates) == 1
+    assert candidates[0]["method"] == "GET"
+    assert "route_action:redeem" in candidates[0]["stateful_signals"]
+    assert candidates[0]["race_requests_sent"] is False
+    assert context.requests == []
