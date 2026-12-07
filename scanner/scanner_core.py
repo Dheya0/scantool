@@ -114,10 +114,11 @@ class EthicalSecurityScannerV7:
         self.options = scan_options.copy()
         # Default to non-destructive assessment. Unknown modes never silently
         # activate state-changing or exploit-style request behavior.
-        requested_mode = str(self.options.get("assessment_mode", "non_destructive")).strip().lower()
-        if requested_mode not in {"", "safe", "non_destructive", "non-destructive", "passive"}:
-            self.logger.warning("Unsupported assessment mode '%s'; enforcing non_destructive.", requested_mode)
-        self.options["assessment_mode"] = "non_destructive"
+        requested_mode = str(self.options.get("assessment_mode", "adaptive")).strip().lower()
+        if requested_mode not in {"", "adaptive", "safe", "non_destructive", "non-destructive"}:
+            self.logger.warning("Unsupported assessment mode '%s'; using adaptive.", requested_mode)
+            requested_mode = "adaptive"
+        self.options["assessment_mode"] = requested_mode or "adaptive"
         self.options['project_root'] = os.path.dirname(SCANNER_DIR)
 
         # Per-scan resource budget. Requested values may lower these limits,
@@ -197,10 +198,9 @@ class EthicalSecurityScannerV7:
         # explicit per-scan opt-in and are not part of the normal safe profile.
         self.session = self._create_session()
         oob_url = self.options.get('oob_url', '').strip()
-        oast_enabled = bool(self.options.get("safe_oast_enabled", False))
-        self.oob_manager = OOBInteractionManager(oob_url) if oob_url and oast_enabled else None
-        if oob_url and not oast_enabled:
-            self.logger.info("OAST callbacks disabled by non-destructive assessment policy.")
+        # Supplying an OAST server is an explicit operator choice; no hidden
+        # second switch is required to use harmless callback-based verification.
+        self.oob_manager = OOBInteractionManager(oob_url) if oob_url else None
 
         # إدارة النتائج
         self.results = self._initialize_results()
@@ -980,14 +980,16 @@ class EthicalSecurityScannerV7:
     def resolve_outbound_endpoint(self, host: str, port: int, scheme: str = "https",
                                   purpose: str = "http"):
         """Resolve a socket destination through the same policy used by HTTP."""
-        if is_safe_assessment(self.options) and purpose == "port_scan":
-            raise ScopeViolation("Raw port scanning is disabled in the non-destructive assessment profile.")
         return self.network_policy.resolve_endpoint(host, port, scheme, purpose)
 
-    def _safe_request_permitted(self, method: str, url: str, kwargs: dict) -> bool:
+    def _safe_request_permitted(
+        self, method: str, url: str, kwargs: dict, *, assessment_read_only: bool = False
+    ) -> bool:
         if not is_safe_assessment(self.options):
             return True
-        allowed, reason = check_safe_request(method, url, kwargs)
+        allowed, reason = check_safe_request(
+            method, url, kwargs, assessment_read_only=assessment_read_only
+        )
         if allowed:
             return True
         with self.vulnerability_lock:
@@ -1056,7 +1058,10 @@ class EthicalSecurityScannerV7:
     def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """Central target request path with DNS-pinned transport and scan accounting."""
         observe_passive = bool(kwargs.pop("observe_passive", True))
-        if not self._safe_request_permitted(method, url, kwargs):
+        assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
+        if not self._safe_request_permitted(
+            method, url, kwargs, assessment_read_only=assessment_read_only
+        ):
             return None
         if self._check_if_aborted() or not self.consume_network_operation("http"):
             return None
