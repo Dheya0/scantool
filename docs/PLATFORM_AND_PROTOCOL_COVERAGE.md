@@ -86,3 +86,8 @@ The scanner now has a registry-backed adapter contract in scanner/protocol_adapt
 - Parser availability does not imply active protocol coverage. Any future active adapter must be separately implemented with scope validation, operator selection, request budgets, and explicit state-change controls.
 
 The unified surface router now distinguishes a parser being available from an active testing adapter being available. gRPC, gRPC-Web, CBOR, MessagePack, Protocol Buffers, and the messaging brokers remain inventory-only gaps.
+
+
+## Passive RPC message metadata capture
+
+The default passive response observer now passes already-buffered, bounded HTTP request and response envelopes to the JSON-RPC and XML-RPC parsers. This adds no network calls and does not replay a request. The observer requires a same-scope response URL, accepts only JSON/XML media types, skips unbuffered streaming responses, and enforces the 256 KB parser limit. It stores the endpoint path shape (masking numeric and high-entropy path segments), HTTP method/status, direction, RPC operation name, and structural parameter metadata only. Request identifiers, cookies, query values, result values, fault text, and raw request/response bodies are never included in the persisted inventory. The per-scan list is capped at 300 observations and deduplicated.

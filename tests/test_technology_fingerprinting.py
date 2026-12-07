@@ -299,3 +299,140 @@ def test_edge_platform_headers_are_identified_without_storing_header_values():
     serialized = repr(inventory)
     assert "private-correlation-id" not in serialized
     assert "private-deployment-id" not in serialized
+
+
+def test_fingerprint_passively_inventories_jsonrpc_request_and_response_metadata():
+    import json
+
+    request = SimpleNamespace(
+        method="POST",
+        url="https://app.example.test/rpc?access_token=never-store",
+        headers={"Content-Type": "application/json"},
+        body=json.dumps({
+            "jsonrpc": "2.0",
+            "method": "orders.lookup",
+            "params": {"orderId": "private-order-1", "accessToken": "private-token"},
+            "id": "private-request-id",
+        }),
+    )
+    response = FakeResponse(
+        headers={"Content-Type": "application/json"},
+        body=json.dumps({
+            "jsonrpc": "2.0",
+            "result": {"customerName": "private-customer"},
+            "id": "private-request-id",
+        }),
+        url="https://app.example.test/rpc?access_token=never-store",
+        request_headers={"Content-Type": "application/json"},
+    )
+    response.request = request
+
+    module, context = _module()
+    module.analyze_response(response)
+
+    inventory = context.shared["protocol_message_inventory"]
+    observations = inventory["observations"]
+    assert len(observations) == 2
+    request_record = next(item for item in observations if item["direction"] == "request")
+    response_record = next(item for item in observations if item["direction"] == "response")
+    assert request_record["protocol"] == "json-rpc"
+    assert request_record["endpoint_path"] == "/rpc"
+    assert request_record["http_method"] == "POST"
+    assert request_record["messages"][0]["method"] == "orders.lookup"
+    assert request_record["messages"][0]["parameter_names"] == ["orderId"]
+    assert response_record["messages"][0]["message_kind"] == "success_response"
+    serialized = repr(inventory)
+    for secret in (
+        "private-order-1", "private-token", "private-request-id",
+        "private-customer", "never-store", "accessToken",
+    ):
+        assert secret not in serialized
+    assert inventory["raw_messages_persisted"] is False
+    assert inventory["message_values_persisted"] is False
+    assert inventory["active_protocol_requests_sent"] == 0
+    assert context.findings == []
+
+
+def test_fingerprint_passively_inventories_xmlrpc_types_without_values():
+    request = SimpleNamespace(
+        method="POST",
+        url="https://app.example.test/xmlrpc",
+        headers={"Content-Type": "text/xml"},
+        body="""<methodCall><methodName>orders.lookup</methodName><params>
+          <param><value><string>private-customer</string></value></param>
+          <param><value><int>42</int></value></param>
+        </params></methodCall>""",
+    )
+    response = FakeResponse(
+        headers={"Content-Type": "text/xml"},
+        body="<methodResponse><params><param><value><string>private-result</string></value></param></params></methodResponse>",
+        url="https://app.example.test/xmlrpc",
+    )
+    response.request = request
+
+    module, context = _module()
+    module.analyze_response(response)
+
+    inventory = context.shared["protocol_message_inventory"]
+    request_record = next(item for item in inventory["observations"] if item["direction"] == "request")
+    response_record = next(item for item in inventory["observations"] if item["direction"] == "response")
+    assert request_record["protocol"] == "xml-rpc"
+    assert request_record["method"] == "orders.lookup"
+    assert request_record["parameter_types"] == ["string", "int"]
+    assert response_record["message_kind"] == "success_response"
+    assert "private-customer" not in repr(inventory)
+    assert "private-result" not in repr(inventory)
+
+
+def test_fingerprint_does_not_inventory_out_of_scope_rpc_response():
+    module, context = _module()
+
+    class ScopedContext:
+        def __init__(self, base):
+            self.__dict__.update(base.__dict__)
+
+        @property
+        def is_in_scope(self):
+            return lambda _url: False
+
+    module.context = ScopedContext(context)
+    response = FakeResponse(
+        headers={"Content-Type": "application/json"},
+        body='{"jsonrpc":"2.0","result":"must-not-be-recorded","id":1}',
+        url="https://outside.example.test/rpc",
+    )
+
+    module.analyze_response(response)
+
+    assert "protocol_message_inventory" not in context.shared
+
+
+def test_fingerprint_caps_rpc_observations_and_skips_unbuffered_streams():
+    module, context = _module()
+    module.MAX_RPC_OBSERVATIONS = 1
+
+    response = FakeResponse(
+        headers={"Content-Type": "application/json"},
+        body='{"jsonrpc":"2.0","result":"one","id":1}',
+        url="https://app.example.test/rpc",
+    )
+    module.analyze_response(response)
+
+    second = FakeResponse(
+        headers={"Content-Type": "application/json"},
+        body='{"jsonrpc":"2.0","result":"two","id":2}',
+        url="https://app.example.test/other-rpc",
+    )
+    module.analyze_response(second)
+    assert context.shared["protocol_message_inventory"]["observation_count"] == 1
+
+    unbuffered = FakeResponse(
+        headers={"Content-Type": "application/json"},
+        body='{"jsonrpc":"2.0","result":"streamed","id":3}',
+        url="https://app.example.test/stream",
+    )
+    unbuffered._content_consumed = False
+    unbuffered._content = False
+    before = context.shared["protocol_message_inventory"]["observation_count"]
+    module.analyze_response(unbuffered)
+    assert context.shared["protocol_message_inventory"]["observation_count"] == before

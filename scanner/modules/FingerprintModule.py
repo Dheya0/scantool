@@ -10,12 +10,16 @@ import threading
 from urllib.parse import urlparse
 
 from ..base_module import ScannerModule
+from ..protocol_adapters import JSONRPCAdapter, XMLRPCAdapter
 
 
 class FingerprintModule(ScannerModule):
     IS_PASSIVE = True
 
     MAX_BODY_CHARS = 200_000
+    MAX_RPC_BODY_BYTES = 256_000
+    MAX_RPC_OBSERVATIONS = 300
+    MAX_RPC_MESSAGES_PER_OBSERVATION = 25
     MAX_TECHNOLOGIES = 80
     MAX_SIGNALS_PER_TECHNOLOGY = 12
     MAX_TOTAL_SIGNALS = 600
@@ -202,7 +206,228 @@ class FingerprintModule(ScannerModule):
     def __init__(self, context):
         super().__init__(context)
         self._data_lock = threading.Lock()
+        self._rpc_adapters = (JSONRPCAdapter(), XMLRPCAdapter())
         self.checked_headers_for_version = False
+
+
+    @staticmethod
+    def _rpc_body_bytes(payload, max_bytes):
+        """Return bounded transient bytes without retaining or coercing arbitrary objects."""
+        if isinstance(payload, bytes):
+            return payload if len(payload) <= max_bytes else None
+        if isinstance(payload, str):
+            try:
+                encoded = payload.encode("utf-8")
+            except UnicodeError:
+                return None
+            return encoded if len(encoded) <= max_bytes else None
+        return None
+
+    @staticmethod
+    def _rpc_safe_endpoint_path(response):
+        """Keep route shape while masking numeric and high-entropy path segments."""
+        raw_url = str(getattr(response, "url", "") or "")
+        try:
+            path = urlparse(raw_url).path or "/"
+        except (TypeError, ValueError):
+            return ""
+        safe_segments = []
+        for segment in path.split("/"):
+            if re.fullmatch(r"\d{2,}", segment):
+                safe_segments.append("{id}")
+            elif re.fullmatch(r"(?i)[0-9a-f]{8}-[0-9a-f-]{20,}", segment):
+                safe_segments.append("{id}")
+            elif len(segment) >= 28 and re.fullmatch(r"[A-Za-z0-9_-]+", segment):
+                safe_segments.append("{redacted}")
+            else:
+                safe_segments.append(segment[:100])
+        return "/".join(safe_segments)[:240]
+
+    def _rpc_response_body(self, response):
+        """Read only an already-buffered response body and only inside the parser budget."""
+        consumed = getattr(response, "_content_consumed", None)
+        if consumed is False:
+            return None
+        body = getattr(response, "_content", None)
+        if isinstance(body, bytes):
+            return self._rpc_body_bytes(body, self.MAX_RPC_BODY_BYTES)
+        # Lightweight test doubles and non-Requests transports may expose content directly.
+        body = getattr(response, "content", None)
+        if isinstance(body, bytes):
+            return self._rpc_body_bytes(body, self.MAX_RPC_BODY_BYTES)
+        # Existing passive fingerprinting already reads text responses; use the same
+        # bounded transient path where a transport exposes no byte buffer.
+        try:
+            text = getattr(response, "text", None)
+        except (UnicodeError, ValueError, AttributeError):
+            return None
+        return self._rpc_body_bytes(text, self.MAX_RPC_BODY_BYTES)
+
+    @staticmethod
+    def _rpc_request_metadata(response):
+        request = getattr(response, "request", None)
+        if request is None:
+            return None, "", ""
+        headers = getattr(request, "headers", {}) or {}
+        content_type = ""
+        try:
+            content_type = str(next(
+                (value for key, value in headers.items()
+                 if str(key).lower() == "content-type"), ""
+            )).lower()
+        except (AttributeError, TypeError):
+            pass
+        method = str(getattr(request, "method", "") or "UNKNOWN").upper()[:12]
+        body = getattr(request, "body", None)
+        return body, content_type, method
+
+    @staticmethod
+    def _rpc_content_type_supported(content_type, protocol):
+        content_type = str(content_type or "").lower()
+        if protocol == "json-rpc":
+            return "json" in content_type or "json-rpc" in content_type
+        return "xml" in content_type or "xml-rpc" in content_type
+
+    def _rpc_safe_record(self, protocol, parsed, endpoint_path, direction, http_method, status):
+        """Whitelist parser output fields; never persist parser input or arbitrary metadata."""
+        record = {
+            "protocol": protocol,
+            "endpoint_path": endpoint_path,
+            "direction": direction,
+            "http_method": http_method,
+            "http_status": status,
+        }
+        if protocol == "json-rpc":
+            messages = []
+            for item in (parsed.get("messages") or [])[:self.MAX_RPC_MESSAGES_PER_OBSERVATION]:
+                if not isinstance(item, dict):
+                    continue
+                messages.append({
+                    "message_kind": item.get("message_kind", "unknown"),
+                    "method": item.get("method", ""),
+                    "notification": bool(item.get("notification", False)),
+                    "id_present": bool(item.get("id_present", False)),
+                    "id_type": item.get("id_type", "absent"),
+                    "params_shape": item.get("params_shape", "none"),
+                    "parameter_names": [
+                        str(name)[:120] for name in item.get("parameter_names", [])[:64]
+                        if isinstance(name, str)
+                    ],
+                    "error_code": item.get("error_code")
+                    if isinstance(item.get("error_code"), int) else None,
+                })
+            record.update({
+                "version": parsed.get("version", ""),
+                "batch": bool(parsed.get("batch", False)),
+                "message_count": int(parsed.get("message_count", len(messages))),
+                "valid_message_count": int(parsed.get("valid_message_count", 0)),
+                "messages_truncated": len(parsed.get("messages", [])) > len(messages)
+                    or bool(parsed.get("truncated_batch", False)),
+                "messages": messages,
+            })
+        else:
+            record.update({
+                "message_kind": parsed.get("message_kind", "unknown"),
+                "method": parsed.get("method", ""),
+                "parameter_count": int(parsed.get("parameter_count", len(parsed.get("parameter_types", [])))),
+                "parameter_types": [
+                    str(value)[:40] for value in parsed.get("parameter_types", [])[:64]
+                    if isinstance(value, str)
+                ],
+                "fault_present": bool(parsed.get("fault_present", False)),
+                "fault_struct_member_names": [
+                    str(name)[:80] for name in parsed.get("fault_struct_member_names", [])[:64]
+                    if isinstance(name, str)
+                ],
+            })
+        return record
+
+    def _persist_rpc_record(self, record):
+        """Persist bounded metadata with stable deduplication under the module lock."""
+        with self._data_lock:
+            inventory = self.context.get_shared_data("protocol_message_inventory", {})
+            if not isinstance(inventory, dict):
+                inventory = {}
+            observations = inventory.get("observations", [])
+            if not isinstance(observations, list):
+                observations = []
+            identity = (
+                record.get("protocol"), record.get("endpoint_path"), record.get("direction"),
+                record.get("http_method"), record.get("http_status"),
+                record.get("message_kind"),
+                tuple(
+                    (item.get("message_kind"), item.get("method"), tuple(item.get("parameter_names", [])))
+                    for item in record.get("messages", [])
+                ),
+                record.get("method"), tuple(record.get("parameter_types", [])),
+            )
+            for existing in observations:
+                if not isinstance(existing, dict):
+                    continue
+                existing_identity = (
+                    existing.get("protocol"), existing.get("endpoint_path"), existing.get("direction"),
+                    existing.get("http_method"), existing.get("http_status"),
+                    existing.get("message_kind"),
+                    tuple(
+                        (item.get("message_kind"), item.get("method"), tuple(item.get("parameter_names", [])))
+                        for item in existing.get("messages", []) if isinstance(item, dict)
+                    ),
+                    existing.get("method"), tuple(existing.get("parameter_types", [])),
+                )
+                if existing_identity == identity:
+                    return
+            if len(observations) >= self.MAX_RPC_OBSERVATIONS:
+                return
+            observations.append(record)
+            self.context.set_shared_data("protocol_message_inventory", {
+                "version": 1,
+                "observation_count": len(observations),
+                "observations": observations,
+                "raw_messages_persisted": False,
+                "message_values_persisted": False,
+                "active_protocol_requests_sent": 0,
+            })
+
+    def _observe_rpc_protocol_messages(self, response, response_headers):
+        """Passively inspect buffered HTTP request/response envelopes; issue no network calls."""
+        if response is None:
+            return
+        raw_url = str(getattr(response, "url", "") or "")
+        scope_check = getattr(self.context, "is_in_scope", None)
+        if not raw_url or (callable(scope_check) and not scope_check(raw_url)):
+            return
+        endpoint_path = self._rpc_safe_endpoint_path(response)
+        if not endpoint_path:
+            return
+
+        request_body, request_content_type, http_method = self._rpc_request_metadata(response)
+        response_content_type = str((response_headers or {}).get("content-type", "") or "").lower()
+        status = getattr(response, "status_code", None)
+        status = status if isinstance(status, int) else None
+
+        candidates = (
+            ("request", request_body, request_content_type),
+            ("response", self._rpc_response_body(response), response_content_type),
+        )
+        for direction, body, content_type in candidates:
+            bounded = self._rpc_body_bytes(body, self.MAX_RPC_BODY_BYTES)
+            if bounded is None:
+                continue
+            for adapter in self._rpc_adapters:
+                if not self._rpc_content_type_supported(content_type, adapter.protocol):
+                    continue
+                try:
+                    parsed = adapter.inspect(bounded)
+                except Exception:
+                    # Passive observers must fail closed without affecting scan execution.
+                    self.logger.debug("RPC metadata parser rejected an observed envelope.", exc_info=True)
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                record = self._rpc_safe_record(
+                    adapter.protocol, parsed, endpoint_path, direction, http_method, status
+                )
+                self._persist_rpc_record(record)
 
     @staticmethod
     def _headers(response):
@@ -423,6 +648,7 @@ class FingerprintModule(ScannerModule):
         if response is None:
             return
         signals, headers = self._collect_signals(response)
+        self._observe_rpc_protocol_messages(response, headers)
         derived = []
         observed_names = {signal["name"] for signal in signals}
         for signal in signals:
