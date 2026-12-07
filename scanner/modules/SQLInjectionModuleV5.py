@@ -3,6 +3,7 @@
 import re
 import time
 import hashlib
+import html
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from difflib import SequenceMatcher
@@ -193,9 +194,10 @@ class SQLInjectionModuleV5(ScannerModule):
 
         if re.fullmatch(r"-?\d+(?:\.\d+)?", value):
             number = value
+            operand = int(nonce, 16)
             return (
-                f"{number} AND {nonce}= {nonce}",
-                f"{number} AND {nonce}= {int(nonce, 16) + 1}",
+                f"{number} AND {operand}={operand}",
+                f"{number} AND {operand}={operand + 1}",
                 "numeric_boolean_pair",
             )
 
@@ -218,6 +220,7 @@ class SQLInjectionModuleV5(ScannerModule):
             if value:
                 body = body.replace(value, "")
                 body = body.replace(quote(value, safe=""), "")
+                body = body.replace(html.escape(value), "")
         body = re.sub(
             r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
             "<uuid>", body, flags=re.I,
