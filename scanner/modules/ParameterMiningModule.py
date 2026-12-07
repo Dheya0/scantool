@@ -111,8 +111,8 @@ class ParameterMiningModule(ScannerModule):
     def _name_tokens(value: str) -> list[str]:
         """Split camelCase, snake_case, paths and Unicode labels without English-only assumptions."""
         text = unquote(str(value or ""))
-        text = re.sub(r"([a-z0-9])([A-Z])", r"\\1 \\2", text)
-        tokens = re.split(r"[^\\w]+", text, flags=re.UNICODE)
+        text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+        tokens = re.split(r"[^\w]+", text, flags=re.UNICODE)
         return [
             token.strip().lower()
             for token in tokens
@@ -352,10 +352,10 @@ class ParameterMiningModule(ScannerModule):
         body = str(getattr(response, "text", "") or "")[:cls.MAX_RESPONSE_BYTES]
         for value in probe_values:
             if value is not None and str(value):
-                body = body.replace(str(value), "<probe>")
+                body = body.replace(str(value), "")
         for name in probe_names:
             if name:
-                body = body.replace(str(name), "<parameter>")
+                body = body.replace(str(name), "")
         body = re.sub(
             r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
             "<uuid>", body, flags=re.I,
