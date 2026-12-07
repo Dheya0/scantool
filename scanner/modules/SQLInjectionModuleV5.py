@@ -8,6 +8,7 @@ from typing import Optional, Dict, Any
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class SQLInjectionModuleV5(ScannerModule):
@@ -41,6 +42,9 @@ class SQLInjectionModuleV5(ScannerModule):
 
     def run(self):
         self.logger.info("Starting SQL Injection module...")
+        if is_safe_assessment(self.context.options):
+            self._run_non_destructive_checks()
+            return
 
         all_payloads = self.context.payloads.get('sqli', [])
         if not all_payloads:
@@ -69,6 +73,94 @@ class SQLInjectionModuleV5(ScannerModule):
                     self.logger.error(f"Exception testing param '{f_map[future].get('param')}':", exc_info=True)
 
         self.logger.info("SQL Injection module finished.")
+
+
+    def _run_non_destructive_checks(self):
+        """Use quote-boundary differential tests only; never delay, extract, or write data."""
+        points = [
+            point for point in self._collect_injection_points()
+            if str(point.get("method", "get")).lower() == "get"
+            and str(point.get("input_location", "query")).lower() == "query"
+            and not self._is_sensitive_parameter(point.get("param", ""))
+        ]
+        summary = {
+            "mode": "non_destructive",
+            "points_discovered": len(points),
+            "points_tested": 0,
+            "candidate_count": 0,
+            "timing_tests": 0,
+            "boolean_extraction_tests": 0,
+            "union_or_data_extraction_tests": 0,
+        }
+
+        for point in points[:20]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            baseline_response = self.context.make_request("get", point["url"])
+            if not got_response(baseline_response):
+                continue
+            summary["points_tested"] += 1
+            baseline_text = str(baseline_response.text or "")
+            baseline_signatures = {
+                pattern.pattern for pattern in self.error_patterns if pattern.search(baseline_text)
+            }
+            original = self._baseline_value(point)
+            original = "" if original is None else str(original)
+
+            for probe_kind, candidate in (
+                ("single_quote_boundary", original + "'"),
+                ("double_quote_boundary", original + '"'),
+            ):
+                response, _ = self._send_payload(point, candidate)
+                if not got_response(response) or not response.text:
+                    continue
+                new_signatures = [
+                    pattern.pattern for pattern in self.error_patterns
+                    if pattern.search(response.text) and pattern.pattern not in baseline_signatures
+                ]
+                if not new_signatures:
+                    continue
+
+                summary["candidate_count"] += 1
+                self.context.add_vulnerability(
+                    name="Potential SQL Parser Boundary Failure",
+                    severity="Info",
+                    description=(
+                        "A harmless quote-boundary variation produced a database-specific error "
+                        "signature absent from the baseline. This indicates a possible unsafe query "
+                        "construction path; it does not prove data extraction or query execution."
+                    ),
+                    cwe="CWE-89",
+                    remediation=(
+                        "Review query construction for this input and use parameterized statements. "
+                        "Confirm the data-flow issue in an isolated test environment."
+                    ),
+                    evidence={
+                        "url": point["url"],
+                        "method": "GET",
+                        "parameter": point["param"],
+                        "probe_kind": probe_kind,
+                        "baseline_status": baseline_response.status_code,
+                        "probe_status": response.status_code,
+                        "new_error_signatures": new_signatures[:3],
+                        "candidate_only": True,
+                        "time_delay_attempted": False,
+                        "data_extraction_attempted": False,
+                        "state_change_attempted": False,
+                    },
+                    confidence=0.55,
+                )
+                break
+
+        self.context.set_shared_data("sqli_safe_assessment", summary)
+        self.logger.info("Non-destructive SQL assessment summary: %s", summary)
+
+    @staticmethod
+    def _is_sensitive_parameter(name):
+        return bool(re.search(
+            r"(?i)password|passwd|secret|token|session|auth|csrf|api.?key|command|shell|exec|file|url|callback",
+            str(name or ""),
+        ))
 
     def _test_point(self, point: Dict[str, Any], payloads: list):
         """يختبر نقطة حقن واحدة باستخدام جميع تقنيات الكشف."""
