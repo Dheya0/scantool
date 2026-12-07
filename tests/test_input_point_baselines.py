@@ -83,3 +83,78 @@ def test_adaptive_json_baseline_does_not_return_the_entire_body_object():
 
     assert value == 10
     assert not isinstance(value, dict)
+
+
+
+class _ContextWithForms:
+    def __init__(self, forms):
+        self._forms = forms
+
+    def get_shared_data(self, key, default=None):
+        if key == "forms_found":
+            return self._forms
+        if key == "urls_found":
+            return set()
+        return default
+
+    @property
+    def browser_replay_forms(self):
+        return []
+
+
+def test_openapi_query_operation_metadata_reaches_adaptive_post_classifier():
+    from scanner.modules.AdaptiveBehaviorModule import AdaptiveBehaviorModule
+
+    form = {
+        "url": "https://app.example.test/api/v2/catalog/items",
+        "method": "post",
+        "content_type": "json",
+        "body_template": {"query": "books"},
+        "operation": {
+            "operationId": "searchCatalog",
+            "operation_type": "query",
+            "summary": "Search catalogue items",
+        },
+        "inputs": [{
+            "name": "query",
+            "in": "body",
+            "json_path": ["query"],
+            "value": "books",
+        }],
+    }
+    module = _scanner_module()
+    module.context = _ContextWithForms([form])
+
+    points = module._collect_injection_points()
+
+    assert len(points) == 1
+    assert points[0]["context"]["operation_type"] == "query"
+    assert points[0]["context"]["read_only"] is True
+    assert AdaptiveBehaviorModule._is_read_only_post(points[0]) is True
+
+
+def test_openapi_mutation_operation_is_not_mislabeled_read_only():
+    form = {
+        "url": "https://app.example.test/api/v2/catalog/items",
+        "method": "post",
+        "content_type": "json",
+        "body_template": {"name": "book"},
+        "operation": {
+            "operationId": "createCatalogItem",
+            "operation_type": "mutation",
+        },
+        "inputs": [{
+            "name": "name",
+            "in": "body",
+            "json_path": ["name"],
+            "value": "book",
+        }],
+    }
+    module = _scanner_module()
+    module.context = _ContextWithForms([form])
+
+    point = module._collect_injection_points()[0]
+
+    assert point["context"]["operation_type"] == "mutation"
+    assert point["context"]["read_only"] is False
+    assert not AdaptiveBehaviorModule._is_read_only_post(point)
