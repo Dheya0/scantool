@@ -2,6 +2,8 @@
 
 import re
 import time
+import html
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Any, List, Optional
 
@@ -58,57 +60,168 @@ class CommandInjectionModule(ScannerModule):
 
 
     def _inventory_execution_inputs(self):
-        """Inventory command-like fields without sending executable strings."""
-        pattern = re.compile(
-            r"(?:^|_)(?:cmd|command|shell|exec|process|program|script|ping|diagnostic|argument)(?:$|_)",
+        """Perform output-only shell canaries; never run destructive commands or introduce delays."""
+        command_name = re.compile(
+            r"(?:^|_)(?:cmd|command|shell|exec|process|program|script|diagnostic|argument)(?:$|_)",
             re.I,
         )
-        candidates = []
-        seen = set()
+        points = []
         for point in self._collect_injection_points():
             name = str(point.get("param", ""))
-            if not pattern.search(name):
+            if not command_name.search(name):
                 continue
-            key = (str(point.get("url", "")), str(point.get("method", "GET")).upper(), name)
-            if key in seen:
+            method = str(point.get("method", "get")).lower()
+            if method not in {"get", "post"}:
                 continue
-            seen.add(key)
-            candidates.append({
-                "url": key[0], "method": key[1], "parameter": name,
-                "candidate_only": True, "probe_sent": False,
-            })
+            if method == "post":
+                path = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
+                    str(point.get("url", ""))
+                ).path.lower()
+                if not re.search(r"/(?:diagnostic|preview|validate|search|query)(?:/|$)", path):
+                    continue
+                point.setdefault("context", {})["assessment_read_only"] = True
+            points.append(point)
 
-        self.context.set_shared_data("command_execution_input_inventory", candidates)
-        for item in candidates[:30]:
-            self.context.add_vulnerability(
-                name="Potential Command Execution Input Surface",
-                severity="Info",
-                description=(
-                    f"The input '{item['parameter']}' has command/process-related naming. "
-                    "This is an inventory clue only; no command, shell, execution delay, or callback was attempted."
-                ),
-                cwe="CWE-78",
-                remediation=(
-                    "Review server-side data flow and ensure process invocation uses fixed "
-                    "executables, argument arrays, and strict input validation."
-                ),
-                evidence={
-                    "url": item["url"],
-                    "method": item["method"],
-                    "parameter": item["parameter"],
-                    "discovery": "input_name_heuristic",
-                    "candidate_only": True,
-                    "command_execution_attempted": False,
-                    "time_delay_probe_attempted": False,
-                    "oast_callback_attempted": False,
-                },
-                confidence=0.25,
+        summary = {
+            "mode": "adaptive_output_canary",
+            "points_discovered": len(points),
+            "points_tested": 0,
+            "execution_confirmed": 0,
+            "execution_candidates": 0,
+            "destructive_commands_sent": False,
+            "time_delay_probes_sent": False,
+            "file_access_attempted": False,
+        }
+
+        technologies = self.context.get_shared_data("technologies", {}) or {}
+        os_hint = str(technologies.get("os_type", "")).lower()
+        if "windows" in os_hint:
+            variants = ("& echo {marker}", "&& echo {marker}")
+        elif os_hint in {"linux", "unix", "macos", "darwin"}:
+            variants = ("; printf '%s' {marker}", "&& printf '%s' {marker}")
+        else:
+            # No OS guess: test both harmless echo forms, then require two
+            # independent markers before upgrading a result to confirmed.
+            variants = (
+                "; printf '%s' {marker}",
+                "&& printf '%s' {marker}",
+                "& echo {marker}",
+                "&& echo {marker}",
             )
 
-        self.logger.info(
-            "Non-destructive command-execution inventory completed: %s candidate inputs; no payloads sent.",
-            len(candidates),
-        )
+        for point in points[:12]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            baseline_value = self._baseline_value(point)
+            baseline, _ = self._send_payload(point, baseline_value)
+            if not got_response(baseline):
+                continue
+            baseline_text = str(baseline.text or "")
+            summary["points_tested"] += 1
+
+            verified_markers = []
+            for variant in variants:
+                if self.context.remaining_scan_seconds <= 0:
+                    break
+                marker = "ESSCAN" + __import__("uuid").uuid4().hex[:12]
+                probe = "esscan" + variant.format(marker=marker)
+                response, test_url = self._send_payload(point, probe)
+                if not got_response(response) or not response.text:
+                    continue
+
+                body = str(response.text or "")
+                # A simple reflected parameter will contain the complete submitted
+                # value. Remove raw, URL-encoded and HTML-escaped representations
+                # before treating the standalone marker as command output.
+                reflected_forms = (
+                    probe,
+                    quote(probe, safe=""),
+                    html.escape(probe),
+                )
+                cleaned = body
+                for reflected in reflected_forms:
+                    cleaned = cleaned.replace(reflected, "")
+                if marker in cleaned and marker not in baseline_text:
+                    verified_markers.append({
+                        "marker": marker,
+                        "variant": "windows_echo" if "echo" in variant else "posix_printf",
+                        "status": response.status_code,
+                        "url": test_url,
+                    })
+
+            distinct_families = {item["variant"] for item in verified_markers}
+            if verified_markers:
+                summary["execution_candidates"] += 1
+            if len(verified_markers) >= 2 and (
+                len(distinct_families) >= 2 or len(variants) == 2
+            ):
+                summary["execution_confirmed"] += 1
+                self.context.add_vulnerability(
+                    name="OS Command Injection (Harmless Output Canaries Confirmed)",
+                    severity="High",
+                    description=(
+                        "Two independent, non-destructive output canaries were evaluated by a "
+                        "server-side command interpreter. The probes only emitted unique text; "
+                        "they did not read files, change data, access the network, or introduce delays."
+                    ),
+                    cwe="CWE-78",
+                    remediation=(
+                        "Avoid shell command construction from user input. Use fixed executables "
+                        "with argument arrays and strict allowlists; prefer native library APIs."
+                    ),
+                    evidence={
+                        "url": point.get("url"),
+                        "method": str(point.get("method", "GET")).upper(),
+                        "parameter": point.get("param"),
+                        "output_canaries": [
+                            {
+                                "marker": item["marker"],
+                                "variant": item["variant"],
+                                "status": item["status"],
+                            }
+                            for item in verified_markers[:4]
+                        ],
+                        "baseline_did_not_contain_markers": True,
+                        "reflection_only_excluded": True,
+                        "destructive_commands_sent": False,
+                        "time_delay_probes_sent": False,
+                        "file_access_attempted": False,
+                        "network_callback_attempted": False,
+                    },
+                    confidence=0.90,
+                )
+            elif verified_markers:
+                self.context.add_vulnerability(
+                    name="Potential OS Command Injection (Output Canary Candidate)",
+                    severity="Info",
+                    description=(
+                        "One harmless output canary appeared outside the reflected request value. "
+                        "A second independent confirmation was not obtained, so this remains a candidate."
+                    ),
+                    cwe="CWE-78",
+                    remediation="Review server-side process invocation and validate in an isolated test environment.",
+                    evidence={
+                        "url": point.get("url"),
+                        "parameter": point.get("param"),
+                        "markers": [item["marker"] for item in verified_markers],
+                        "candidate_only": True,
+                        "destructive_commands_sent": False,
+                    },
+                    confidence=0.45,
+                )
+
+        self.context.set_shared_data("command_execution_input_inventory", {
+            "points": [
+                {
+                    "url": point.get("url"),
+                    "method": str(point.get("method", "GET")).upper(),
+                    "parameter": point.get("param"),
+                }
+                for point in points
+            ],
+            "summary": summary,
+        })
+        self.logger.info("Adaptive command-injection summary: %s", summary)
 
     def _filter_payloads_by_os(self, all_payloads: list, target_os: Optional[str]) -> list:
         if target_os:
