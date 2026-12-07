@@ -72,7 +72,13 @@ class LFIModule(ScannerModule):
         value = str(value or "").strip()
         if not value or len(value) > 240 or "\x00" in value:
             return False
-        if ".." in value.replace("\\", "/").split("/"):
+        normalized = value.replace("\\", "/").lower()
+        segments = [part for part in normalized.split("/") if part]
+        if ".." in segments:
+            return False
+        if not segments or not re.search(r"(?i)(?:esscan|canary)", segments[-1]):
+            return False
+        if set(segments).intersection({"etc", "proc", "sys", "root", "windows", "system32"}):
             return False
         return value.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", value))
 
