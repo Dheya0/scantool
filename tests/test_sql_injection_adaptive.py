@@ -81,6 +81,8 @@ def test_boolean_pair_requires_baseline_similarity_and_repeatable_false_branch()
     finding = module.context.findings[0]
     assert finding["cwe"] == "CWE-89"
     assert finding["severity"] == "Medium"
+    assert finding["evidence"]["candidate_only"] is True
+    assert finding["evidence"]["security_vulnerability_confirmed"] is False
     assert finding["evidence"]["data_extraction_attempted"] is False
     assert finding["evidence"]["time_delay_attempted"] is False
     assert finding["evidence"]["state_change_attempted"] is False
