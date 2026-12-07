@@ -60,10 +60,15 @@ class DirectoryBruteforceModule(ScannerModule):
             return
         if isinstance(value, dict):
             for key, item in list(value.items())[:100]:
-                if isinstance(key, str) and key.casefold() in {
-                    "path", "url", "href", "endpoint", "route", "uri"
-                } and isinstance(item, str):
-                    output.append(item)
+                if isinstance(key, str) and (
+                    key.startswith("/") or key.casefold() in {
+                        "path", "url", "href", "endpoint", "route", "uri"
+                    }
+                ):
+                    if key.startswith("/"):
+                        output.append(key)
+                    elif isinstance(item, str):
+                        output.append(item)
                 DirectoryBruteforceModule._extract_nested_routes(item, output, depth + 1)
         elif isinstance(value, list):
             for item in value[:100]:
