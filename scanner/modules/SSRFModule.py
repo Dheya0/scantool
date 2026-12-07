@@ -110,8 +110,13 @@ class SSRFModule(ScannerModule):
             if method_name not in {"get", "post"}:
                 continue
             if method_name == "post":
-                field = (point.get("context", {}) or {}).get("field", {})
-                field_read_only = isinstance(field, dict) and field.get("read_only") is True
+                context = point.get("context", {}) or {}
+                field = context.get("field", {})
+                field_read_only = (
+                    context.get("read_only") is True
+                    or context.get("operation_type") == "query"
+                    or (isinstance(field, dict) and field.get("read_only") is True)
+                )
                 if not field_read_only and not self._is_read_only_fetch_route(point.get("url", "")):
                     inventory[-1]["skip_reason"] = "POST endpoint lacks a read-only query/preview contract"
                     continue
@@ -174,11 +179,11 @@ class SSRFModule(ScannerModule):
         }
         mutating = {
             "create", "update", "delete", "remove", "destroy", "transfer",
-            "payment", "checkout", "purchase", "upload", "submit", "confirm",
+            "checkout", "purchase", "upload", "submit", "confirm",
             "save", "set", "register",
         }
         read_only = {
-            "search", "query", "filter", "lookup", "preview", "validate",
+            "graphql", "search", "query", "filter", "lookup", "preview", "validate",
             "resolve", "fetch", "download", "parse", "analyze", "render",
         }
         return bool(tokens.intersection(read_only)) and not bool(tokens.intersection(mutating))
