@@ -74,7 +74,7 @@ class XSSModuleV5(ScannerModule):
 
 
     def _run_non_destructive_checks(self):
-        """Use inert HTML canaries over GET and explicitly read-only query POST routes."""
+        """Test inert HTML parsing first, then a constrained browser-only DOM canary."""
         points = []
         for point in self._collect_injection_points():
             method = str(point.get("method", "get")).lower()
@@ -89,64 +89,145 @@ class XSSModuleV5(ScannerModule):
             ):
                 continue
             if method == "post":
+                context = point.get("context", {}) or {}
+                field = context.get("field", {})
+                read_only = (
+                    context.get("read_only") is True
+                    or context.get("operation_type") == "query"
+                    or (isinstance(field, dict) and field.get("read_only") is True)
+                )
                 path = urlparse(str(point.get("url", ""))).path.lower()
-                if not re.search(r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)", path):
+                read_only = read_only or bool(re.search(
+                    r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)",
+                    path,
+                ))
+                if not read_only:
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
             points.append(point)
 
         summary = {
-            "mode": "adaptive_non_destructive",
+            "mode": "adaptive_html_and_dom_canary",
             "points_discovered": len(points),
             "points_tested": 0,
             "html_injection_candidates": 0,
             "script_execution_attempted": False,
+            "script_execution_confirmed": 0,
             "stored_input_attempted": False,
+            "browser_verification_available": bool(self.context.selenium_driver and WebDriverWait),
             "read_only_post_points": sum(1 for point in points if point.get("method") == "post"),
         }
 
         for point in points[:30]:
             if self.context.remaining_scan_seconds <= 0:
                 break
+
             nonce = uuid.uuid4().hex[:16]
             marker = f"esscan-{nonce}"
-            probe = f'<esscan-canary data-esscan="{marker}"></esscan-canary>'
-            response, test_url = self._send_payload(point, probe)
+            inert_probe = f'<esscan-canary data-esscan="{marker}"></esscan-canary>'
+            response, test_url = self._send_payload(point, inert_probe)
             if not got_response(response) or not response.text:
                 continue
             summary["points_tested"] += 1
+
             soup = BeautifulSoup(response.text, "html.parser")
             element = soup.find("esscan-canary", attrs={"data-esscan": marker})
             if element is None:
                 continue
 
             summary["html_injection_candidates"] += 1
-            self.context.add_vulnerability(
-                name="Potential HTML Injection / XSS Candidate",
-                severity="Info",
-                description=(
-                    "A unique inert custom element was reflected as parsed markup. This confirms "
-                    "HTML-context interpretation, not JavaScript execution or a confirmed XSS."
-                ),
-                cwe="CWE-79",
-                remediation=(
-                    "Apply context-aware output encoding and review the template or client-side "
-                    "sink. Use an isolated test page for any later executable browser validation."
-                ),
-                evidence={
-                    "url": test_url,
-                    "method": str(point.get("method", "GET")).upper(),
-                    "parameter": point.get("param"),
-                    "input_location": point.get("input_location", "query"),
-                    "probe_kind": "inert_custom_element_canary",
-                    "marker": marker,
-                    "parsed_as_html_element": True,
-                    "script_execution_attempted": False,
-                    "stored_input_attempted": False,
-                    "candidate_only": True,
-                },
-                confidence=0.50,
-            )
+            executed = False
+            dom_nonce = uuid.uuid4().hex[:16]
+
+            # A script canary is only meaningful on a GET query reflection and
+            # only when the scanner owns a browser to observe the DOM-side effect.
+            # It writes one random attribute; it does not alert, navigate, fetch,
+            # read storage/cookies, or persist data.
+            if (
+                str(point.get("method", "get")).lower() == "get"
+                and str(point.get("input_location", "query")).lower() == "query"
+                and self.context.selenium_driver
+                and WebDriverWait
+                and self.context.remaining_scan_seconds > 0
+            ):
+                dom_probe = (
+                    '<svg xmlns="http://www.w3.org/2000/svg" '
+                    f'onload="document.documentElement.setAttribute(\\'data-esscan-xss\\',\\'{dom_nonce}\\')"></svg>'
+                )
+                dom_point = dict(point)
+                dom_point["context"] = dict(point.get("context", {}) or {})
+                dom_point["context"]["assessment_probe_kind"] = "xss_dom_canary"
+                summary["script_execution_attempted"] = True
+                dom_response, dom_test_url = self._send_payload(dom_point, dom_probe)
+                if (
+                    got_response(dom_response)
+                    and int(getattr(dom_response, "status_code", 0) or 0) < 400
+                ):
+                    executed = self._verify_dom_canary(dom_test_url, dom_nonce)
+                test_url = dom_test_url
+
+            if executed:
+                summary["script_execution_confirmed"] += 1
+                self.context.add_vulnerability(
+                    name="Reflected Cross-Site Scripting (Constrained DOM Canary Confirmed)",
+                    severity="High",
+                    description=(
+                        "A reflected SVG event handler executed in the scanner-owned browser and "
+                        "set a unique DOM attribute. The canary performed no network request, "
+                        "data access, storage access, alert, navigation, or persistent write."
+                    ),
+                    cwe="CWE-79",
+                    remediation=(
+                        "Apply context-aware output encoding for the HTML/SVG/attribute context. "
+                        "Prefer safe DOM APIs and disallow executable markup in untrusted input."
+                    ),
+                    evidence={
+                        "url": test_url,
+                        "method": "GET",
+                        "parameter": point.get("param"),
+                        "input_location": "query",
+                        "probe_kind": "scanner_dom_attribute_canary",
+                        "nonce": dom_nonce,
+                        "dom_attribute_observed": True,
+                        "execution_context": "scanner_owned_browser",
+                        "network_callback_attempted": False,
+                        "cookie_or_storage_access_attempted": False,
+                        "stored_input_attempted": False,
+                        "candidate_only": False,
+                    },
+                    confidence=0.95,
+                )
+            else:
+                self.context.add_vulnerability(
+                    name="Potential HTML Injection / XSS Candidate",
+                    severity="Info",
+                    description=(
+                        "A unique inert custom element was reflected as parsed markup. This confirms "
+                        "HTML-context interpretation, but JavaScript execution was not verified."
+                    ),
+                    cwe="CWE-79",
+                    remediation=(
+                        "Apply context-aware output encoding and review the template or client-side "
+                        "sink. Verify executable contexts with a scanner-owned browser canary."
+                    ),
+                    evidence={
+                        "url": test_url,
+                        "method": str(point.get("method", "GET")).upper(),
+                        "parameter": point.get("param"),
+                        "input_location": point.get("input_location", "query"),
+                        "probe_kind": "inert_custom_element_canary",
+                        "marker": marker,
+                        "parsed_as_html_element": True,
+                        "script_execution_attempted": bool(
+                            summary["script_execution_attempted"]
+                            and str(point.get("method", "get")).lower() == "get"
+                            and str(point.get("input_location", "query")).lower() == "query"
+                        ),
+                        "stored_input_attempted": False,
+                        "candidate_only": True,
+                    },
+                    confidence=0.50,
+                )
 
         for url in list(self.context.get_shared_data("urls_found", []) or [])[:80]:
             if self.context.remaining_scan_seconds <= 0:
@@ -154,7 +235,43 @@ class XSSModuleV5(ScannerModule):
             self._test_dom_based_xss(url)
 
         self.context.set_shared_data("xss_safe_assessment", summary)
-        self.logger.info("Adaptive XSS assessment summary: %s", summary)
+        self.logger.info("Adaptive XSS summary: %s", summary)
+
+    def _verify_dom_canary(self, url: str, nonce: str) -> bool:
+        """Observe the exact DOM-only marker in the scanner-owned Selenium browser."""
+        driver = self.context.selenium_driver
+        if not driver or not WebDriverWait:
+            return False
+        try:
+            parsed = urlparse(str(url or ""))
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                return False
+            self.context.resolve_outbound_endpoint(
+                parsed.hostname,
+                parsed.port or (443 if parsed.scheme == "https" else 80),
+                parsed.scheme,
+                "http",
+            )
+            if not self.context.consume_network_operation("browser_navigation"):
+                return False
+            driver.set_page_load_timeout(
+                max(0.05, min(20.0, self.context.remaining_scan_seconds))
+            )
+            driver.get(url)
+            WebDriverWait(
+                driver, max(0.1, min(3.0, self.context.remaining_scan_seconds))
+            ).until(
+                lambda browser: browser.execute_script(
+                    "return document.documentElement && "
+                    "document.documentElement.getAttribute('data-esscan-xss');"
+                ) == nonce
+            )
+            return True
+        except TimeoutException:
+            return False
+        except Exception as exc:
+            self.logger.debug("Constrained DOM canary verification failed: %s", exc)
+            return False
 
     def _collect_injection_points(self) -> List[Dict[str, Any]]:
         """
