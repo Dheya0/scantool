@@ -253,10 +253,16 @@ class AdaptiveBehaviorModule(ScannerModule):
         }
         if tokens.intersection(cls._STATEFUL_ROUTE_PARTS):
             return False
+        context = point.get("context", {})
+        operation_type = str(context.get("operation_type") or "").strip().lower()
+        explicitly_read_only = (
+            context.get("read_only") is True
+            or operation_type == "query"
+        )
         return bool(tokens.intersection({
             "graphql", "search", "query", "filter", "lookup", "preview",
             "validate", "calculate", "autocomplete", "suggest",
-        }) or point.get("context", {}).get("read_only") is True)
+        }) or explicitly_read_only)
 
     @classmethod
     def _is_high_risk_route(cls, url, parameter):
