@@ -28,7 +28,7 @@ class AdaptiveBehaviorModule(ScannerModule):
     MIN_ANOMALY_SCORE = 0.34
     MAX_BASELINE_NOISE = 0.30
 
-    _SAFE_METHODS = {"get", "head", "options"}
+    _SAFE_METHODS = {"get", "head", "options", "post"}
     _STATEFUL_ROUTE_PARTS = {
         "logout", "signout", "delete", "remove", "destroy", "reset",
         "transfer", "payment", "checkout", "purchase", "unsubscribe",
@@ -94,6 +94,11 @@ class AdaptiveBehaviorModule(ScannerModule):
             if method not in self._SAFE_METHODS:
                 summary["skipped_stateful"] += 1
                 continue
+            if method == "post" and not self._is_read_only_post(point):
+                summary["skipped_stateful"] += 1
+                continue
+            if method == "post":
+                point.setdefault("context", {})["assessment_read_only"] = True
 
             parameter = str(point.get("param", ""))
             location = str(point.get("input_location", "query")).lower()
@@ -233,6 +238,22 @@ class AdaptiveBehaviorModule(ScannerModule):
         self.context.set_shared_data("adaptive_behavior_summary", summary)
         self.context.set_shared_data("adaptive_reasoning_traces", reasoning_traces[:100])
         self.logger.info("Adaptive reasoning summary: %s", summary)
+
+    @classmethod
+    def _is_read_only_post(cls, point):
+        """Only treat POST as a probe channel when its route expresses read/query semantics."""
+        parsed = urlparse(str(point.get("url", "")))
+        tokens = {
+            token.casefold()
+            for token in re.split(r"[/_.\\-]+", parsed.path or "")
+            if token
+        }
+        if tokens.intersection(cls._STATEFUL_ROUTE_PARTS):
+            return False
+        return bool(tokens.intersection({
+            "graphql", "search", "query", "filter", "lookup", "preview",
+            "validate", "calculate", "autocomplete", "suggest",
+        }) or point.get("context", {}).get("read_only") is True)
 
     @classmethod
     def _is_high_risk_route(cls, url, parameter):
