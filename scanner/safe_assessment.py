@@ -24,6 +24,9 @@ _MUTATING_ROUTE_HINTS = frozenset({
 })
 
 _BLOCKED_VALUE_PATTERNS = (
+    # Explicit data-extraction query shapes are blocked, while inert parser
+    # boundary and constant-only probes remain available to assessment modules.
+    re.compile(r"(?i)\\bunion\\s+(?:all\\s+)?select\\s+(?!null\\b)[a-z_][\\w.]*"),
     # Delays, command execution, file writes and explicit data extraction.
     re.compile(r"(?i)\b(?:sleep|pg_sleep|benchmark)\s*\("),
     re.compile(r"(?i)\bwaitfor\s+delay\b"),
