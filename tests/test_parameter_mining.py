@@ -23,7 +23,10 @@ class FakeContext:
             "forms_found": [{
                 "url": self.target_url,
                 "method": "get",
-                "inputs": [{"name": "displayName", "in": "query"}],
+                "inputs": [
+                    {"name": "displayName", "in": "query"},
+                    {"name": "رقم_الحساب", "in": "query"},
+                ],
             }],
         }
         self.mode = mode
@@ -81,6 +84,7 @@ def test_candidate_names_are_derived_from_routes_and_form_vocabulary():
     assert "displayName" not in names
     assert "display_id" in names
     assert "name_role" in names
+    assert "رقم_الحساب_id" in names
 
 
 def test_reflection_only_change_is_not_treated_as_hidden_parameter():
