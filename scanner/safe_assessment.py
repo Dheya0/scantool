@@ -20,6 +20,8 @@ _BLOCKED_VALUE_PATTERNS = (
     re.compile(r"(?i)\bdbms_lock\.sleep\b"),
     re.compile(r"(?i)\b(?:xp_cmdshell|sp_oacreate|load_file)\s*\("),
     re.compile(r"(?i)\binto\s+(?:out|dump)file\b"),
+    re.compile(r"(?i)(?:php|expect|phar|zip|data)://"),
+    re.compile(r"(?i)(?:\[\$(?:ne|gt|gte|lt|lte|regex|where|exists|in|nin)\]|" + r'"\$(?:ne|gt|gte|lt|lte|regex|where|exists|in|nin)"\s*:'),
     re.compile(r"(?i)(?:;|&&|\|\|)\s*(?:id|whoami|uname|cat|curl|wget|powershell|cmd(?:\.exe)?|bash|sh)\b"),
     re.compile(r"(?i)(?:\$\(|\$\{[^}]+\})"),
     re.compile(r"(?i)<\s*script\b"),
