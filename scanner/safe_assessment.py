@@ -26,7 +26,7 @@ _MUTATING_ROUTE_HINTS = frozenset({
 _BLOCKED_VALUE_PATTERNS = (
     # Explicit data-extraction query shapes are blocked, while inert parser
     # boundary and constant-only probes remain available to assessment modules.
-    re.compile(r"(?i)\\bunion\\s+(?:all\\s+)?select\\s+(?!null\\b)[a-z_][\\w.]*"),
+    re.compile(r"(?i)\bunion\s+(?:all\s+)?select\s+(?!null\b)[a-z_][\w.]*"),
     # Delays, command execution, file writes and explicit data extraction.
     re.compile(r"(?i)\b(?:sleep|pg_sleep|benchmark)\s*\("),
     re.compile(r"(?i)\bwaitfor\s+delay\b"),
@@ -153,12 +153,6 @@ def check_safe_request(
 
     for value in values:
         decoded = unquote(str(value or ""))
-        # A tiny arithmetic expression canary is a safe way to determine whether
-        # a template engine evaluates data; broader template expressions are not.
-        arithmetic_template = bool(re.fullmatch(
-            r"\s*\{\{\s*\d{1,3}\s*[\+\-*]\s*\d{1,3}\s*\}\}\s*",
-            decoded,
-        ))
         for pattern in _BLOCKED_VALUE_PATTERNS:
             if pattern.search(decoded):
                 return False, "active_execution_or_extraction_probe"
