@@ -38,12 +38,21 @@ class RaceConditionModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Race Condition module (ethical, POST-only)...")
-        if is_safe_assessment(self.context.options):
+        options = self.context.options or {}
+        active_fixture_enabled = (
+            options.get("race_condition_active_enabled") is True
+            and options.get("race_condition_isolated_fixture") is True
+        )
+        if is_safe_assessment(options) or not active_fixture_enabled:
             self._inventory_race_review_candidates()
+            if not is_safe_assessment(options):
+                self.logger.info(
+                    "Active race testing skipped: an explicit isolated fixture and active-test opt-in are required."
+                )
             return
 
-        # Active concurrency tests remain available only in an explicitly
-        # configured isolated assessment profile, never on the default scan.
+        # State-changing concurrency probes require both an explicit opt-in and
+        # an isolated synthetic fixture, independent of the global scan mode.
         post_points = [p for p in self._collect_injection_points()
                        if str(p.get('method', '')).lower() in {'post', 'put', 'patch'}][:self.MAX_ENDPOINTS]
         if not post_points:
