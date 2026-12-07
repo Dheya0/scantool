@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
 
 
 class SQLInjectionModuleV5(ScannerModule):
@@ -90,8 +90,12 @@ class SQLInjectionModuleV5(ScannerModule):
             if self._is_sensitive_parameter(point.get("param", "")):
                 continue
             if method == "post":
-                path = urlparse(str(point.get("url", ""))).path.lower()
-                if not re.search(r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)", path):
+                point_context = point.get("context", {}) or {}
+                if not is_read_only_assessment_endpoint(
+                    point.get("url", ""),
+                    point_context,
+                    ("graphql", "search", "query", "filter", "lookup", "preview", "validate", "calculate"),
+                ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
             points.append(point)
