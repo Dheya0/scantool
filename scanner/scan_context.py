@@ -153,6 +153,28 @@ class ScanContext:
         """
         self.shared_data[key] = value
 
+    def merge_discovery_results(self, urls=None, forms=None):
+        """Atomically merge phase-2 discovery results shared by parallel modules."""
+        lock = self._scanner.vulnerability_lock
+        with lock:
+            if urls:
+                current_urls = self.shared_data.setdefault("urls_found", set())
+                if not isinstance(current_urls, set):
+                    current_urls = set(current_urls or [])
+                current_urls.update(urls)
+                self.shared_data["urls_found"] = current_urls
+            if forms:
+                current_forms = self.shared_data.setdefault("forms_found", [])
+                if not isinstance(current_forms, list):
+                    current_forms = list(current_forms or [])
+                existing = {repr(item) for item in current_forms}
+                for form in forms:
+                    marker = repr(form)
+                    if marker not in existing:
+                        current_forms.append(form)
+                        existing.add(marker)
+                self.shared_data["forms_found"] = current_forms
+
     # --- الوصول إلى الخدمات الخارجية (External Services Access) ---
 
     def get_redis_client(self) -> Optional['Redis']:

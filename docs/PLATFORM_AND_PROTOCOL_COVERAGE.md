@@ -47,8 +47,30 @@ These are indicators, not exhaustive language recognizers. A proxy may hide orig
 
 ## Known gaps to prioritize
 
-1. AsyncAPI, WSDL/WADL contract parsing and gRPC reflection inventory.
+1. gRPC reflection and protocol-aware request/response codecs for gRPC-Web, XML-RPC, JSON-RPC, CBOR, MessagePack, and Protocol Buffers.
 2. Role-aware comparison across authorized test identities and tenant contexts.
 3. Authenticated browser journeys with explicit operator-provided checkpoints.
 4. MQTT, Kafka, WebRTC, WebTransport, native mobile and desktop application surfaces.
 5. Framework-specific signals hidden by custom gateways, service meshes, and edge infrastructure.
+
+## Unified application contract inventory
+
+The post-crawl phase-3 UniversalApplicationSurfaceModule runs after all crawler modules finish and before phase-4 attack modules begin. It combines OpenAPI metadata collected during discovery with bounded same-scope GET retrieval of AsyncAPI JSON/YAML, WSDL, and WADL documents. It caps each document at 350 KB and limits candidates to 18 per scan.
+
+- **OpenAPI/Swagger:** records document version, path count, scoped endpoints, methods, and operation count from the existing API parser.
+- **AsyncAPI 2.x/3.x:** records channels, publish/subscribe actions, message names, protocol labels, and broker hosts only when the host and any nonstandard port are declared in scan scope.
+- **WSDL 1.1/2.0:** inventories SOAP binding operations or WSDL 2.0 interface operations, retaining endpoints only when they are in the authorized HTTP scope. External service addresses are discarded.
+- **WADL:** records resources and typed query/path/header inputs, plus JSON and XML request representations. JSON representation parameters become typed JSON-body points with empty baseline values; XML representations are marked for XML-aware modules. Only GET/HEAD/OPTIONS operations become ordinary discovery forms by default. An operator may explicitly list POST/PUT/PATCH/DELETE in wadl_allowed_stateful_methods; these become available to already-selected test modules, but are not executed by the inventory module itself.
+- **Advisory routing:** maps observed surfaces to candidate scanner modules, but never activates a protocol-specific active module by itself.
+
+The module never follows remote schema references, WSDL imports, XSD locations, or external WADL references. It rejects XML documents containing DTD/entity declarations and performs no broker connections, SOAP requests, WebSocket message exchanges, or state-changing API calls. All candidate requests are GET requests through the central scope and resource-budget path.
+
+## Contract-data minimization
+
+Contract metadata is persisted without URL credentials, query-string values, WADL parameter defaults, or broker URL paths. Non-sensitive query parameter names may be retained with blank values where required to preserve the documented route shape. AsyncAPI server hosts are retained only when the hostname and non-standard port are included in the declared scan scope. The parser stores operation names, parameter names, message names, and protocol metadata, not request/response message bodies.
+
+
+AsyncAPI broker ports are checked against the target's default HTTP(S) port set and the explicit scope_ports allow-list. A broker on the same hostname is not treated as authorized solely because the hostname matches.
+
+
+OpenAPI/Swagger candidate responses are validated for a supported version plus a paths object before being inventoried; a generic JSON or XML response is not classified as exposed API documentation. OpenAPI request examples/defaults for sensitive field names (password, token, authorization, email, and related identifiers) are redacted from stored request templates. The API contract reader streams responses under a 350 KB limit and closes the response on every path.

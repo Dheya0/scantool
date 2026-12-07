@@ -39,6 +39,7 @@ CORE_MODULES = [
     'LFIModule',
     'CommandInjectionModule',
     'UniversalCrawlerModule',
+    'UniversalApplicationSurfaceModule',
     'AccessControlModule',
 ]
 
@@ -61,6 +62,12 @@ def test_registry_size():
 def test_registry_loads_wave1_modules():
     for name in WAVE1_MODULES:
         assert name in modules.MODULES, f"وحدة {name} غير مسجلة!"
+
+
+def test_universal_application_surface_module_is_registered_after_crawl():
+    cls = modules.MODULES.get("UniversalApplicationSurfaceModule")
+    assert cls is not None
+    assert getattr(cls, "PHASE", None) == 3
 
 
 def test_passive_technology_fingerprint_module_is_registered():

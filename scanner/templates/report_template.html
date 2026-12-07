@@ -161,6 +161,96 @@
             </tbody>
         </table>
     </section>
+    {% set application_surface = results.context.get('universal_application_surface', {}) %}
+    {% set surface_summary = application_surface.get('summary', {}) %}
+    {% set surface_routing = application_surface.get('routing_plan', {}) %}
+    {% if application_surface %}
+    <section id="application-surface">
+        <h2 class="section-title">
+            1.2 {% if lang == 'ar' %}خريطة واجهات التطبيق والعقود{% else %}Application Surface and Contract Map{% endif %}
+        </h2>
+        <p class="workflow-note">
+            {% if lang == 'ar' %}
+            هذا جرد للعقود والواجهات المرصودة. خطة التوجيه توصيات للوحدات؛ لا تُفعّل وحدات الاختبار النشطة تلقائياً.
+            {% else %}
+            This is an inventory of observed contracts and interfaces. Routing entries are recommendations; active test modules are not automatically enabled.
+            {% endif %}
+        </p>
+        <div class="summary-grid">
+            <div class="summary-card"><div class="value">{{ surface_summary.get('openapi_documents', 0) }}</div><div class="label">OpenAPI</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('asyncapi_documents', 0) }}</div><div class="label">AsyncAPI</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('wsdl_documents', 0) }}</div><div class="label">WSDL / SOAP</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('wadl_documents', 0) }}</div><div class="label">WADL</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('asyncapi_channels', 0) }}</div><div class="label">{% if lang == 'ar' %}قنوات الرسائل{% else %}Message channels{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('wadl_safe_read_operations', 0) }}</div><div class="label">{% if lang == 'ar' %}عمليات WADL للقراءة{% else %}WADL read operations{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('wadl_stateful_operations_enabled_by_operator', 0) }}</div><div class="label">{% if lang == 'ar' %}عمليات WADL المصرح بها{% else %}Operator-allowed WADL operations{% endif %}</div></div>
+            <div class="summary-card"><div class="value">{{ surface_summary.get('wadl_state_changing_operations_held_back', 0) }}</div><div class="label">{% if lang == 'ar' %}عمليات WADL المؤجلة{% else %}WADL operations held back{% endif %}</div></div>
+        </div>
+        {% set surface_contracts = application_surface.get('contracts', {}) %}
+        {% if surface_contracts.get('openapi') or surface_contracts.get('asyncapi') or surface_contracts.get('wsdl') or surface_contracts.get('wadl') %}
+        <h3>{% if lang == 'ar' %}العقود المكتشفة{% else %}Discovered contracts{% endif %}</h3>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}النوع{% else %}Type{% endif %}</th>
+                <th>{% if lang == 'ar' %}المستند{% else %}Document{% endif %}</th>
+                <th>{% if lang == 'ar' %}الإصدار{% else %}Version{% endif %}</th>
+                <th>{% if lang == 'ar' %}عمليات/قنوات{% else %}Operations / channels{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for contract in surface_contracts.get('openapi', []) %}
+                <tr><td>OpenAPI</td><td>{{ contract.document_url }}</td><td>{{ contract.version }}</td><td>{{ contract.operation_count }}</td></tr>
+            {% endfor %}
+            {% for contract in surface_contracts.get('asyncapi', []) %}
+                <tr><td>AsyncAPI</td><td>{{ contract.document_url }}</td><td>{{ contract.version }}</td><td>{{ contract.channel_count }}</td></tr>
+            {% endfor %}
+            {% for contract in surface_contracts.get('wsdl', []) %}
+                <tr><td>WSDL</td><td>{{ contract.document_url }}</td><td>{{ contract.get('wsdl_version', '—') }}</td><td>{{ contract.operation_count }}</td></tr>
+            {% endfor %}
+            {% for contract in surface_contracts.get('wadl', []) %}
+                <tr><td>WADL</td><td>{{ contract.document_url }}</td><td>—</td><td>{{ contract.operation_count }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        {% if surface_routing.get('detected_protocols') %}
+        <h3>{% if lang == 'ar' %}البروتوكولات المرصودة{% else %}Detected protocols{% endif %}</h3>
+        <p class="evidence-box">{{ surface_routing.detected_protocols|join(', ') }}</p>
+        {% endif %}
+        {% if surface_routing.get('routes') %}
+        <h3>{% if lang == 'ar' %}خطة توجيه وحدات الفحص{% else %}Scanner routing recommendations{% endif %}</h3>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}السطح{% else %}Surface{% endif %}</th>
+                <th>{% if lang == 'ar' %}الوحدات المقترحة{% else %}Recommended modules{% endif %}</th>
+                <th>{% if lang == 'ar' %}سياسة التنفيذ{% else %}Execution policy{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for route in surface_routing.routes %}
+                <tr>
+                    <td>{{ route.surface }}</td>
+                    <td>{{ route.recommended_modules|join(', ') if route.recommended_modules else '—' }}</td>
+                    <td>{{ route.execution_policy }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        {% if surface_routing.get('coverage_gaps') %}
+        <h3>{% if lang == 'ar' %}فجوات التغطية المعروفة{% else %}Known coverage gaps{% endif %}</h3>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}السطح{% else %}Surface{% endif %}</th>
+                <th>{% if lang == 'ar' %}الحالة{% else %}Status{% endif %}</th>
+                <th>{% if lang == 'ar' %}التفسير{% else %}Details{% endif %}</th>
+            </tr></thead>
+            <tbody>
+            {% for gap in surface_routing.coverage_gaps %}
+                <tr><td>{{ gap.surface }}</td><td>{{ gap.status }}</td><td>{{ gap.reason }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+    </section>
     {% endif %}
 
     <div class="page-break"></div>

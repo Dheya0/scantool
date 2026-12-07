@@ -731,6 +731,15 @@ class EthicalSecurityScannerV7:
                     active_modules.append(adaptive_cls)
                     self.logger.info("AdaptiveBehaviorModule enabled for bounded response-differential discovery.")
 
+            # Run the unified contract mapper after all crawlers finish phase 3 and
+            # before any phase-4 attack module is allowed to start.
+            surface_cls = all_classes.get("UniversalApplicationSurfaceModule")
+            surface_requested = bool(self.options.get("universal_surface_discovery", True))
+            if surface_cls is not None and surface_cls in active_modules:
+                surface_requested = True
+                active_modules = [cls for cls in active_modules if cls is not surface_cls]
+            post_crawl_modules = [surface_cls] if surface_cls is not None and surface_requested else []
+
             # Reconstruct passive browser/API sequences after all detection phases.
             if self.options.get("browser_workflow_analysis", True):
                 workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
@@ -746,7 +755,7 @@ class EthicalSecurityScannerV7:
                     continue
                 phases[phase].append(cls)
 
-            self._module_total = sum(len(items) for items in phases.values())
+            self._module_total = sum(len(items) for items in phases.values()) + len(post_crawl_modules)
             if redis_client:
                 redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
 
@@ -782,10 +791,15 @@ class EthicalSecurityScannerV7:
                         phases[phase_number],
                         phase_name,
                         5 + int(85 * (
-                            sum(len(items) for number, items in phases.items() if number < phase_number)
-                            / max(self._module_total, 1)
+                            (
+                                sum(len(items) for number, items in phases.items() if number < phase_number)
+                                + (len(post_crawl_modules) if phase_number > 3 else 0)
+                            ) / max(self._module_total, 1)
                         )),
                     )
+                    if phase_number == 3 and not self._check_if_aborted():
+                        for post_module in post_crawl_modules:
+                            self._execute_module(post_module)
                     # Snapshot only after every module in this phase has reached a terminal state.
                     self._snapshot_results()
                     if self._cancel_event.is_set():
