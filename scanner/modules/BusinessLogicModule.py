@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class BusinessLogicModule(ScannerModule):
@@ -33,6 +34,9 @@ class BusinessLogicModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Business Logic Analysis module...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_workflows_without_execution()
+            return
 
         # [فحص 2026-12 — نتيجة C7] المسار الصحيح: جذر المشروع (options['project_root']
         # يضبطه المحرك) — كان يحسب scanner/workflows غير الموجود فيتخطى كل الاختبارات.
@@ -50,6 +54,53 @@ class BusinessLogicModule(ScannerModule):
                 self._execute_workflow(filepath)
 
         self.logger.info("Business Logic Analysis module finished.")
+
+
+    def _inventory_workflows_without_execution(self):
+        """Read local workflow definitions but never replay steps or mutations."""
+        workflow_dir = self.context.options.get("workflow_dir") or os.path.join(
+            self.context.options.get("project_root", os.getcwd()), "workflows"
+        )
+        inventory = []
+        if os.path.isdir(workflow_dir):
+            for filename in sorted(os.listdir(workflow_dir)):
+                if not filename.endswith(".json"):
+                    continue
+                filepath = os.path.join(workflow_dir, filename)
+                try:
+                    with open(filepath, "r", encoding="utf-8") as stream:
+                        workflow = json.load(stream)
+                except (OSError, json.JSONDecodeError):
+                    continue
+
+                method_set = set()
+                step_groups = [workflow.get("auth_flow", {})]
+                steps = workflow.get("steps", [])
+                if isinstance(steps, list):
+                    step_groups.extend(steps)
+                for group in step_groups:
+                    if not isinstance(group, dict):
+                        continue
+                    group_steps = group.get("steps", []) if "steps" in group else [group]
+                    for step in group_steps:
+                        if not isinstance(step, dict):
+                            continue
+                        request = step.get("request", {})
+                        if isinstance(request, dict):
+                            method_set.add(str(request.get("method", "GET")).upper())
+
+                inventory.append({
+                    "workflow_file": filename,
+                    "declared_methods": sorted(method_set),
+                    "contains_state_changing_steps": bool(method_set - {"GET", "HEAD", "OPTIONS"}),
+                    "executed": False,
+                })
+
+        self.context.set_shared_data("business_logic_workflow_inventory", inventory)
+        self.logger.info(
+            "Non-destructive business logic inventory completed: %s workflow(s) inspected; none executed.",
+            len(inventory),
+        )
 
     def _execute_workflow(self, filepath: str):
         try:
