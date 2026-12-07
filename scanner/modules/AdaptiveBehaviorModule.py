@@ -360,12 +360,18 @@ class AdaptiveBehaviorModule(ScannerModule):
     def _raw_baseline_value(self, point):
         context = point.get("context", {})
         if point.get("input_location") == "body" and point.get("body_kind") == "json":
-            path = context.get("json_path") or point.get("json_path") or []
-            value = self._get_nested_value(context.get("body_template", {}), path)
-            if value != "":
-                return value
             field = context.get("field", {})
-            return field.get("value", "") if isinstance(field, dict) else ""
+            field = field if isinstance(field, dict) else {}
+            path = (
+                context.get("json_path")
+                or field.get("json_path")
+                or point.get("json_path")
+                or [point.get("param")]
+            )
+            value = self._get_nested_value(context.get("body_template", {}), path)
+            if value == "":
+                value = field.get("value", "")
+            return value
         return self._baseline_value(point)
 
     @staticmethod
