@@ -4,6 +4,7 @@ import logging
 import re
 
 from scanner.modules.SQLInjectionModuleV5 import SQLInjectionModuleV5
+from scanner.finding_quality import assess_evidence
 
 
 class FakeResponse:
@@ -86,6 +87,7 @@ def test_boolean_pair_requires_baseline_similarity_and_repeatable_false_branch()
     assert finding["evidence"]["data_extraction_attempted"] is False
     assert finding["evidence"]["time_delay_attempted"] is False
     assert finding["evidence"]["state_change_attempted"] is False
+    assert assess_evidence(finding["evidence"])["level"] == "differential_response"
 
 
 def test_boolean_pair_rejects_unstable_or_non_differential_responses():
