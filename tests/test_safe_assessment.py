@@ -11,11 +11,34 @@ def test_non_destructive_is_default_and_unknown_mode_fails_closed_in_factory():
     assert is_safe_assessment({"assessment_mode": "unknown"}) is False
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT"])
-def test_state_changing_methods_are_blocked(method):
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE", "TRACE", "CONNECT"])
+def test_stateful_or_unneeded_methods_are_blocked(method):
     allowed, reason = check_safe_request(method, "https://app.example.test/api/item", {})
     assert allowed is False
-    assert reason == "state_changing_http_method"
+    assert reason == "unsupported_or_stateful_http_method"
+
+
+def test_read_only_post_is_allowed_for_search_and_graphql():
+    assert check_safe_request(
+        "POST", "https://app.example.test/api/search",
+        {"json": {"query": "hello"}},
+    )[0]
+    assert check_safe_request(
+        "POST", "https://app.example.test/graphql",
+        {"json": {"query": "{ __typename }"}},
+    )[0]
+    assert check_safe_request(
+        "POST", "https://app.example.test/api/records",
+        {"json": {"query": "{ records { id } }"}},
+        assessment_read_only=True,
+    )[0]
+    allowed, reason = check_safe_request(
+        "POST", "https://app.example.test/account/update",
+        {"json": {"display_name": "alice"}},
+        assessment_read_only=True,
+    )
+    assert allowed is False
+    assert reason == "post_requires_read_only_contract"
 
 
 @pytest.mark.parametrize(
@@ -26,7 +49,7 @@ def test_state_changing_methods_are_blocked(method):
         "https://app.example.test/search?q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E",
         "https://app.example.test/search?q=..%2F..%2Fetc%2Fpasswd",
         "https://app.example.test/search?q=%7B%7B7*7%7D%7D",
-        "https://app.example.test/search?q=localhost",
+        "https://app.example.test/search?q=http%3A%2F%2Flocalhost%2F",
         "https://app.example.test/search?q=http%3A%2F%2F127.0.0.1%2F",
     ],
 )
@@ -54,3 +77,11 @@ def test_url_parameter_cannot_turn_the_scanner_into_an_internal_network_probe():
     )
     assert allowed is False
     assert reason == "internal_or_special_destination_probe"
+
+
+
+def test_ordinary_text_is_not_mistaken_for_a_network_destination():
+    allowed, _reason = check_safe_request(
+        "GET", "https://app.example.test/search", {"params": {"q": "localhost is a word"}}
+    )
+    assert allowed is True
