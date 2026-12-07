@@ -169,6 +169,16 @@ def _valid_xxe_oast_probe(body: str, expected_host: str) -> bool:
     return True
 
 
+def _xss_dom_canary_nonce(value: str) -> str | None:
+    """Accept one exact DOM-attribute canary; reject arbitrary event-handler code."""
+    candidate = unquote(str(value or "")).strip()
+    match = re.fullmatch(
+        r"""(?is)<svg\s+xmlns="http://www\.w3\.org/2000/svg"\s+onload="document\.documentElement\.setAttribute\('data-esscan-xss','([a-f0-9]{16})'\)"></svg>""",
+        candidate,
+    )
+    return match.group(1) if match else None
+
+
 def check_safe_request(
     method: str,
     url: str,
@@ -192,6 +202,10 @@ def check_safe_request(
 
     values = []
     xxe_oast_allowed = False
+    xss_canary_nonce = None
+    if assessment_probe_kind == "xss_dom_canary":
+        if method != "GET" or _is_mutating_route(url):
+            return False, "xss_dom_canary_requires_read_only_get"
     if assessment_probe_kind == "xxe_oast":
         if method != "POST":
             return False, "xxe_oast_requires_post"
@@ -218,10 +232,25 @@ def check_safe_request(
         if key in kwargs:
             values.extend(_flatten(kwargs.get(key)))
 
+    if assessment_probe_kind == "xss_dom_canary":
+        canary_values = [
+            _xss_dom_canary_nonce(value)
+            for value in values
+        ]
+        xss_canary_nonce = next((nonce for nonce in canary_values if nonce), None)
+        if not xss_canary_nonce:
+            return False, "invalid_xss_dom_canary"
+
     for value in values:
         decoded = unquote(str(value or ""))
         for pattern in _BLOCKED_VALUE_PATTERNS:
             if xxe_oast_allowed and pattern.pattern == r"(?i)<!\s*(?:DOCTYPE|ENTITY)\b":
+                continue
+            if (
+                xss_canary_nonce
+                and pattern.pattern == r"(?i)\bon(?:error|load|click|mouseover|focus|input|submit)\s*="
+                and _xss_dom_canary_nonce(decoded) == xss_canary_nonce
+            ):
                 continue
             if pattern.search(decoded):
                 return False, "active_execution_or_extraction_probe"
