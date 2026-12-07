@@ -74,27 +74,38 @@ class XSSModuleV5(ScannerModule):
 
 
     def _run_non_destructive_checks(self):
-        """Use a unique inert HTML canary; never execute JavaScript or store input."""
-        points = [
-            point for point in self._collect_injection_points()
-            if str(point.get("method", "get")).lower() == "get"
-            and str(point.get("input_location", "query")).lower() == "query"
-            and point.get("type") != "header"
-            and not re.search(
+        """Use inert HTML canaries over GET and explicitly read-only query POST routes."""
+        points = []
+        for point in self._collect_injection_points():
+            method = str(point.get("method", "get")).lower()
+            location = str(point.get("input_location", "query")).lower()
+            if method not in {"get", "post"} or location not in {"query", "body"}:
+                continue
+            if point.get("type") == "header":
+                continue
+            if re.search(
                 r"(?i)password|passwd|secret|token|session|auth|csrf|api.?key|command|shell|exec",
                 str(point.get("param", "")),
-            )
-        ]
+            ):
+                continue
+            if method == "post":
+                path = urlparse(str(point.get("url", ""))).path.lower()
+                if not re.search(r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)", path):
+                    continue
+                point.setdefault("context", {})["assessment_read_only"] = True
+            points.append(point)
+
         summary = {
-            "mode": "non_destructive",
+            "mode": "adaptive_non_destructive",
             "points_discovered": len(points),
             "points_tested": 0,
             "html_injection_candidates": 0,
             "script_execution_attempted": False,
             "stored_input_attempted": False,
+            "read_only_post_points": sum(1 for point in points if point.get("method") == "post"),
         }
 
-        for point in points[:20]:
+        for point in points[:30]:
             if self.context.remaining_scan_seconds <= 0:
                 break
             nonce = uuid.uuid4().hex[:16]
@@ -124,8 +135,9 @@ class XSSModuleV5(ScannerModule):
                 ),
                 evidence={
                     "url": test_url,
+                    "method": str(point.get("method", "GET")).upper(),
                     "parameter": point.get("param"),
-                    "input_location": "query",
+                    "input_location": point.get("input_location", "query"),
                     "probe_kind": "inert_custom_element_canary",
                     "marker": marker,
                     "parsed_as_html_element": True,
@@ -142,7 +154,7 @@ class XSSModuleV5(ScannerModule):
             self._test_dom_based_xss(url)
 
         self.context.set_shared_data("xss_safe_assessment", summary)
-        self.logger.info("Non-destructive XSS assessment summary: %s", summary)
+        self.logger.info("Adaptive XSS assessment summary: %s", summary)
 
     def _collect_injection_points(self) -> List[Dict[str, Any]]:
         """
