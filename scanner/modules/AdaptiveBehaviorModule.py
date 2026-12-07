@@ -31,7 +31,7 @@ class AdaptiveBehaviorModule(ScannerModule):
     _SAFE_METHODS = {"get", "head", "options", "post"}
     _STATEFUL_ROUTE_PARTS = {
         "logout", "signout", "delete", "remove", "destroy", "reset",
-        "transfer", "payment", "checkout", "purchase", "unsubscribe",
+        "transfer", "checkout", "purchase", "unsubscribe",
         "revoke", "confirm", "submit", "create", "update", "upload",
     }
     _SENSITIVE_PARTS = (
@@ -273,11 +273,15 @@ class AdaptiveBehaviorModule(ScannerModule):
         }
         if tokens.intersection(cls._STATEFUL_ROUTE_PARTS):
             return False
-        context = point.get("context", {})
-        operation_type = str(context.get("operation_type") or "").strip().lower()
+        context = point.get("context", {}) or {}
+        operation_type = str(
+            context.get("operation_type") or context.get("graphql_operation") or ""
+        ).strip().casefold()
+        if operation_type in {"mutation", "subscription", "write", "stateful", "action"}:
+            return False
         explicitly_read_only = (
             context.get("read_only") is True
-            or operation_type == "query"
+            or operation_type in {"query", "read", "read_only", "readonly"}
         )
         return bool(tokens.intersection({
             "graphql", "search", "query", "filter", "lookup", "preview",
