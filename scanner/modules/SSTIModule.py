@@ -8,7 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
 
 
 class SSTIModule(ScannerModule):
@@ -72,13 +72,12 @@ class SSTIModule(ScannerModule):
             return True
         if method != "post":
             return False
-        path = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
-            str(point.get("url", ""))
-        ).path.lower()
-        return bool(re.search(
-            r"/(?:search|query|filter|lookup|preview|validate|calculate)(?:/|$)",
-            path,
-        ))
+        context = point.get("context", {}) or {}
+        return is_read_only_assessment_endpoint(
+            point.get("url", ""),
+            context,
+            ("search", "query", "filter", "lookup", "preview", "validate", "calculate"),
+        )
 
     def _run_adaptive_math_checks(self):
         """Prove template evaluation with harmless arithmetic; do not attempt RCE."""
