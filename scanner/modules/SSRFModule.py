@@ -110,8 +110,11 @@ class SSRFModule(ScannerModule):
             if method_name not in {"get", "post"}:
                 continue
             if method_name == "post":
-                # URL-fetch inputs are treated as read-only validation operations.
-                # The request still remains in the approved target scope.
+                field = (point.get("context", {}) or {}).get("field", {})
+                field_read_only = isinstance(field, dict) and field.get("read_only") is True
+                if not field_read_only and not self._is_read_only_fetch_route(point.get("url", "")):
+                    inventory[-1]["skip_reason"] = "POST endpoint lacks a read-only query/preview contract"
+                    continue
                 point.setdefault("context", {})["assessment_read_only"] = True
 
             interaction_id, host = manager.generate_payload_url(
@@ -161,6 +164,25 @@ class SSRFModule(ScannerModule):
             len(inventory), callback_enabled,
         )
 
+    @staticmethod
+    def _is_read_only_fetch_route(url: str) -> bool:
+        parsed = urlparse(str(url or ""))
+        tokens = {
+            token.casefold()
+            for token in re.split(r"[/_.\-]+", parsed.path or "")
+            if token
+        }
+        mutating = {
+            "create", "update", "delete", "remove", "destroy", "transfer",
+            "payment", "checkout", "purchase", "upload", "submit", "confirm",
+            "save", "set", "register",
+        }
+        read_only = {
+            "search", "query", "filter", "lookup", "preview", "validate",
+            "resolve", "fetch", "download", "parse", "analyze", "render",
+        }
+        return bool(tokens.intersection(read_only)) and not bool(tokens.intersection(mutating))
+
     def _collect_ssrf_points(self) -> List[Dict[str, Any]]:
         """Use the shared typed input map so query, form and JSON locations remain accurate."""
         points = []
@@ -171,7 +193,25 @@ class SSRFModule(ScannerModule):
             description = (
                 str(field.get("description", "")) if isinstance(field, dict) else ""
             )
-            if not self.url_like_params.search(name) and not self.url_like_params.search(description):
+            schema_type = (
+                str(field.get("type", "")).lower() if isinstance(field, dict) else ""
+            )
+            schema_format = (
+                str(field.get("format", "")).lower() if isinstance(field, dict) else ""
+            )
+            value_hint = (
+                str(field.get("value", "")) if isinstance(field, dict) else ""
+            )
+            url_schema = (
+                schema_type in {"url", "uri"}
+                or schema_format in {"uri", "url", "uri-reference"}
+                or bool(re.match(r"(?i)^https?://", value_hint.strip()))
+            )
+            if (
+                not url_schema
+                and not self.url_like_params.search(name)
+                and not self.url_like_params.search(description)
+            ):
                 continue
             method = str(point.get("method", "get")).lower()
             location = str(point.get("input_location", "query")).lower()
