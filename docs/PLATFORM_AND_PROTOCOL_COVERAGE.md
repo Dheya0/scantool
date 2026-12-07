@@ -74,3 +74,15 @@ AsyncAPI broker ports are checked against the target's default HTTP(S) port set 
 
 
 OpenAPI/Swagger candidate responses are validated for a supported version plus a paths object before being inventoried; a generic JSON or XML response is not classified as exposed API documentation. OpenAPI request examples/defaults for sensitive field names (password, token, authorization, email, and related identifiers) are redacted from stored request templates. The API contract reader streams responses under a 350 KB limit and closes the response on every path.
+
+
+## Inventory-first protocol adapter engine
+
+The scanner now has a registry-backed adapter contract in scanner/protocol_adapters.py. Each adapter exposes metadata inspection, a non-executing review plan, a capability description, and an execution method that is denied by default. The engine currently includes parsers for JSON-RPC 2.0 and XML-RPC. It stores method identifiers, message direction, parameter names/types, and selected structural metadata only; it does not retain request IDs, parameter values, result bodies, fault text, or raw messages.
+
+- JSON-RPC parsing is bounded to 256 KB and 100 batch members. It distinguishes requests, notifications, success/error responses, and parameter shape. Sensitive parameter names and values are excluded.
+- XML-RPC parsing is bounded to 256 KB and 8,000 XML nodes. It rejects DTD/entity declarations and retains method names and parameter types only; fault values are never stored.
+- Both adapters generate advisory review plans, not active probes. execute() raises PermissionError; no RPC methods are invoked, replayed, or fuzzed.
+- Parser availability does not imply active protocol coverage. Any future active adapter must be separately implemented with scope validation, operator selection, request budgets, and explicit state-change controls.
+
+The unified surface router now distinguishes a parser being available from an active testing adapter being available. gRPC, gRPC-Web, CBOR, MessagePack, Protocol Buffers, and the messaging brokers remain inventory-only gaps.

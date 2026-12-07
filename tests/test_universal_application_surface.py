@@ -591,3 +591,24 @@ def test_wadl_xml_representation_is_marked_as_xml_without_retaining_values():
     assert forms[0]["body_content_type"] == "application/xml"
     assert all(item.get("value") == "" for item in forms[0]["inputs"])
     assert "secret-xml-default" not in repr(forms[0])
+
+
+def test_protocol_router_reports_inventory_parsers_without_enabling_active_checks():
+    context = FakeContext()
+    context.shared["technology_inventory"]["technologies"] = {
+        "JSON-RPC": {"name": "JSON-RPC"},
+        "XML-RPC": {"name": "XML-RPC"},
+        "gRPC": {"name": "gRPC"},
+    }
+    routing = _module(context)._routing_plan({"asyncapi": [], "wsdl": [], "wadl": [], "openapi": []})
+    routes = {item["surface"]: item for item in routing["routes"]}
+    assert routes["json-rpc"]["protocol_adapter"]["status"] == "inventory_parser_available"
+    assert routes["xml-rpc"]["protocol_adapter"]["active_execution_enabled"] is False
+    assert routes["json-rpc"]["execution_policy"] == "metadata_parser_available_active_execution_disabled"
+    assert routes["grpc"]["protocol_adapter"]["status"] == "no_dedicated_inventory_adapter"
+    assert routing["active_modules_auto_enabled"] == []
+    assert any(
+        item["surface"] == "json-rpc"
+        and item["status"] == "metadata_parser_available_active_testing_not_implemented"
+        for item in routing["coverage_gaps"]
+    )

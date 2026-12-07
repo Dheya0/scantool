@@ -16,6 +16,7 @@ except ImportError:
     yaml = None
 
 from ..base_module import ScannerModule, got_response
+from ..protocol_adapters import describe_protocol_adapter
 
 
 class UniversalApplicationSurfaceModule(ScannerModule):
@@ -824,10 +825,16 @@ class UniversalApplicationSurfaceModule(ScannerModule):
                 "execution_policy": "inventory_only_requires_protocol_adapter_review",
             })
         for protocol in sorted(protocols.intersection({"grpc", "grpc-web", "xml-rpc", "json-rpc", "cbor", "msgpack", "protobuf"})):
+            adapter = describe_protocol_adapter(protocol)
             routes.append({
                 "surface": protocol,
                 "recommended_modules": [],
-                "execution_policy": "inventory_only_no_dedicated_protocol_adapter",
+                "protocol_adapter": adapter,
+                "execution_policy": (
+                    "metadata_parser_available_active_execution_disabled"
+                    if adapter.get("status") == "inventory_parser_available"
+                    else "inventory_only_no_dedicated_protocol_adapter"
+                ),
             })
         for protocol in sorted(protocols.intersection({"ws", "wss", "websocket"})):
             routes.append({
@@ -865,11 +872,19 @@ class UniversalApplicationSurfaceModule(ScannerModule):
                 "reason": "A dedicated WSDL 2.0 binding adapter is not implemented.",
             })
         for protocol in sorted(protocols.intersection({"grpc", "grpc-web", "xml-rpc", "json-rpc", "cbor", "msgpack", "protobuf"})):
-            gaps.append({
-                "surface": protocol,
-                "status": "content_type_or_contract_inventory_only",
-                "reason": "A dedicated protocol-aware encoder, decoder, and test adapter is not implemented.",
-            })
+            adapter = describe_protocol_adapter(protocol)
+            if adapter.get("status") == "inventory_parser_available":
+                gaps.append({
+                    "surface": protocol,
+                    "status": "metadata_parser_available_active_testing_not_implemented",
+                    "reason": "Message metadata can be parsed safely, but no active protocol test adapter is enabled.",
+                })
+            else:
+                gaps.append({
+                    "surface": protocol,
+                    "status": "content_type_or_contract_inventory_only",
+                    "reason": "A dedicated protocol-aware encoder, decoder, and test adapter is not implemented.",
+                })
         return {
             "detected_protocols": sorted(protocols),
             "routes": routes,
