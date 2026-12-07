@@ -260,19 +260,28 @@ class ScannerModule:
         else:
             raise TypeError("JSON path target is not a container")
 
-    def _baseline_value(self, point: dict) -> str:
-        """Return the captured baseline value for a specific typed input point."""
+    def _baseline_value(self, point: dict) -> Any:
+        """Return the original value and primitive type for a specific input point."""
         context = point.get("context", {})
         location = point.get("input_location", "query")
         if location == "query":
             value = context.get("params", {}).get(point["param"], [""])
             return value[0] if isinstance(value, list) and value else value
         if location == "body" and point.get("body_kind") == "json":
-            path = context.get("json_path") or point.get("json_path") or []
+            field = context.get("field", {})
+            field = field if isinstance(field, dict) else {}
+            path = (
+                context.get("json_path")
+                or field.get("json_path")
+                or point.get("json_path")
+                or [point.get("param")]
+            )
             value = self._get_nested_value(context.get("body_template", {}), path)
             if value == "":
-                value = context.get("field", {}).get("value", "")
-            return "" if value is None else str(value)
+                value = field.get("value", "")
+            # Preserve JSON null, booleans, numbers, arrays and objects. Converting
+            # everything to text hides type-confusion behavior and changes baselines.
+            return value
         field = context.get("field", {})
         if isinstance(field, dict):
             value = field.get("value", "")
