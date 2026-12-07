@@ -6,8 +6,8 @@ from scanner.modules.RaceConditionModule import RaceConditionModule
 
 
 class FakeContext:
-    def __init__(self, points):
-        self.options = {}
+    def __init__(self, points, options=None):
+        self.options = options or {}
         self.remaining_scan_seconds = 60
         self.points = points
         self.shared = {}
@@ -158,4 +158,50 @@ def test_inventory_includes_legacy_state_changing_get_routes_without_calling_the
     assert candidates[0]["method"] == "GET"
     assert "route_action:redeem" in candidates[0]["stateful_signals"]
     assert candidates[0]["race_requests_sent"] is False
+    assert context.requests == []
+
+
+
+def test_active_scan_mode_still_requires_both_race_fixture_flags():
+    context = FakeContext(
+        [{
+            "url": "https://app.example.test/api/v1/orders/create",
+            "method": "post",
+            "param": "quantity",
+            "context": {
+                "operation_type": "mutation",
+                "inputs": [{"name": "quantity"}],
+            },
+        }],
+        options={"assessment_mode": "active", "race_condition_active_enabled": True},
+    )
+    module = _module(context)
+
+    module.run()
+
+    assert context.shared["race_condition_adaptive_summary"]["state_change_attempted"] is False
+    assert context.requests == []
+
+
+def test_race_burst_requires_explicit_isolated_fixture_and_active_opt_in():
+    context = FakeContext(
+        [{
+            "url": "https://app.example.test/api/v1/orders/create",
+            "method": "post",
+            "param": "quantity",
+            "context": {"operation_type": "mutation"},
+        }],
+        options={
+            "assessment_mode": "active",
+            "race_condition_active_enabled": True,
+            "race_condition_isolated_fixture": True,
+        },
+    )
+    module = _module(context)
+    triggered = []
+    module._test_race_point = lambda point: triggered.append(point)
+
+    module.run()
+
+    assert len(triggered) == 1
     assert context.requests == []
