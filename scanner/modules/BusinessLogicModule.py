@@ -56,12 +56,61 @@ class BusinessLogicModule(ScannerModule):
         self.logger.info("Business Logic Analysis module finished.")
 
 
+    @staticmethod
+    def _workflow_request_steps(workflow):
+        """Flatten the workflow's request steps without executing them."""
+        groups = []
+        auth = workflow.get("auth_flow", {})
+        if isinstance(auth, dict):
+            groups.extend(auth.get("steps", []) or [])
+        groups.extend(workflow.get("steps", []) or [])
+        return [step for step in groups if isinstance(step, dict) and isinstance(step.get("request"), dict)]
+
+    @classmethod
+    def _workflow_field_names(cls, value, depth=0):
+        if depth > 6:
+            return set()
+        names = set()
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if isinstance(key, str):
+                    names.add(key.casefold())
+                names.update(cls._workflow_field_names(nested, depth + 1))
+        elif isinstance(value, list):
+            for nested in value[:40]:
+                names.update(cls._workflow_field_names(nested, depth + 1))
+        return names
+
     def _inventory_workflows_without_execution(self):
-        """Read local workflow definitions but never replay steps or mutations."""
+        """Infer business invariants from workflow definitions without replaying transactions."""
         workflow_dir = self.context.options.get("workflow_dir") or os.path.join(
             self.context.options.get("project_root", os.getcwd()), "workflows"
         )
         inventory = []
+        findings = []
+
+        sensitive_value_keys = {
+            "password", "passwd", "secret", "token", "authorization",
+            "cookie", "session", "jwt", "api_key", "apikey",
+        }
+        invariant_rules = {
+            "price_and_amount_integrity": re.compile(
+                r"(?i)(?:^|_)(?:price|amount|total|subtotal|fee|balance|credit|debit)(?:$|_)"
+            ),
+            "quantity_and_inventory": re.compile(
+                r"(?i)(?:^|_)(?:quantity|qty|stock|inventory|units)(?:$|_)"
+            ),
+            "object_ownership_and_authorization": re.compile(
+                r"(?i)(?:^|_)(?:user|owner|account|cart|order|invoice|profile|tenant|resource)(?:_?id)?(?:$|_)"
+            ),
+            "coupon_and_discount_rules": re.compile(
+                r"(?i)(?:^|_)(?:coupon|promo|discount|voucher|reward)(?:_?code)?(?:$|_)"
+            ),
+            "workflow_state_transitions": re.compile(
+                r"(?i)(?:^|_)(?:status|state|stage|transaction|payment|confirm|approve|cancel)(?:$|_)"
+            ),
+        }
+
         if os.path.isdir(workflow_dir):
             for filename in sorted(os.listdir(workflow_dir)):
                 if not filename.endswith(".json"):
@@ -72,34 +121,148 @@ class BusinessLogicModule(ScannerModule):
                         workflow = json.load(stream)
                 except (OSError, json.JSONDecodeError):
                     continue
+                if not isinstance(workflow, dict):
+                    continue
 
-                method_set = set()
-                step_groups = [workflow.get("auth_flow", {})]
-                steps = workflow.get("steps", [])
-                if isinstance(steps, list):
-                    step_groups.extend(steps)
-                for group in step_groups:
-                    if not isinstance(group, dict):
+                steps = self._workflow_request_steps(workflow)
+                methods = set()
+                endpoint_inventory = []
+                field_names = set()
+                stateful_reasons = []
+                for step in steps:
+                    request = step.get("request", {})
+                    method = str(request.get("method", "GET")).upper()
+                    route = str(request.get("path", "/"))
+                    methods.add(method)
+                    parsed_route = urljoin(self.context.target_url, route)
+                    route_path = urlparse(parsed_route).path
+                    endpoint_inventory.append({
+                        "step_id": str(step.get("step_id", "")),
+                        "method": method,
+                        "path": route_path,
+                    })
+                    field_names.update(self._workflow_field_names({
+                        "json_body": request.get("json_body", {}),
+                        "data": request.get("data", {}),
+                        "params": request.get("params", {}),
+                    }))
+                    if method not in {"GET", "HEAD", "OPTIONS"}:
+                        stateful_reasons.append(
+                            f"{method} {route_path} is not a read-only HTTP operation"
+                        )
+                    if request.get("files"):
+                        stateful_reasons.append(f"{route_path} includes file upload semantics")
+
+                # Test-case declarations often reveal the intended invariant even
+                # when the target request itself is stateful. Values are not copied.
+                test_case_inventory = []
+                declared_case_names = []
+                for case in workflow.get("test_cases", []) or []:
+                    if not isinstance(case, dict):
                         continue
-                    group_steps = group.get("steps", []) if "steps" in group else [group]
-                    for step in group_steps:
-                        if not isinstance(step, dict):
-                            continue
-                        request = step.get("request", {})
-                        if isinstance(request, dict):
-                            method_set.add(str(request.get("method", "GET")).upper())
+                    mutations = case.get("mutations", {}) or {}
+                    mutation_fields = [
+                        str(name) for name in mutations.keys()
+                        if isinstance(name, str)
+                    ] if isinstance(mutations, dict) else []
+                    field_names.update(name.casefold() for name in mutation_fields)
+                    case_name = str(case.get("name", "Unnamed test case"))
+                    declared_case_names.append(case_name)
+                    target_id = str(case.get("target_step", ""))
+                    target_step = next(
+                        (item for item in steps if str(item.get("step_id", "")) == target_id),
+                        None,
+                    )
+                    target_request = target_step.get("request", {}) if target_step else {}
+                    target_method = str(target_request.get("method", "GET")).upper()
+                    target_path = urlparse(urljoin(
+                        self.context.target_url,
+                        str(target_request.get("path", "/")),
+                    )).path
+                    has_mutation = bool(mutation_fields)
+                    test_case_inventory.append({
+                        "name": case_name,
+                        "target_step": target_id,
+                        "target_method": target_method,
+                        "target_path": target_path,
+                        "mutated_fields": mutation_fields,
+                        "has_prerequisites": bool(case.get("prerequisites")),
+                        "assertion_type": str(
+                            (case.get("assertion") or {}).get("type", "unspecified")
+                            if isinstance(case.get("assertion"), dict) else "unspecified"
+                        ),
+                        "execution_skipped": True,
+                    })
 
-                inventory.append({
+                detected_invariants = [
+                    invariant for invariant, pattern in invariant_rules.items()
+                    if any(pattern.search(name) for name in field_names)
+                    or any(pattern.search(case_name) for case_name in declared_case_names)
+                ]
+                contains_auth_flow = bool(
+                    isinstance(workflow.get("auth_flow"), dict)
+                    and workflow["auth_flow"].get("steps")
+                )
+                has_test_mutations = any(
+                    item["mutated_fields"] for item in test_case_inventory
+                )
+                read_only_only = bool(steps) and not stateful_reasons and not has_test_mutations and not contains_auth_flow
+
+                entry = {
                     "workflow_file": filename,
-                    "declared_methods": sorted(method_set),
-                    "contains_state_changing_steps": bool(method_set - {"GET", "HEAD", "OPTIONS"}),
-                    "executed": False,
-                })
+                    "workflow_name": str(workflow.get("name", filename)),
+                    "declared_methods": sorted(methods),
+                    "endpoint_steps": endpoint_inventory[:40],
+                    "business_invariants_detected": detected_invariants,
+                    "test_cases": test_case_inventory[:40],
+                    "contains_auth_flow": contains_auth_flow,
+                    "contains_state_changing_steps": bool(stateful_reasons),
+                    "read_only_only": read_only_only,
+                    "execution_attempted": False,
+                    "stateful_reasons": stateful_reasons[:12],
+                }
+                inventory.append(entry)
+
+                if detected_invariants:
+                    finding = {
+                        "name": "Business Logic Invariant Review Candidate",
+                        "severity": "Info",
+                        "description": (
+                            "The workflow definition contains fields and state transitions associated "
+                            "with business-critical invariants. The scanner extracted a review model "
+                            "from the workflow declaration; it did not replay authentication, submit "
+                            "transactions, alter balances, apply coupons, or modify records."
+                        ),
+                        "cwe": "CWE-840",
+                        "remediation": (
+                            "Validate each invariant server-side and atomically at the final state "
+                            "transition. Use synthetic records and isolated staging accounts for any "
+                            "later stateful validation."
+                        ),
+                        "evidence": {
+                            "workflow_file": filename,
+                            "workflow_name": entry["workflow_name"],
+                            "invariants": detected_invariants,
+                            "endpoint_steps": endpoint_inventory[:20],
+                            "declared_test_case_names": declared_case_names[:20],
+                            "workflow_execution_attempted": False,
+                            "state_change_attempted": False,
+                            "sensitive_values_retained": False,
+                        },
+                        "confidence": 0.50,
+                    }
+                    findings.append(finding)
 
         self.context.set_shared_data("business_logic_workflow_inventory", inventory)
+        self.context.set_shared_data("business_logic_invariant_candidates", [
+            item["evidence"] for item in findings
+        ])
+        for finding in findings:
+            self.context.add_vulnerability(**finding)
+
         self.logger.info(
-            "Non-destructive business logic inventory completed: %s workflow(s) inspected; none executed.",
-            len(inventory),
+            "Business logic static reasoning completed: %s workflow(s), %s invariant candidate(s); no workflow executed.",
+            len(inventory), len(findings),
         )
 
     def _execute_workflow(self, filepath: str):
