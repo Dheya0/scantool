@@ -387,15 +387,8 @@ def test_fingerprint_passively_inventories_xmlrpc_types_without_values():
 def test_fingerprint_does_not_inventory_out_of_scope_rpc_response():
     module, context = _module()
 
-    class ScopedContext:
-        def __init__(self, base):
-            self.__dict__.update(base.__dict__)
-
-        @property
-        def is_in_scope(self):
-            return lambda _url: False
-
-    module.context = ScopedContext(context)
+    context.is_in_scope = lambda _url: False
+    module.context = context
     response = FakeResponse(
         headers={"Content-Type": "application/json"},
         body='{"jsonrpc":"2.0","result":"must-not-be-recorded","id":1}',
