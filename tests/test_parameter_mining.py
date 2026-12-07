@@ -49,10 +49,15 @@ class FakeContext:
             if self.mode == "reflection":
                 return FakeResponse("<p>Echo: </p>")
             return FakeResponse("account feature disabled")
-        value = values.get("feature", values.get("echo", [""]))[0]
+        parameter, values_for_parameter = next(iter(values.items()))
+        value = values_for_parameter[0]
         if self.mode == "reflection":
-            return FakeResponse(f"<p>Echo: {value}</p>")
-        return FakeResponse(f"<p>Account feature enabled: {value}</p>")
+            if parameter == "echo":
+                return FakeResponse(f"<p>Echo: {value}</p>")
+            return FakeResponse("<p>Echo: </p>")
+        if parameter == "feature":
+            return FakeResponse(f"<p>Account feature enabled: {value}</p>")
+        return FakeResponse("account feature disabled")
 
 
 def _module(context):
