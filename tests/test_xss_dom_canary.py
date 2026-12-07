@@ -4,8 +4,8 @@ import logging
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
-from scanner.base_module import ScannerModule
-from scanner.modules import XSSModuleV5 as xss_module
+from scanner.modules.XSSModuleV5 import XSSModuleV5
+import scanner.modules.XSSModuleV5 as xss_module
 
 
 class FakeResponse:
@@ -42,7 +42,7 @@ class FakeContext:
 
 
 def _module(context):
-    module = xss_module.XSSModuleV5.__new__(xss_module.XSSModuleV5)
+    module = XSSModuleV5.__new__(XSSModuleV5)
     module.context = context
     module.logger = logging.getLogger("xss-dom-canary-test")
     return module
@@ -86,7 +86,9 @@ def test_browser_verification_requires_exact_dom_nonce(monkeypatch):
             self.driver = driver
 
         def until(self, condition):
-            return condition(self.driver)
+            if not condition(self.driver):
+                raise xss_module.TimeoutException("DOM canary nonce was not observed")
+            return True
 
     monkeypatch.setattr(xss_module, "WebDriverWait", ImmediateWait)
 
