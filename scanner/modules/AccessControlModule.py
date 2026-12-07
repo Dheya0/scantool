@@ -38,16 +38,37 @@ class AccessControlModule(ScannerModule):
         self.ignore_exts = ('.css', '.js', '.png', '.jpg', '.gif', '.svg', '.woff', '.woff2', '.ttf', '.ico')
         self.offsets = [-2, -1, 1, 2, 10]
 
+    @staticmethod
+    def _normalize_cookie_records(cookies):
+        if not cookies:
+            return []
+        if isinstance(cookies, str):
+            return [cookies]
+        if isinstance(cookies, dict):
+            if "name" in cookies and "value" in cookies:
+                return [cookies]
+            return [
+                {"name": str(name), "value": str(value)}
+                for name, value in cookies.items()
+            ]
+        if isinstance(cookies, (list, tuple, set)):
+            return list(cookies)
+        return []
+
     def _build_session(self, cookies: list) -> requests.Session:
         session = self.context.create_scoped_session()
         session.headers.update({'User-Agent': 'EthicalScanner/12.0 (Access Control)'})
-        if cookies:
-            for cookie in cookies:
-                if isinstance(cookie, dict):
-                    session.cookies.set(cookie['name'], cookie['value'], domain=cookie.get('domain'))
-                elif isinstance(cookie, str):
-                    key, val = cookie.split('=', 1)
-                    session.cookies.set(key.strip(), val.strip())
+        for cookie in self._normalize_cookie_records(cookies):
+            if isinstance(cookie, dict):
+                name, value = cookie.get("name"), cookie.get("value")
+                if name and value is not None:
+                    session.cookies.set(
+                        str(name), str(value), domain=cookie.get("domain") or None,
+                        path=cookie.get("path", "/"),
+                    )
+            elif isinstance(cookie, str) and "=" in cookie:
+                key, val = cookie.split("=", 1)
+                session.cookies.set(key.strip(), val.strip())
         return session
 
     def _login_as_victim(self) -> bool:
@@ -232,7 +253,7 @@ class AccessControlModule(ScannerModule):
 
         def cookie_fingerprint(cookies):
             values = []
-            for cookie in cookies or []:
+            for cookie in self._normalize_cookie_records(cookies):
                 if isinstance(cookie, dict):
                     name, value = str(cookie.get("name", "")), str(cookie.get("value", ""))
                 elif isinstance(cookie, str) and "=" in cookie:
