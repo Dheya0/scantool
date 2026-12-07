@@ -38,7 +38,7 @@ def test_read_only_post_is_allowed_for_search_and_graphql():
         assessment_read_only=True,
     )
     assert allowed is False
-    assert reason == "post_requires_read_only_contract"
+    assert reason == "stateful_route_not_probeable_by_default"
 
 
 @pytest.mark.parametrize(
