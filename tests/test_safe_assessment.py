@@ -293,3 +293,16 @@ def test_stateful_route_precedence_cannot_be_overridden_by_query_metadata():
         "https://app.example.test/api/v2/orders/12/delete.json",
         context,
     )
+
+
+
+@pytest.mark.parametrize("operation_type", ["mutation", "subscription", "write"])
+def test_stateful_graphql_operation_type_overrides_read_only_flags(operation_type):
+    assert not is_read_only_assessment_endpoint(
+        "https://app.example.test/graphql",
+        {
+            "operation_type": operation_type,
+            "read_only": True,
+            "operation": {"read_only": True},
+        },
+    )
