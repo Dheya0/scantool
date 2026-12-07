@@ -78,7 +78,7 @@ def test_candidate_names_are_derived_from_routes_and_form_vocabulary():
     names = module._candidate_params_for_url(context.target_url)
 
     assert "accounts_id" in names
-    assert "displayName" in names
+    assert "displayName" not in names
     assert "display_id" in names
     assert "name_role" in names
 
