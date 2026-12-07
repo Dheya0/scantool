@@ -22,6 +22,7 @@ import time
 from urllib.parse import urlparse
 
 from ..base_module import ScannerModule, got_response
+from ..safe_assessment import is_safe_assessment
 
 
 SMUGGLE_PROBE_TOKEN = b'V8SMUGGLEPROBE'
@@ -35,6 +36,9 @@ class RequestSmugglingModule(ScannerModule):
 
     def run(self):
         self.logger.info("RequestSmuggling module: starting (2 probes max)...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_request_framing_surface()
+            return
 
         # خط أساس: الهدف يستجيب أصلاً عبر make_request، وإلا فلا معنى للجس
         baseline = self.context.make_request('get', self.context.target_url)
@@ -80,6 +84,27 @@ class RequestSmugglingModule(ScannerModule):
                 self.logger.debug(f"RequestSmuggling probe {variant} error: {e}")
 
         self.logger.info("RequestSmuggling module finished.")
+
+
+    def _inventory_request_framing_surface(self):
+        """Report protocol review hints without opening a raw socket or sending ambiguous framing."""
+        technologies = self.context.get_shared_data("technologies", {}) or {}
+        proxy_hints = [
+            str(technologies.get(key, ""))
+            for key in ("webserver", "reverse_proxy", "cdn", "load_balancer")
+            if technologies.get(key)
+        ]
+        self.context.set_shared_data("request_framing_review", {
+            "target": self.context.target_url,
+            "transport": urlparse(self.context.target_url).scheme,
+            "observed_proxy_hints": proxy_hints,
+            "candidate_only": True,
+            "raw_socket_probe_sent": False,
+            "ambiguous_http_framing_sent": False,
+        })
+        self.logger.info(
+            "Non-destructive request-framing review completed; no raw HTTP smuggling probe sent."
+        )
 
     # ------------------------------------------------------------ بناء الجسسين
 
