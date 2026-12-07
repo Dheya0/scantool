@@ -86,7 +86,7 @@ def test_probe_synthesis_uses_declared_enum_and_length_constraints():
         "context": {
             "field": {
                 "type": "string",
-                "maxLength": 4,
+                "maxLength": 9,
                 "enum": ["draft", "published"],
             }
         }
@@ -176,3 +176,13 @@ def test_sensitive_parameters_and_cookies_are_not_mutated():
     summary = context.shared["adaptive_behavior_summary"]
     assert summary["skipped_sensitive"] == 1
     assert summary["candidate_count"] == 0
+
+
+
+def test_high_risk_routes_and_action_inputs_are_not_mutated():
+    assert AdaptiveBehaviorModule._is_high_risk_route(
+        "https://app.example.test/account/logout", "display_name"
+    )
+    assert AdaptiveBehaviorModule._is_high_risk_route(
+        "https://app.example.test/search", "payment_action"
+    )
