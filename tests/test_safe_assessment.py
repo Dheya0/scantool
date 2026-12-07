@@ -170,3 +170,31 @@ def test_adaptive_sql_boolean_predicates_are_permitted_for_read_only_routes():
         {"data": {"q": true_predicate}},
         assessment_read_only=True,
     )[0]
+
+
+
+@pytest.mark.parametrize(
+    "method,url",
+    [
+        ("GET", "https://app.example.test/account/logout"),
+        ("GET", "https://app.example.test/api/v2/users/12/delete.json"),
+        ("HEAD", "https://app.example.test/account/reset"),
+        ("POST", "https://app.example.test/api/v2/orders/confirm"),
+    ],
+)
+def test_explicit_stateful_routes_are_blocked_even_when_method_is_get_or_post(method, url):
+    allowed, reason = check_safe_request(
+        method,
+        url,
+        {"json": {"query": "test"}},
+        assessment_read_only=True,
+    )
+    assert allowed is False
+    assert reason == "stateful_route_not_probeable_by_default"
+
+
+def test_read_only_resource_routes_are_not_blocked_by_action_heuristics():
+    allowed, _reason = check_safe_request(
+        "GET", "https://app.example.test/api/payment-methods", {}
+    )
+    assert allowed is True
