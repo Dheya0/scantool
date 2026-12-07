@@ -161,6 +161,9 @@ class AdaptiveBehaviorModule(ScannerModule):
                     "score": score,
                     "signals": signals,
                     "profile": observed,
+                    "probe_status": observed["status"],
+                    "probe_length": observed["length"],
+                    "probe_hash": observed["body_hash"],
                     "raw_value": probe_value,
                 })
 
@@ -265,10 +268,17 @@ class AdaptiveBehaviorModule(ScannerModule):
         }
         if path_parts.intersection(cls._STATEFUL_ROUTE_PARTS):
             return True
-        return str(parameter or "").casefold() in {
-            "action", "operation", "submit", "confirm", "delete", "remove",
-            "transfer", "payment", "checkout", "purchase", "logout", "reset",
+        parameter_tokens = {
+            token.casefold()
+            for token in re.split(r"[/_.\\-]+", str(parameter or ""))
+            if token
         }
+        return bool(parameter_tokens.intersection(cls._STATEFUL_ROUTE_PARTS)) or bool(
+            parameter_tokens.intersection({
+                "action", "operation", "submit", "confirm", "delete", "remove",
+                "transfer", "payment", "checkout", "purchase", "logout", "reset",
+            })
+        )
 
     @staticmethod
     def _prioritize_probes(probes, point, baseline):
