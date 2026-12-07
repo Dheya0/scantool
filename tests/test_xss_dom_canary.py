@@ -3,9 +3,10 @@
 import logging
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
+import importlib
 
-from scanner.modules.XSSModuleV5 import XSSModuleV5
-import scanner.modules.XSSModuleV5 as xss_module
+xss_module = importlib.import_module("scanner.modules.XSSModuleV5")
+XSSModuleV5 = xss_module.XSSModuleV5
 
 
 class FakeResponse:
