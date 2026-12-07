@@ -983,12 +983,20 @@ class EthicalSecurityScannerV7:
         return self.network_policy.resolve_endpoint(host, port, scheme, purpose)
 
     def _safe_request_permitted(
-        self, method: str, url: str, kwargs: dict, *, assessment_read_only: bool = False
+        self, method: str, url: str, kwargs: dict, *,
+        assessment_read_only: bool = False,
+        assessment_probe_kind: str | None = None,
+        assessment_oast_host: str | None = None,
     ) -> bool:
         if not is_safe_assessment(self.options):
             return True
         allowed, reason = check_safe_request(
-            method, url, kwargs, assessment_read_only=assessment_read_only
+            method,
+            url,
+            kwargs,
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
         )
         if allowed:
             return True
@@ -1059,8 +1067,15 @@ class EthicalSecurityScannerV7:
         """Central target request path with DNS-pinned transport and scan accounting."""
         observe_passive = bool(kwargs.pop("observe_passive", True))
         assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
+        assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
+        assessment_oast_host = kwargs.pop("assessment_oast_host", None)
         if not self._safe_request_permitted(
-            method, url, kwargs, assessment_read_only=assessment_read_only
+            method,
+            url,
+            kwargs,
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
         ):
             return None
         if self._check_if_aborted() or not self.consume_network_operation("http"):
