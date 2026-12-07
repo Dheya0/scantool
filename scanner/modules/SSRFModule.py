@@ -8,7 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
 
 
 class SSRFModule(ScannerModule):
@@ -111,13 +111,11 @@ class SSRFModule(ScannerModule):
                 continue
             if method_name == "post":
                 context = point.get("context", {}) or {}
-                field = context.get("field", {})
-                field_read_only = (
-                    context.get("read_only") is True
-                    or context.get("operation_type") == "query"
-                    or (isinstance(field, dict) and field.get("read_only") is True)
-                )
-                if not field_read_only and not self._is_read_only_fetch_route(point.get("url", "")):
+                if not is_read_only_assessment_endpoint(
+                    point.get("url", ""),
+                    context,
+                    ("fetch", "download", "parse", "analyze", "render"),
+                ):
                     inventory[-1]["skip_reason"] = "POST endpoint lacks a read-only query/preview contract"
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
@@ -171,22 +169,11 @@ class SSRFModule(ScannerModule):
 
     @staticmethod
     def _is_read_only_fetch_route(url: str) -> bool:
-        parsed = urlparse(str(url or ""))
-        tokens = {
-            token.casefold()
-            for token in re.split(r"[/_.\-]+", parsed.path or "")
-            if token
-        }
-        mutating = {
-            "create", "update", "delete", "remove", "destroy", "transfer",
-            "checkout", "purchase", "upload", "submit", "confirm",
-            "save", "set", "register",
-        }
-        read_only = {
-            "graphql", "search", "query", "filter", "lookup", "preview", "validate",
-            "resolve", "fetch", "download", "parse", "analyze", "render",
-        }
-        return bool(tokens.intersection(read_only)) and not bool(tokens.intersection(mutating))
+        return is_read_only_assessment_endpoint(
+            url,
+            {},
+            ("fetch", "download", "parse", "analyze", "render"),
+        )
 
     def _collect_ssrf_points(self) -> List[Dict[str, Any]]:
         """Use the shared typed input map so query, form and JSON locations remain accurate."""
