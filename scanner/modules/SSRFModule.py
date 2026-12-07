@@ -8,6 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class SSRFModule(ScannerModule):
@@ -48,6 +49,9 @@ class SSRFModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Server-Side Request Forgery (SSRF) module...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_url_inputs()
+            return
 
         all_ssrf_payloads = self.context.payloads.get('ssrf', [])
         if not all_ssrf_payloads:
@@ -72,6 +76,62 @@ class SSRFModule(ScannerModule):
                     self.logger.error(f"Error testing SSRF point: {e}")
 
         self.logger.info("SSRF module finished.")
+
+
+    def _inventory_url_inputs(self):
+        """Inventory URL-taking fields only; do not send destinations or callbacks."""
+        points = self._collect_ssrf_points()
+        inventory = []
+        seen = set()
+        for point in points:
+            key = (
+                str(point.get("url", "")),
+                str(point.get("method", "get")).upper(),
+                str(point.get("param", "")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            inventory.append({
+                "url": key[0],
+                "method": key[1],
+                "parameter": key[2],
+                "candidate_only": True,
+                "probe_sent": False,
+            })
+
+        self.context.set_shared_data("ssrf_input_inventory", inventory)
+        for item in inventory[:30]:
+            self.context.add_vulnerability(
+                name="Server-Side URL Fetch Input Candidate",
+                severity="Info",
+                description=(
+                    f"The application exposes a URL-like input '{item['parameter']}'. "
+                    "This is an SSRF review surface only; no external destination, private "
+                    "address, or OAST callback was supplied."
+                ),
+                cwe="CWE-918",
+                remediation=(
+                    "Enforce destination allowlists, resolve and pin approved addresses, "
+                    "block private/special-use ranges, and validate redirect destinations."
+                ),
+                evidence={
+                    "url": item["url"],
+                    "method": item["method"],
+                    "parameter": item["parameter"],
+                    "discovery": "observed_input_name",
+                    "candidate_only": True,
+                    "network_probe_sent": False,
+                    "oast_callback_sent": False,
+                    "internal_destination_accessed": False,
+                },
+                confidence=0.30,
+            )
+
+        self.logger.info(
+            "Non-destructive SSRF inventory completed: %s URL-like inputs; no destination probes sent.",
+            len(inventory),
+        )
 
     def _collect_ssrf_points(self) -> List[Dict[str, Any]]:
         """يجمع البارامترات التي غالباً ما تستخدم في SSRF (GET, POST-Data, POST-JSON)."""
