@@ -65,6 +65,7 @@ def test_shared_payload_sender_forwards_constrained_xss_intent():
         "context": {
             "params": {"q": ["books"]},
             "assessment_probe_kind": "xss_dom_canary",
+            "allow_redirects": False,
         },
     }
 
@@ -73,6 +74,7 @@ def test_shared_payload_sender_forwards_constrained_xss_intent():
     assert response is not None
     assert parse_qs(urlparse(test_url).query)["q"] == [probe]
     assert context.calls[0][2]["assessment_probe_kind"] == "xss_dom_canary"
+    assert context.calls[0][2]["allow_redirects"] is False
 
 
 def test_browser_verification_requires_exact_dom_nonce(monkeypatch):
@@ -102,3 +104,38 @@ def test_browser_verification_requires_exact_dom_nonce(monkeypatch):
         "https://app.example.test/search?q=canary",
         expected_nonce,
     )
+
+
+
+def test_xss_scan_does_not_initialize_selenium_without_html_reflection():
+    context = FakeContext()
+    browser_accesses = {"count": 0}
+
+    class LazyContext(FakeContext):
+        @property
+        def selenium_driver(self):
+            browser_accesses["count"] += 1
+            return None
+
+    lazy_context = LazyContext()
+    module = _module(lazy_context)
+    point = {
+        "url": "https://app.example.test/search",
+        "method": "get",
+        "param": "q",
+        "input_location": "query",
+        "body_kind": "none",
+        "context": {"params": {"q": ["books"]}},
+    }
+    module._collect_injection_points = lambda: [point]
+    module._send_payload = lambda _point, _payload: (
+        FakeResponse(), "https://app.example.test/search?q=books"
+    )
+    module._test_dom_based_xss = lambda _url: None
+    module.context.get_shared_data = lambda _key, default=None: set()
+    module.context.set_shared_data = lambda _key, _value: None
+    module.context.add_vulnerability = lambda **_finding: None
+
+    module._run_non_destructive_checks()
+
+    assert browser_accesses["count"] == 0
