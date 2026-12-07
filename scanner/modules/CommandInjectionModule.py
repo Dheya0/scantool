@@ -59,33 +59,107 @@ class CommandInjectionModule(ScannerModule):
         self.logger.info("Command Injection module finished.")
 
 
-    def _inventory_execution_inputs(self):
-        """Perform output-only shell canaries; never run destructive commands or introduce delays."""
-        command_name = re.compile(
-            r"(?:^|_)(?:cmd|command|shell|exec|process|program|script|diagnostic|argument)(?:$|_)",
-            re.I,
+    @staticmethod
+    def _is_execution_surface(point):
+        """Infer process-execution inputs from schema semantics, descriptions and route context."""
+        context = point.get("context", {}) or {}
+        field = context.get("field", {})
+        field = field if isinstance(field, dict) else {}
+        operation = context.get("operation", {})
+        operation = operation if isinstance(operation, dict) else {}
+
+        strong_execution_terms = re.compile(
+            r"(?i)\b(?:command|cmd|shell|exec(?:ute|ution)?|process|program|binary|"
+            r"executable|argv|argument|terminal|interpreter|system\s+call|"
+            r"spawn|subprocess|diagnostic|ping|traceroute|run\s+tool|invoke)\b"
+            r"|(?:أمر|أوامر|تنفيذ|تشغيل|برنامج|طرفية|مفسر|معالج\s+أوامر|تشخيص)",
+            re.UNICODE,
         )
+        sensitive_terms = re.compile(
+            r"(?i)\b(?:password|passwd|secret|token|session|authorization|credential|csrf|api.?key)\b"
+        )
+        name = str(point.get("param", ""))
+        description = " ".join(str(value or "") for value in (
+            field.get("description"),
+            field.get("title"),
+            field.get("format"),
+            context.get("operation_summary"),
+            operation.get("summary"),
+            operation.get("description"),
+        ))
+        if sensitive_terms.search(name) or sensitive_terms.search(description):
+            return False, []
+
+        route_tokens = {
+            token.casefold()
+            for token in re.split(r"[/_.\-]+", urlparse(
+                str(point.get("url", ""))
+            ).path or "")
+            if token
+        }
+        route_hints = {
+            "command", "commands", "terminal", "shell", "process", "execute",
+            "execution", "diagnostic", "diagnostics", "tools", "tool", "convert",
+            "converter", "compile", "compiler", "render", "transform", "utility",
+            "utilities", "ping", "trace", "تشخيص", "تحويل", "معالجة", "تنفيذ",
+            "تشغيل", "أوامر", "برنامج", "أداة",
+        }
+        route_matches = sorted(route_tokens.intersection(route_hints))
+
+        evidence = []
+        if strong_execution_terms.search(name):
+            evidence.append("input_name_semantics")
+        if strong_execution_terms.search(description):
+            evidence.append("schema_description_or_operation_semantics")
+        if route_matches:
+            evidence.extend(f"route_context:{item}" for item in route_matches)
+
+        generic_input_names = {
+            "input", "value", "target", "options", "option", "argument",
+            "args", "tool", "task", "host", "address", "payload", "source",
+            "program", "filetype", "format",
+        }
+        normalized_name = re.sub(r"[^a-z0-9_]", "", name.casefold())
+        generic_name_match = normalized_name in generic_input_names
+        if generic_name_match and (route_matches or strong_execution_terms.search(description)):
+            evidence.append("contextual_generic_input_name")
+
+        schema_type = str(field.get("type", "")).casefold()
+        schema_format = str(field.get("format", "")).casefold()
+        if schema_format in {"command", "shell", "executable", "program"}:
+            evidence.append("execution_schema_format")
+        if schema_type in {"command", "shell", "executable", "program"}:
+            evidence.append("execution_schema_type")
+
+        return bool(evidence), sorted(set(evidence))
+
+    def _inventory_execution_inputs(self):
+        """Perform output-only shell canaries on app-inferred process input surfaces."""
         points = []
         for point in self._collect_injection_points():
-            name = str(point.get("param", ""))
-            if not command_name.search(name):
-                continue
             method = str(point.get("method", "get")).lower()
             if method not in {"get", "post"}:
                 continue
+            is_candidate, signals = self._is_execution_surface(point)
+            if not is_candidate:
+                continue
+
             if method == "post":
                 point_context = point.get("context", {}) or {}
                 if not is_read_only_assessment_endpoint(
                     point.get("url", ""),
                     point_context,
-                    ("diagnostic", "preview", "validate", "search", "query"),
+                    ("diagnostic", "preview", "validate", "search", "query", "ping", "health"),
                 ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
+
+            point.setdefault("context", {})["execution_surface_signals"] = signals
             points.append(point)
 
         summary = {
             "mode": "adaptive_output_canary",
+            "candidate_selection": "field_schema_description_and_route_reasoning",
             "points_discovered": len(points),
             "points_tested": 0,
             "execution_confirmed": 0,
@@ -102,8 +176,6 @@ class CommandInjectionModule(ScannerModule):
         elif os_hint in {"linux", "unix", "macos", "darwin"}:
             variants = ("; printf '%s' {marker}", "&& printf '%s' {marker}")
         else:
-            # No OS guess: test both harmless echo forms, then require two
-            # independent markers before upgrading a result to confirmed.
             variants = (
                 "; printf '%s' {marker}",
                 "&& printf '%s' {marker}",
@@ -114,10 +186,9 @@ class CommandInjectionModule(ScannerModule):
         for point in points[:12]:
             if self.context.remaining_scan_seconds <= 0:
                 break
-            # Never replay the application's captured command-like value: it could
-            # itself be executable. Establish the baseline with a fixed inert token.
-            baseline_value = "esscan"
-            baseline, _ = self._send_payload(point, baseline_value)
+            # Never replay the application's captured command-like value:
+            # establish the baseline with a fixed inert token.
+            baseline, _ = self._send_payload(point, "esscan")
             if not got_response(baseline):
                 continue
             baseline_text = str(baseline.text or "")
@@ -134,9 +205,6 @@ class CommandInjectionModule(ScannerModule):
                     continue
 
                 body = str(response.text or "")
-                # A simple reflected parameter will contain the complete submitted
-                # value. Remove raw, URL-encoded and HTML-escaped representations
-                # before treating the standalone marker as command output.
                 reflected_forms = (
                     probe,
                     quote(probe, safe=""),
@@ -177,6 +245,7 @@ class CommandInjectionModule(ScannerModule):
                         "url": point.get("url"),
                         "method": str(point.get("method", "GET")).upper(),
                         "parameter": point.get("param"),
+                        "candidate_selection_signals": point.get("context", {}).get("execution_surface_signals", []),
                         "output_canaries": [
                             {
                                 "marker": item["marker"],
@@ -207,6 +276,7 @@ class CommandInjectionModule(ScannerModule):
                     evidence={
                         "url": point.get("url"),
                         "parameter": point.get("param"),
+                        "candidate_selection_signals": point.get("context", {}).get("execution_surface_signals", []),
                         "markers": [item["marker"] for item in verified_markers],
                         "candidate_only": True,
                         "destructive_commands_sent": False,
@@ -220,6 +290,7 @@ class CommandInjectionModule(ScannerModule):
                     "url": point.get("url"),
                     "method": str(point.get("method", "GET")).upper(),
                     "parameter": point.get("param"),
+                    "candidate_selection_signals": point.get("context", {}).get("execution_surface_signals", []),
                 }
                 for point in points
             ],
