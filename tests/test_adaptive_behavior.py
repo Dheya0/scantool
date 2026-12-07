@@ -62,25 +62,59 @@ def make_module(context):
     return module
 
 
-def test_generates_type_and_shape_derived_probes_without_payload_corpus():
-    assert AdaptiveBehaviorModule._generate_probes("abc-12") == [
-        ("shape_preserving_substitution", "xxx-77"),
-        ("empty_boundary", ""),
-    ]
+def test_synthesizes_contextual_probes_from_input_shape_without_payload_catalog():
+    string_probes = AdaptiveBehaviorModule._generate_probes("abc-12")
+    string_kinds = {kind for kind, _ in string_probes}
+    assert "shape_preserving_substitution" in string_kinds
+    assert "empty_boundary" in string_kinds
+    assert "whitespace_boundary" in string_kinds
+    assert "quote_boundary" in string_kinds
+    assert all(not any(token in str(value).lower() for token in ("<script", "union select", "sleep("))
+               for _, value in string_probes)
+
     assert AdaptiveBehaviorModule._generate_probes(12) == [
         ("numeric_neighbor", 13),
-        ("numeric_boundary", 0),
+        ("numeric_zero_boundary", 0),
     ]
-    assert AdaptiveBehaviorModule._generate_probes(True) == [
-        ("type_preserving_toggle", False),
-    ]
+    assert AdaptiveBehaviorModule._generate_probes(True)[0] == (
+        "boolean_toggle", False
+    )
+
+
+def test_probe_synthesis_uses_declared_enum_and_length_constraints():
+    point = {
+        "context": {
+            "field": {
+                "type": "string",
+                "maxLength": 4,
+                "enum": ["draft", "published"],
+            }
+        }
+    }
+    probes = AdaptiveBehaviorModule._generate_probes("draft", point)
+    kinds = {kind for kind, _ in probes}
+    assert "declared_enum_alternative" in kinds
+    assert "declared_length_boundary" in kinds
+
+
+def test_reasoning_maps_observed_response_deltas_to_new_hypotheses():
+    hypotheses = AdaptiveBehaviorModule._derive_hypotheses(
+        ["status_transition", "json_contract_change"],
+        {"input_location": "body"},
+    )
+    assert "input_validation_or_server_error_branch" in hypotheses
+    assert "input_type_or_schema_dispatch_branch" in hypotheses
+    assert "body_specific_input_handling" in hypotheses
 
 
 def test_detects_unclassified_behavior_from_differential_response():
     context = FakeContext(behavior="unknown_change")
     make_module(context).run()
 
-    assert context.shared["adaptive_behavior_summary"]["candidate_count"] == 1
+    summary = context.shared["adaptive_behavior_summary"]
+    assert summary["candidate_count"] == 1
+    assert summary["confirmed_anomalies"] == 1
+    assert summary["probes_sent"] >= 4
     assert len(context.findings) == 1
     finding = context.findings[0]
     assert finding["name"] == "Unclassified Application Behavior Anomaly"
@@ -122,11 +156,13 @@ def test_stateful_methods_are_skipped_unless_explicitly_enabled():
     assert context.calls == []
     assert context.shared["adaptive_behavior_summary"]["skipped_stateful"] == 1
 
+    # A legacy option must not silently override the non-destructive default.
     enabled = FakeContext(options={"behavioral_allow_stateful_methods": True})
     enabled.shared["urls_found"] = set()
     enabled.shared["forms_found"] = context.shared["forms_found"]
     make_module(enabled).run()
-    assert enabled.calls
+    assert enabled.calls == []
+    assert enabled.shared["adaptive_behavior_summary"]["skipped_stateful"] == 1
 
 
 def test_sensitive_parameters_and_cookies_are_not_mutated():
