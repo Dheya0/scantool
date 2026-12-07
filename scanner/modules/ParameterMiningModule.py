@@ -49,16 +49,10 @@ class ParameterMiningModule(ScannerModule):
         "webhook", "callback", "redirect", "payment", "transfer",
     }
     JS_KEY_PATTERNS = (
-        re.compile(
-            r'''(?i)(?:URLSearchParams|\\.append|\\.set|\\.get)\\s*\\(\\s*["']([\\w.-]{2,60})["']'''
-        ),
-        re.compile(
-            r'''(?i)(?:params|data|query|filters|variables|payload)\\s*[:=]\\s*\\{[^}]{0,1400}?["']([\\w.-]{2,60})["']\\s*:'''
-        ),
-        re.compile(
-            r'''(?i)["']([\\w.-]{2,60})["']\\s*:\\s*(?:encodeURIComponent|JSON\\.stringify|[A-Za-z_$][\\w$]*\\.)'''
-        ),
-        re.compile(r'''(?i)[?&]([\\w.-]{2,60})='''),
+        re.compile(r"""(?i)(?:URLSearchParams|\.append|\.set|\.get)\s*\(\s*["']([\w.-]{2,60})["']"""),
+        re.compile(r"""(?i)(?:params|data|query|filters|variables|payload)\s*[:=]\s*\{[^}]{0,1400}?["']([\w.-]{2,60})["']\s*:"""),
+        re.compile(r"""(?i)["']([\w.-]{2,60})["']\s*:\s*(?:encodeURIComponent|JSON\.stringify|[A-Za-z_$][\w$]*\.)"""),
+        re.compile(r"""(?i)[?&]([\w.-]{2,60})="""),
     )
 
     def __init__(self, context: ScanContext):
