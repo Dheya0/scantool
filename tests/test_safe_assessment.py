@@ -2,7 +2,11 @@
 
 import pytest
 
-from scanner.safe_assessment import check_safe_request, is_safe_assessment
+from scanner.safe_assessment import (
+    check_safe_request,
+    is_safe_assessment,
+    is_read_only_assessment_endpoint,
+)
 
 
 def test_non_destructive_is_default_and_unknown_mode_fails_closed_in_factory():
@@ -255,3 +259,37 @@ def test_dom_xss_canary_is_rejected_for_post_and_stateful_get_routes():
     assert post_reason == "xss_dom_canary_requires_read_only_get"
     assert get_allowed is False
     assert get_reason == "stateful_route_not_probeable_by_default"
+
+
+
+def test_read_only_endpoint_classification_prefers_documented_api_semantics():
+    context = {
+        "operation_type": "query",
+        "operation_id": "searchCatalog",
+        "read_only": True,
+    }
+    assert is_read_only_assessment_endpoint(
+        "https://app.example.test/api/v2/catalog/items",
+        context,
+    )
+    assert is_read_only_assessment_endpoint(
+        "https://app.example.test/api/diagnostic",
+        {},
+        ("diagnostic",),
+    )
+    assert not is_read_only_assessment_endpoint(
+        "https://app.example.test/api/v2/catalog/items",
+        {},
+    )
+
+
+def test_stateful_route_precedence_cannot_be_overridden_by_query_metadata():
+    context = {"operation_type": "query", "read_only": True}
+    assert not is_read_only_assessment_endpoint(
+        "https://app.example.test/api/v2/orders/confirm",
+        context,
+    )
+    assert not is_read_only_assessment_endpoint(
+        "https://app.example.test/api/v2/orders/12/delete.json",
+        context,
+    )
