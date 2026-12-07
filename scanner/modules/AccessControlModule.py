@@ -14,6 +14,7 @@ from selenium.webdriver.support import expected_conditions as EC
 
 from ..base_module import ScannerModule
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class AccessControlModule(ScannerModule):
@@ -106,6 +107,9 @@ class AccessControlModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Broken Access Control (IDOR) module...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_object_reference_candidates()
+            return
 
         if not self._login_as_victim():
             return
@@ -142,6 +146,68 @@ class AccessControlModule(ScannerModule):
                         self._test_idor_post(form, name, val, tested_attacks)
 
         self.logger.info("Access Control module finished.")
+
+
+    def _inventory_object_reference_candidates(self):
+        """Identify reference surfaces without swapping IDs or requesting foreign objects."""
+        candidates = []
+        seen = set()
+        urls = self.context.get_shared_data("urls_found", set()) or set()
+        for url in urls:
+            if not isinstance(url, str) or url.lower().endswith(self.ignore_exts):
+                continue
+            parsed = urlparse(url)
+            numeric_path = bool(re.search(r"(?<=/)\d+(?=/|$)", parsed.path))
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            numeric_params = [
+                name for name, values in params.items()
+                if values and (self.suspicious_params.search(name) or str(values[0]).isdigit())
+            ]
+            if not numeric_path and not numeric_params:
+                continue
+
+            safe_query = urlencode([(name, "[REDACTED]") for name in params])
+            safe_url = urlunparse(parsed._replace(query=safe_query))
+            identity = (safe_url, tuple(sorted(numeric_params)), numeric_path)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            candidates.append({
+                "url": safe_url,
+                "numeric_path_identifier": numeric_path,
+                "candidate_parameters": numeric_params,
+                "candidate_only": True,
+                "foreign_object_requested": False,
+            })
+
+        self.context.set_shared_data("authorization_review_candidates", candidates)
+        if candidates:
+            self.context.add_vulnerability(
+                name="Object-Level Authorization Review Candidate",
+                severity="Info",
+                description=(
+                    "Numeric object identifiers or identifier-like parameters were observed. "
+                    "Their presence does not prove IDOR; no identity swapping or foreign-object read was attempted."
+                ),
+                cwe="CWE-639",
+                remediation=(
+                    "Verify server-side ownership checks on every object read and write. Use "
+                    "two dedicated test accounts and synthetic records in staging for controlled validation."
+                ),
+                evidence={
+                    "candidate_count": len(candidates),
+                    "candidate_endpoints": candidates[:25],
+                    "candidate_only": True,
+                    "cross_account_request_sent": False,
+                    "foreign_data_read": False,
+                },
+                confidence=0.25,
+            )
+
+        self.logger.info(
+            "Non-destructive authorization inventory completed: %s candidate endpoints; no identity swapping.",
+            len(candidates),
+        )
 
     def _test_idor_in_path(self, original_url: str, parsed, tested_attacks: set):
         """[ميزة مدمجة من الكود الأول] يستخرج الأرقام من المسار ويستبدلها."""
