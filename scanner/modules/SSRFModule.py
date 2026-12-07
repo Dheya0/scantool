@@ -79,10 +79,13 @@ class SSRFModule(ScannerModule):
 
 
     def _inventory_url_inputs(self):
-        """Inventory URL-taking fields only; do not send destinations or callbacks."""
+        """Discover URL-fetch inputs and verify with an operator-configured OAST canary only."""
         points = self._collect_ssrf_points()
         inventory = []
         seen = set()
+        manager = self.context.oob_manager
+        callback_enabled = bool(manager and getattr(manager, "enabled", False))
+
         for point in points:
             key = (
                 str(point.get("url", "")),
@@ -97,77 +100,93 @@ class SSRFModule(ScannerModule):
                 "method": key[1],
                 "parameter": key[2],
                 "candidate_only": True,
-                "probe_sent": False,
+                "oast_probe_sent": False,
+                "oast_callback_received": False,
             })
 
-        self.context.set_shared_data("ssrf_input_inventory", inventory)
-        for item in inventory[:30]:
-            self.context.add_vulnerability(
-                name="Server-Side URL Fetch Input Candidate",
-                severity="Info",
-                description=(
-                    f"The application exposes a URL-like input '{item['parameter']}'. "
-                    "This is an SSRF review surface only; no external destination, private "
-                    "address, or OAST callback was supplied."
-                ),
-                cwe="CWE-918",
-                remediation=(
-                    "Enforce destination allowlists, resolve and pin approved addresses, "
-                    "block private/special-use ranges, and validate redirect destinations."
-                ),
-                evidence={
-                    "url": item["url"],
-                    "method": item["method"],
-                    "parameter": item["parameter"],
-                    "discovery": "observed_input_name",
-                    "candidate_only": True,
-                    "network_probe_sent": False,
-                    "oast_callback_sent": False,
-                    "internal_destination_accessed": False,
-                },
-                confidence=0.30,
+            if not callback_enabled or self.context.remaining_scan_seconds <= 0:
+                continue
+            method_name = str(point.get("method", "get")).lower()
+            if method_name not in {"get", "post"}:
+                continue
+            if method_name == "post":
+                # URL-fetch inputs are treated as read-only validation operations.
+                # The request still remains in the approved target scope.
+                point.setdefault("context", {})["assessment_read_only"] = True
+
+            interaction_id, host = manager.generate_payload_url(
+                prefix="ssrf-canary",
+                param=str(point.get("param", "url")),
+            )
+            if interaction_id == "oob-disabled" or not host:
+                continue
+
+            callback_url = f"https://{host}/"
+            response, test_url = self._send_payload(point, callback_url)
+            inventory[-1]["oast_probe_sent"] = True
+            inventory[-1]["probe_status"] = (
+                response.status_code if got_response(response) else None
             )
 
+            if manager.check_interaction(interaction_id):
+                inventory[-1]["oast_callback_received"] = True
+                self.context.add_vulnerability(
+                    name="Server-Side Request Forgery (External Callback Confirmed)",
+                    severity="High",
+                    description=(
+                        f"The URL-like input '{point.get('param')}' caused a server-originated "
+                        "request to the scanner's configured interaction endpoint. The proof used "
+                        "an operator-owned OAST canary only; no private or metadata address was contacted."
+                    ),
+                    cwe="CWE-918",
+                    remediation=(
+                        "Apply destination allowlists after DNS resolution, pin approved addresses, "
+                        "block private/special-use ranges, and revalidate every redirect destination."
+                    ),
+                    evidence={
+                        "url": test_url,
+                        "method": method_name.upper(),
+                        "parameter": point.get("param"),
+                        "probe_type": "operator_configured_oast_canary",
+                        "callback_received": True,
+                        "internal_destination_accessed": False,
+                        "metadata_service_accessed": False,
+                    },
+                    confidence=0.95,
+                )
+
+        self.context.set_shared_data("ssrf_input_inventory", inventory)
         self.logger.info(
-            "Non-destructive SSRF inventory completed: %s URL-like inputs; no destination probes sent.",
-            len(inventory),
+            "Adaptive SSRF assessment completed: %s URL-like inputs; OAST enabled=%s.",
+            len(inventory), callback_enabled,
         )
 
     def _collect_ssrf_points(self) -> List[Dict[str, Any]]:
-        """يجمع البارامترات التي غالباً ما تستخدم في SSRF (GET, POST-Data, POST-JSON)."""
+        """Use the shared typed input map so query, form and JSON locations remain accurate."""
         points = []
-
-        # 1. جمع من بارامترات الـ URL (GET)
-        urls_found = self.context.get_shared_data('urls_found', set())
-        for url in urls_found:
-            if '?' in url:
-                parsed = urlparse(url)
-                params = parse_qs(parsed.query, keep_blank_values=True)
-                for param_name in params:
-                    if self.url_like_params.search(param_name):
-                        points.append({
-                            'url': url,
-                            'method': 'get',
-                            'param': param_name,
-                            'context': {'params': params}
-                        })
-
-        # 2. جمع من النماذج (POST Forms) و (JSON Bodies)
-        forms_found = self.context.get_shared_data('forms_found', [])
-        for form in forms_found:
-            is_json = form.get('content_type', '').lower() == 'json' or 'json' in form.get('source', '').lower()
-
-            for field in form.get('inputs', []):
-                param_name = field.get('name')
-                if param_name and self.url_like_params.search(param_name):
-                    points.append({
-                        'url': form['url'],
-                        'method': form['method'].lower(),
-                        'param': param_name,
-                        'context': {'inputs': form['inputs']},
-                        'is_json': is_json
-                    })
-
+        seen = set()
+        for point in self._collect_injection_points():
+            name = str(point.get("param", ""))
+            field = point.get("context", {}).get("field", {})
+            description = (
+                str(field.get("description", "")) if isinstance(field, dict) else ""
+            )
+            if not self.url_like_params.search(name) and not self.url_like_params.search(description):
+                continue
+            method = str(point.get("method", "get")).lower()
+            location = str(point.get("input_location", "query")).lower()
+            if method not in {"get", "post"} or location not in {"query", "body"}:
+                continue
+            key = (
+                str(point.get("url", "")),
+                method,
+                name,
+                location,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            points.append(point)
         return points
 
     def _test_ssrf_on_point(self, point: Dict[str, Any], payloads: List[Dict]):
