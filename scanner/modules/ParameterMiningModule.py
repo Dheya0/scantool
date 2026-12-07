@@ -34,7 +34,7 @@ class ParameterMiningModule(ScannerModule):
 
     # These are naming transformations, not a list of parameter names.
     DYNAMIC_SUFFIXES = (
-        "id", "type", "status", "owner", "scope", "fields", "expand",
+        "id", "type", "status", "role", "owner", "scope", "fields", "expand",
         "page", "limit", "sort", "order", "include",
     )
     DYNAMIC_PREFIXES = ("is", "has", "with", "include", "show")
