@@ -27,6 +27,7 @@ class FakeContext:
                 "https://app.example.test/api/v1/users/123",
                 "https://app.example.test/.env",
                 "https://app.example.test/.git/HEAD",
+                "https://app.example.test/api/logout",
             },
             "forms_found": [{
                 "url": "https://app.example.test/forms/report",
@@ -73,6 +74,7 @@ def _module(context):
     module._data_lock = threading.Lock()
     module._path_sources = {}
     module._sensitive_references = []
+    module._stateful_route_candidates = []
     return module
 
 
@@ -90,11 +92,14 @@ def test_routes_are_inferred_from_application_evidence_not_wordlists():
     assert not any(path.endswith("/.env") for path in paths)
     assert not any(path.endswith("/.git/HEAD") for path in paths)
     assert not any(path.endswith("/backup.sql") for path in paths)
+    assert not any(path.endswith("/private-area") for path in paths)
+    assert any(path.endswith("/api/logout") for path in paths)
 
     sensitive = context.shared["sensitive_route_references"]
     assert any(item["path"] == "/.env" for item in sensitive)
     assert any(item["path"] == "/.git/HEAD" for item in sensitive)
     assert any(item["path"] == "/backup.sql" for item in sensitive)
+    assert any(item["path"] == "/private-area" for item in sensitive)
     assert all(item["content_requested"] is False for item in sensitive)
 
 
@@ -114,3 +119,17 @@ def test_route_probe_uses_head_and_records_source_evidence():
     assert context.shared["route_discovery_sources"][
         "https://app.example.test/api/v2/search"
     ] == ["js_endpoints"]
+
+
+
+def test_action_like_route_is_mapped_but_never_probed():
+    context = FakeContext()
+    module = _module(context)
+    module._path_sources = {
+        "https://app.example.test/api/logout": {"crawler_link"}
+    }
+
+    module._check_path("https://app.example.test/api/logout")
+
+    assert context.requests == []
+    assert module._stateful_route_candidates[0]["probe_sent"] is False
