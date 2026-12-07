@@ -87,10 +87,10 @@ def test_worker_error_redaction_masks_key_value_and_url_credentials():
 
 def test_worker_error_redaction_masks_bearer_basic_cookie_and_json_secrets():
     diagnostic = (
-        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.signature\\n"
-        "Proxy-Authorization=Basic dXNlcjpwYXNzd29yZA==\\n"
-        "Cookie: sessionid=private-session; csrf=private-csrf\\n"
-        '{"password":"json-password","client_secret":"json-client-secret"}\\n'
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret.signature\n"
+        "Proxy-Authorization=Basic dXNlcjpwYXNzd29yZA==\n"
+        "Cookie: sessionid=private-session; csrf=private-csrf\n"
+        '{"password":"json-password","client_secret":"json-client-secret"}\n'
         "https://example.test/path?access_token=query-secret&api_key=query-key"
     )
 
