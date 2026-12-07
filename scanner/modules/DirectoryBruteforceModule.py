@@ -1,105 +1,241 @@
-# /scanner/modules/DirectoryBruteForceModule.py
+"""Application-derived route discovery without a fixed path dictionary.
 
-import os
-from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urljoin
+Route candidates come from links, forms, JavaScript/API observations, OpenAPI-like
+metadata, robots.txt and sitemap.xml. Clearly sensitive file references are
+reported from their source without requesting their contents.
+"""
+import logging
+import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from ..base_module import ScannerModule
 from ..scan_context import ScanContext
 
 
 class DirectoryBruteforceModule(ScannerModule):
-    """
-    [النسخة النهائية V3 - معمارية ScanContext]
-    وحدة تخمين المجلدات والملفات باستخدام قائمة كلمات ديناميكية.
-    - تستخدم قوائم كلمات متخصصة حسب التقنيات المكتشفة.
-    - تستخدم طلبات HEAD مع fallback إلى GET لزيادة الدقة.
-    """
-    PHASE = 2  # مرحلة الاستطلاع
+    PHASE = 2
+
+    MAX_CANDIDATE_PATHS = 100
+    MAX_DISCOVERY_DOCUMENT_BYTES = 120_000
+    STATIC_EXTENSIONS = (
+        ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+        ".woff", ".woff2", ".ttf", ".ico", ".map",
+    )
+    SENSITIVE_FILE_PARTS = {
+        ".env", ".git", ".svn", ".hg", "backup", "backups", "dump",
+        "config", "configuration", "credentials", "secrets", "private",
+        "keystore", "id_rsa", "id_ed25519", "passwd", "shadow", "database",
+    }
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 20))
-
-        # قوائم كلمات افتراضية
-        self.wordlists = {
-            'common': ['admin', 'login', 'dashboard', 'test', 'api', 'uploads', 'backup', 'wp-admin', 'phpmyadmin',
-                       'logs'],
-            'sensitive': ['.git/HEAD', '.env', 'config.php.bak', 'app.log', 'error.log', 'docker-compose.yml',
-                          'Makefile', 'WEB-INF/web.xml']
-        }
-
-        # قفل لحماية البيانات المشتركة أثناء التحديث المتوازي
+        self.max_workers = min(8, max(1, int(self.context.options.get("thread_count", 8))))
+        self.max_paths = min(
+            self.MAX_CANDIDATE_PATHS,
+            max(10, int(self.context.options.get("route_discovery_max_paths", 80))),
+        )
         self._data_lock = threading.Lock()
+        self._path_sources = {}
+        self._sensitive_references = []
+
+    @classmethod
+    def _is_sensitive_path(cls, path: str) -> bool:
+        segments = [
+            segment.casefold()
+            for segment in (urlparse(str(path or "")).path or "").split("/")
+            if segment
+        ]
+        return any(
+            segment in cls.SENSITIVE_FILE_PARTS
+            or segment.startswith((".env.", ".git", "backup.", "config."))
+            or segment.endswith((".bak", ".old", ".backup", ".dump", ".sql"))
+            for segment in segments
+        )
+
+    @staticmethod
+    def _extract_nested_routes(value, output, depth=0):
+        if depth > 6 or len(output) >= 500:
+            return
+        if isinstance(value, dict):
+            for key, item in list(value.items())[:100]:
+                if isinstance(key, str) and key.casefold() in {
+                    "path", "url", "href", "endpoint", "route", "uri"
+                } and isinstance(item, str):
+                    output.append(item)
+                DirectoryBruteforceModule._extract_nested_routes(item, output, depth + 1)
+        elif isinstance(value, list):
+            for item in value[:100]:
+                DirectoryBruteforceModule._extract_nested_routes(item, output, depth + 1)
 
     def run(self):
-        self.logger.info("Starting Directory Bruteforce module...")
+        self.logger.info("Starting application-derived route discovery...")
+        paths = self._load_dynamic_wordlists()
+        sensitive = self.context.get_shared_data("sensitive_route_references", []) or []
 
-        # 1. تحميل قوائم الكلمات الديناميكية
-        paths_to_check = self._load_dynamic_wordlists()
-
-        self.logger.info(f"Directory Bruteforce checking {len(paths_to_check)} paths with {self.max_workers} workers.")
-
-        # 2. تنفيذ الفحص بالتوازي
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            executor.map(self._check_path, paths_to_check)
+            futures = [executor.submit(self._check_path, path) for path in paths]
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception:
+                    self.logger.debug("Route discovery task failed.", exc_info=True)
 
-        self.logger.info("Directory Bruteforce module finished.")
+        self.context.set_shared_data("route_discovery_summary", {
+            "candidate_paths": len(paths),
+            "paths_checked": len(paths),
+            "sensitive_references": len(sensitive),
+            "fixed_wordlist_used": False,
+            "sensitive_file_content_requested": False,
+            "methods_used": ["HEAD", "GET-fallback-on-405"],
+        })
+        self.logger.info(
+            "Application-derived route discovery completed: %s probe paths, %s sensitive source references.",
+            len(paths), len(sensitive),
+        )
+
+    def _add_route_candidate(self, value, source, candidates):
+        if not isinstance(value, str) or not value.strip():
+            return
+        absolute = urljoin(self.context.target_url, value.strip())
+        parsed = urlparse(absolute)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or not self.context.is_in_scope(absolute)
+        ):
+            return
+        path = urlunparse(parsed._replace(query="", fragment="")).rstrip("/") or "/"
+        if path.lower().endswith(self.STATIC_EXTENSIONS):
+            return
+        if self._is_sensitive_path(path):
+            self._sensitive_references.append({
+                "path": parsed.path,
+                "source": source,
+                "content_requested": False,
+                "candidate_only": True,
+            })
+            return
+        candidates.setdefault(path, set()).add(source)
+
+    def _read_public_discovery_documents(self, candidates):
+        for document_name in ("robots.txt", "sitemap.xml"):
+            document_url = urljoin(self.context.target_url, "/" + document_name)
+            try:
+                response = self.context.make_request(
+                    "get", document_url, timeout=5, allow_redirects=False
+                )
+            except Exception:
+                self.logger.debug("Could not retrieve %s.", document_name, exc_info=True)
+                continue
+            if response is None or response.status_code != 200:
+                continue
+            body = str(getattr(response, "text", "") or "")[:self.MAX_DISCOVERY_DOCUMENT_BYTES]
+            if document_name == "robots.txt":
+                for raw_line in body.splitlines()[:3000]:
+                    line = raw_line.split("#", 1)[0].strip()
+                    if ":" not in line:
+                        continue
+                    key, value = line.split(":", 1)
+                    if key.strip().casefold() in {"allow", "disallow", "sitemap"} and value.strip():
+                        self._add_route_candidate(value.strip(), "robots.txt", candidates)
+            else:
+                for match in re.findall(r"(?is)<loc>\s*(.*?)\s*</loc>", body):
+                    self._add_route_candidate(
+                        match.strip().replace("&amp;", "&"),
+                        "sitemap.xml",
+                        candidates,
+                    )
 
     def _load_dynamic_wordlists(self) -> list:
-        """يُعد قائمة الكلمات النهائية بناءً على التقنيات المكتشفة."""
-        techs = self.context.get_shared_data('technologies', {})
+        """Collect routes and route parents from application evidence, not canned names."""
+        candidates = {}
+        target = urlparse(self.context.target_url)
 
-        # يمكنك توسيع هذا الجزء بسهولة لدعم تقنيات أخرى (PHP, Node.js, etc.)
-        if 'wordpress' in techs:
-            self.wordlists['common'].extend(['wp-content', 'wp-includes', 'xmlrpc.php'])
-            self.logger.info("Added WordPress-specific paths to wordlist.")
-        elif 'java' in techs.get('language', ''):
-            self.wordlists['sensitive'].extend(['/META-INF/MANIFEST.MF'])
-            self.logger.info("Added Java-specific paths to wordlist.")
+        for value in self.context.get_shared_data("urls_found", set()) or set():
+            self._add_route_candidate(value, "crawler_link", candidates)
 
-        return self.wordlists['common'] + self.wordlists['sensitive']
+        for form in self.context.get_shared_data("forms_found", []) or []:
+            if isinstance(form, dict) and form.get("url"):
+                self._add_route_candidate(form["url"], "discovered_form", candidates)
+
+        for store_key in (
+            "js_endpoints", "apis_found", "api_operations",
+            "openapi_documents", "api_schemas", "browser_network_observations",
+        ):
+            records = self.context.get_shared_data(store_key, []) or []
+            if isinstance(records, (set, tuple)):
+                records = list(records)
+            if isinstance(records, str):
+                records = [records]
+            if isinstance(records, dict):
+                records = [records]
+            for record in list(records)[:200]:
+                if isinstance(record, str):
+                    self._add_route_candidate(record, store_key, candidates)
+                else:
+                    nested = []
+                    self._extract_nested_routes(record, nested)
+                    for value in nested:
+                        self._add_route_candidate(value, store_key, candidates)
+
+        # Parent route prefixes are inferred from observed application paths.
+        observed_paths = list(candidates.keys())
+        for path in observed_paths:
+            parsed = urlparse(path)
+            if parsed.netloc != target.netloc:
+                continue
+            segments = [segment for segment in parsed.path.split("/") if segment]
+            for count in range(1, min(len(segments), 5)):
+                parent = "/" + "/".join(segments[:count])
+                self._add_route_candidate(parent, "observed_route_parent", candidates)
+
+        self._read_public_discovery_documents(candidates)
+
+        self._sensitive_references = list(self._sensitive_references)
+        self.context.set_shared_data(
+            "sensitive_route_references",
+            self._sensitive_references[:100],
+        )
+        self._path_sources = candidates
+        return sorted(candidates)[:self.max_paths]
 
     def _check_path(self, path: str):
-        """يفحص مساراً واحداً باستخدام HEAD ثم GET كخيار احتياطي."""
-        url = urljoin(self.context.target_url, path.lstrip('/'))
+        """Check route existence with HEAD; use a streamed GET only if HEAD is unsupported."""
+        absolute = urljoin(self.context.target_url, path.lstrip("/"))
+        if not self.context.is_in_scope(absolute):
+            return
         response = None
-
         try:
-            # [إصلاح 2] محاولة استخدام HEAD أولاً لأنه أسرع
-            # [فحص 2026-12 — C2] make_request لم يعد يتعارض مع timeout=
-            response = self.context.make_request('head', url, timeout=5, allow_redirects=False)
-
-            # إذا فشل HEAD أو أعاد رمز حالة غير متوقع، جرب GET
-            if response is None or response.status_code >= 500:
-                # استخدم stream=True لعدم تنزيل المحتوى بالكامل إذا كان كبيراً
-                response = self.context.make_request('get', url, timeout=5, allow_redirects=False, stream=True)
-
-            if response is not None and response.status_code in [200, 401, 403]:
-                self._process_found_path(path, url, response.status_code)
-
-        except Exception as e:
-            self.logger.debug(f"Path check for {url} failed: {e}")
+            response = self.context.make_request(
+                "head", absolute, timeout=5, allow_redirects=False
+            )
+            if response is None or response.status_code == 405:
+                response = self.context.make_request(
+                    "get", absolute, timeout=5, allow_redirects=False, stream=True
+                )
+            if response is not None and response.status_code in {200, 401, 403}:
+                self._process_found_path(path, absolute, response.status_code)
+        except Exception:
+            self.logger.debug("Route probe failed for %s.", absolute, exc_info=True)
+        finally:
+            if response is not None and getattr(response, "raw", None) is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
 
     def _process_found_path(self, path: str, url: str, status_code: int):
-        """يعالج المسار الذي تم العثور عليه (يسجل الثغرة ويحدث السياق)."""
-        is_sensitive = path in self.wordlists['sensitive']
-        log_level = self.logger.warning if is_sensitive else self.logger.info
-        log_level(f"Found {'SENSITIVE' if is_sensitive else 'interesting'} path: {url} (Status: {status_code})")
-
-        # [إصلاح 3] تحديث السياق بطريقة آمنة للتزامن (Thread-safe)
+        source_names = sorted(self._path_sources.get(path, set()))
+        self.logger.info(
+            "Discovered application route: %s (HTTP %s; source=%s)",
+            url, status_code, ",".join(source_names),
+        )
         with self._data_lock:
-            interesting_paths = self.context.get_shared_data('interesting_paths', set())
-            interesting_paths.add(url)
-            self.context.set_shared_data('interesting_paths', interesting_paths)
-
-        if is_sensitive:
-            self.context.add_vulnerability(
-                name="Sensitive File/Directory Exposed",
-                severity="High",
-                description=f"A potentially sensitive resource was discovered at '{path}'. Exposing files like '.git' or '.env' can lead to critical information disclosure.",
-                cwe="CWE-538",  # File and Directory Information Exposure
-                remediation="Ensure that sensitive configuration, backup, and version control files are not publicly accessible.",
-                evidence={'url': url, 'status_code': status_code}
-            )
+            interesting = self.context.get_shared_data("interesting_paths", set()) or set()
+            interesting.add(url)
+            self.context.set_shared_data("interesting_paths", interesting)
+            sources = self.context.get_shared_data("route_discovery_sources", {}) or {}
+            sources[url] = source_names
+            self.context.set_shared_data("route_discovery_sources", sources)
