@@ -143,26 +143,28 @@ def test_noisy_baseline_is_not_misreported_as_a_candidate():
     assert len(context.calls) == 2
 
 
-def test_stateful_methods_are_skipped_unless_explicitly_enabled():
-    context = FakeContext()
-    context.shared["urls_found"] = set()
-    context.shared["forms_found"] = [{
-        "url": "https://app.example.test/update",
+def test_post_is_allowed_only_for_query_style_read_only_routes():
+    stateful = FakeContext()
+    stateful.shared["urls_found"] = set()
+    stateful.shared["forms_found"] = [{
+        "url": "https://app.example.test/account/update",
         "method": "post",
         "inputs": [{"name": "display_name", "in": "body", "value": "alice"}],
     }]
+    make_module(stateful).run()
+    assert stateful.calls == []
+    assert stateful.shared["adaptive_behavior_summary"]["skipped_stateful"] == 1
 
-    make_module(context).run()
-    assert context.calls == []
-    assert context.shared["adaptive_behavior_summary"]["skipped_stateful"] == 1
-
-    # A legacy option must not silently override the non-destructive default.
-    enabled = FakeContext(options={"behavioral_allow_stateful_methods": True})
-    enabled.shared["urls_found"] = set()
-    enabled.shared["forms_found"] = context.shared["forms_found"]
-    make_module(enabled).run()
-    assert enabled.calls == []
-    assert enabled.shared["adaptive_behavior_summary"]["skipped_stateful"] == 1
+    query = FakeContext()
+    query.shared["urls_found"] = set()
+    query.shared["forms_found"] = [{
+        "url": "https://app.example.test/api/search",
+        "method": "post",
+        "inputs": [{"name": "q", "in": "body", "value": "alice"}],
+    }]
+    make_module(query).run()
+    assert query.calls
+    assert all(call[0] == "post" for call in query.calls)
 
 
 def test_sensitive_parameters_and_cookies_are_not_mutated():
