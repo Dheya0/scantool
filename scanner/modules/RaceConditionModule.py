@@ -1,6 +1,8 @@
 # /scanner/modules/RaceConditionModule.py
 
+import re
 import threading
+from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List
 
