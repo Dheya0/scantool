@@ -37,6 +37,8 @@ class AdaptiveBehaviorModule(ScannerModule):
     _SENSITIVE_PARTS = (
         "password", "passwd", "secret", "token", "csrf", "session",
         "authorization", "credential", "apikey", "privatekey", "signature",
+        "command", "cmd", "shell", "exec", "process", "script",
+        "webhook", "callback", "redirect", "payment", "transfer",
     )
 
     def run(self):
