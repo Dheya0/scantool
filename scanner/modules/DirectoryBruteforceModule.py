@@ -39,6 +39,7 @@ class DirectoryBruteforceModule(ScannerModule):
         self._data_lock = threading.Lock()
         self._path_sources = {}
         self._sensitive_references = []
+        self._stateful_route_candidates = []
 
     @classmethod
     def _is_sensitive_path(cls, path: str) -> bool:
@@ -47,12 +48,29 @@ class DirectoryBruteforceModule(ScannerModule):
             for segment in (urlparse(str(path or "")).path or "").split("/")
             if segment
         ]
-        return any(
-            segment in cls.SENSITIVE_FILE_PARTS
-            or segment.startswith((".env.", ".git", "backup.", "config."))
-            or segment.endswith((".bak", ".old", ".backup", ".dump", ".sql"))
-            for segment in segments
-        )
+        for segment in segments:
+            tokens = set(re.split(r"[^a-z0-9.]+", segment))
+            if (
+                segment in cls.SENSITIVE_FILE_PARTS
+                or tokens.intersection(cls.SENSITIVE_FILE_PARTS)
+                or segment.startswith((".env.", ".git", "backup.", "config."))
+                or segment.endswith((".bak", ".old", ".backup", ".dump", ".sql"))
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _is_stateful_route(path: str) -> bool:
+        tokens = {
+            token.casefold()
+            for token in re.split(r"[/_.\\-]+", urlparse(str(path or "")).path or "")
+            if token
+        }
+        return bool(tokens.intersection({
+            "logout", "signout", "delete", "remove", "destroy", "reset",
+            "transfer", "payment", "checkout", "purchase", "unsubscribe",
+            "revoke", "confirm", "submit", "create", "update", "upload",
+        }))
 
     @staticmethod
     def _extract_nested_routes(value, output, depth=0):
@@ -91,6 +109,7 @@ class DirectoryBruteforceModule(ScannerModule):
             "candidate_paths": len(paths),
             "paths_checked": len(paths),
             "sensitive_references": len(sensitive),
+            "stateful_route_candidates": len(self._stateful_route_candidates),
             "fixed_wordlist_used": False,
             "sensitive_file_content_requested": False,
             "methods_used": ["HEAD", "GET-fallback-on-405"],
@@ -207,9 +226,17 @@ class DirectoryBruteforceModule(ScannerModule):
         return sorted(candidates)[:self.max_paths]
 
     def _check_path(self, path: str):
-        """Check route existence with HEAD; use a streamed GET only if HEAD is unsupported."""
+        """Check route existence with HEAD; skip action-like routes entirely."""
         absolute = urljoin(self.context.target_url, path.lstrip("/"))
         if not self.context.is_in_scope(absolute):
+            return
+        if self._is_stateful_route(absolute):
+            with self._data_lock:
+                self._stateful_route_candidates.append({
+                    "url": absolute,
+                    "source": sorted(self._path_sources.get(path, set())),
+                    "probe_sent": False,
+                })
             return
         response = None
         try:
