@@ -435,6 +435,10 @@ def test_fingerprint_caps_rpc_observations_and_skips_unbuffered_streams():
             self.text_reads += 1
             return self._body
 
+        @text.setter
+        def text(self, value):
+            self._body = value
+
     unbuffered = UnbufferedResponse()
     before = context.shared["protocol_message_inventory"]["observation_count"]
     module.analyze_response(unbuffered)
