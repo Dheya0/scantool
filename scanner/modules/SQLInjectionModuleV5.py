@@ -217,8 +217,12 @@ class SQLInjectionModuleV5(ScannerModule):
     @staticmethod
     def _response_profile_for_boolean_pair(response, probe_values=(), original=""):
         body = str(getattr(response, "text", "") or "")[:24000]
-        candidates = [str(original or "")]
-        candidates.extend(str(value) for value in probe_values if value is not None)
+        # Remove the complete submitted value before its baseline substring;
+        # otherwise deleting the original prefix first can leave a reflected tail.
+        candidates = [
+            *(str(value) for value in probe_values if value is not None),
+            str(original or ""),
+        ]
         for value in candidates:
             if value:
                 body = body.replace(value, "")
