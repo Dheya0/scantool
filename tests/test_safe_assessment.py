@@ -198,3 +198,60 @@ def test_read_only_resource_routes_are_not_blocked_by_action_heuristics():
         "GET", "https://app.example.test/api/payment-methods", {}
     )
     assert allowed is True
+
+
+
+def test_exact_dom_attribute_xss_canary_is_allowed_for_read_only_get_only():
+    nonce = "a1b2c3d4e5f60718"
+    probe = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        f"onload=\"document.documentElement.setAttribute('data-esscan-xss','{nonce}')\"></svg>"
+    )
+    allowed, reason = check_safe_request(
+        "GET",
+        "https://app.example.test/search",
+        {"params": {"q": probe}},
+        assessment_probe_kind="xss_dom_canary",
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
+
+
+def test_dom_xss_canary_rejects_alert_or_network_capable_event_code():
+    unsafe_probe = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'onload="fetch(\\'https://example.invalid/\\')"></svg>'
+    )
+    allowed, reason = check_safe_request(
+        "GET",
+        "https://app.example.test/search",
+        {"params": {"q": unsafe_probe}},
+        assessment_probe_kind="xss_dom_canary",
+    )
+    assert allowed is False
+    assert reason == "invalid_xss_dom_canary"
+
+
+def test_dom_xss_canary_is_rejected_for_post_and_stateful_get_routes():
+    nonce = "a1b2c3d4e5f60718"
+    probe = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        f"onload=\"document.documentElement.setAttribute('data-esscan-xss','{nonce}')\"></svg>"
+    )
+    post_allowed, post_reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"data": {"q": probe}},
+        assessment_read_only=True,
+        assessment_probe_kind="xss_dom_canary",
+    )
+    get_allowed, get_reason = check_safe_request(
+        "GET",
+        "https://app.example.test/account/logout",
+        {"params": {"q": probe}},
+        assessment_probe_kind="xss_dom_canary",
+    )
+    assert post_allowed is False
+    assert post_reason == "xss_dom_canary_requires_read_only_get"
+    assert get_allowed is False
+    assert get_reason == "stateful_route_not_probeable_by_default"
