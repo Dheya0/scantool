@@ -17,6 +17,7 @@ except ImportError:
 # [1. التغيير المعماري] استيراد الفئات الأساسية
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class XSSModuleV5(ScannerModule):
@@ -38,6 +39,9 @@ class XSSModuleV5(ScannerModule):
 
     def run(self):
         self.logger.info("Starting advanced XSS module (Reflected, Stored, DOM, Headers)...")
+        if is_safe_assessment(self.context.options):
+            self._run_non_destructive_checks()
+            return
 
         # [2. استخدام السياق]
         xss_payloads = self.context.payloads.get('xss', [])
@@ -67,6 +71,78 @@ class XSSModuleV5(ScannerModule):
             self._test_dom_based_xss(url)
 
         self.logger.info("XSS module finished.")
+
+
+    def _run_non_destructive_checks(self):
+        """Use a unique inert HTML canary; never execute JavaScript or store input."""
+        points = [
+            point for point in self._collect_injection_points()
+            if str(point.get("method", "get")).lower() == "get"
+            and str(point.get("input_location", "query")).lower() == "query"
+            and point.get("type") != "header"
+            and not re.search(
+                r"(?i)password|passwd|secret|token|session|auth|csrf|api.?key|command|shell|exec",
+                str(point.get("param", "")),
+            )
+        ]
+        summary = {
+            "mode": "non_destructive",
+            "points_discovered": len(points),
+            "points_tested": 0,
+            "html_injection_candidates": 0,
+            "script_execution_attempted": False,
+            "stored_input_attempted": False,
+        }
+
+        for point in points[:20]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            nonce = uuid.uuid4().hex[:16]
+            marker = f"esscan-{nonce}"
+            probe = f'<esscan-canary data-esscan="{marker}"></esscan-canary>'
+            response, test_url = self._send_payload(point, probe)
+            if not got_response(response) or not response.text:
+                continue
+            summary["points_tested"] += 1
+            soup = BeautifulSoup(response.text, "html.parser")
+            element = soup.find("esscan-canary", attrs={"data-esscan": marker})
+            if element is None:
+                continue
+
+            summary["html_injection_candidates"] += 1
+            self.context.add_vulnerability(
+                name="Potential HTML Injection / XSS Candidate",
+                severity="Info",
+                description=(
+                    "A unique inert custom element was reflected as parsed markup. This confirms "
+                    "HTML-context interpretation, not JavaScript execution or a confirmed XSS."
+                ),
+                cwe="CWE-79",
+                remediation=(
+                    "Apply context-aware output encoding and review the template or client-side "
+                    "sink. Use an isolated test page for any later executable browser validation."
+                ),
+                evidence={
+                    "url": test_url,
+                    "parameter": point.get("param"),
+                    "input_location": "query",
+                    "probe_kind": "inert_custom_element_canary",
+                    "marker": marker,
+                    "parsed_as_html_element": True,
+                    "script_execution_attempted": False,
+                    "stored_input_attempted": False,
+                    "candidate_only": True,
+                },
+                confidence=0.50,
+            )
+
+        for url in list(self.context.get_shared_data("urls_found", []) or [])[:80]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            self._test_dom_based_xss(url)
+
+        self.context.set_shared_data("xss_safe_assessment", summary)
+        self.logger.info("Non-destructive XSS assessment summary: %s", summary)
 
     def _collect_injection_points(self) -> List[Dict[str, Any]]:
         """
@@ -212,10 +288,11 @@ class XSSModuleV5(ScannerModule):
             evidence = match.group(0).strip()
             self.context.add_vulnerability(
                 name="Potential DOM-Based XSS",
-                severity="Medium",
-                description="The page's client-side script appears to use a controllable data source with a dangerous sink.",
+                severity="Info",
+                description="Static source-to-sink indicators were observed. This is a review candidate, not proof that attacker-controlled data reaches the sink at runtime.",
                 cwe="CWE-79",
                 remediation="Sanitize all client-side data using trusted libraries like DOMPurify.",
-                evidence={'url': url, 'evidence_snippet': f"{evidence[:150]}..."}
+                evidence={'url': url, 'evidence_snippet': f"{evidence[:150]}...", 'candidate_only': True, 'dynamic_execution_attempted': False},
+                confidence=0.45,
             )
             return  # نكتفي بالإبلاغ مرة واحدة لكل صفحة لتقليل الضوضاء
