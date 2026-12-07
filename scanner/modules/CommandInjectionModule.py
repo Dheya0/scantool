@@ -112,7 +112,9 @@ class CommandInjectionModule(ScannerModule):
         for point in points[:12]:
             if self.context.remaining_scan_seconds <= 0:
                 break
-            baseline_value = self._baseline_value(point)
+            # Never replay the application's captured command-like value: it could
+            # itself be executable. Establish the baseline with a fixed inert token.
+            baseline_value = "esscan"
             baseline, _ = self._send_payload(point, baseline_value)
             if not got_response(baseline):
                 continue
