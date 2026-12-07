@@ -2,9 +2,12 @@
 
 import re
 import time
+import hashlib
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from difflib import SequenceMatcher
 from typing import Optional, Dict, Any
+from urllib.parse import quote
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
@@ -98,7 +101,8 @@ class SQLInjectionModuleV5(ScannerModule):
             "points_tested": 0,
             "candidate_count": 0,
             "timing_tests": 0,
-            "boolean_extraction_tests": 0,
+            "boolean_pair_tests": 0,
+            "boolean_pair_candidates": 0,
             "union_or_data_extraction_tests": 0,
             "read_only_post_points": sum(1 for point in points if point.get("method") == "post"),
         }
@@ -107,12 +111,13 @@ class SQLInjectionModuleV5(ScannerModule):
             if self.context.remaining_scan_seconds <= 0:
                 break
             method = str(point.get("method", "get")).lower()
-            original = self._baseline_value(point)
-            original = "" if original is None else str(original)
+            raw_original = self._baseline_value(point)
+            original = "" if raw_original is None else str(raw_original)
             if method == "get":
                 baseline_response = self.context.make_request("get", point["url"])
             else:
-                baseline_response, _ = self._send_payload(point, original)
+                # Preserve the original JSON primitive type in the baseline request.
+                baseline_response, _ = self._send_payload(point, raw_original)
             if not got_response(baseline_response):
                 continue
 
@@ -167,8 +172,174 @@ class SQLInjectionModuleV5(ScannerModule):
                 )
                 break
 
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            summary["boolean_pair_tests"] += 1
+            if self._test_adaptive_boolean_pair(point, original, baseline_response):
+                summary["boolean_pair_candidates"] += 1
+                summary["candidate_count"] += 1
+
         self.context.set_shared_data("sqli_safe_assessment", summary)
         self.logger.info("Adaptive SQL assessment summary: %s", summary)
+
+
+    @staticmethod
+    def _synthesize_boolean_pair(original: str, nonce: str | None = None):
+        """Synthesize a same-shape true/false predicate pair from the observed value."""
+        nonce = nonce or uuid.uuid4().hex[:8]
+        value = str(original or "").strip()
+        if not value:
+            return None
+
+        if re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+            number = value
+            return (
+                f"{number} AND {nonce}= {nonce}",
+                f"{number} AND {nonce}= {int(nonce, 16) + 1}",
+                "numeric_boolean_pair",
+            )
+
+        # Keep the expression constant-only. The paired values differ in one
+        # predicate operand, so a repeatable response split is informative.
+        suffix_true = f"' AND '{nonce}'='{nonce}"
+        suffix_false = f"' AND '{nonce}'='{nonce}x"
+        return (
+            value + suffix_true,
+            value + suffix_false,
+            "string_boolean_pair",
+        )
+
+    @staticmethod
+    def _response_profile_for_boolean_pair(response, probe_values=(), original=""):
+        body = str(getattr(response, "text", "") or "")[:24000]
+        candidates = [str(original or "")]
+        candidates.extend(str(value) for value in probe_values if value is not None)
+        for value in candidates:
+            if value:
+                body = body.replace(value, "")
+                body = body.replace(quote(value, safe=""), "")
+        body = re.sub(
+            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+            "<uuid>", body, flags=re.I,
+        )
+        body = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ][0-9:.+-]+Z?\b", "<timestamp>", body)
+        content_type = str(
+            (getattr(response, "headers", {}) or {}).get("Content-Type", "")
+        ).split(";", 1)[0].strip().lower()
+        return {
+            "status": int(getattr(response, "status_code", 0) or 0),
+            "content_type": content_type,
+            "body": body,
+            "hash": hashlib.sha256(body.encode("utf-8", "replace")).hexdigest(),
+        }
+
+    @staticmethod
+    def _profile_similarity(left, right):
+        if left["status"] != right["status"] or left["content_type"] != right["content_type"]:
+            return 0.0
+        return SequenceMatcher(
+            None, left["body"], right["body"], autojunk=True
+        ).ratio()
+
+    def _test_adaptive_boolean_pair(self, point, original, baseline_response):
+        """Verify a read-only SQL predicate pair using repeatability and baseline restoration."""
+        if not got_response(baseline_response) or int(baseline_response.status_code) >= 400:
+            return False
+        pair = self._synthesize_boolean_pair(original)
+        if not pair:
+            return False
+        true_value, false_value, probe_kind = pair
+
+        true_response, _ = self._send_payload(point, true_value)
+        false_response, _ = self._send_payload(point, false_value)
+        if not got_response(true_response) or not got_response(false_response):
+            return False
+        if int(true_response.status_code) >= 500 or int(false_response.status_code) >= 500:
+            return False
+
+        baseline_profile = self._response_profile_for_boolean_pair(
+            baseline_response, original=original
+        )
+        true_profile = self._response_profile_for_boolean_pair(
+            true_response, (true_value,), original
+        )
+        false_profile = self._response_profile_for_boolean_pair(
+            false_response, (false_value,), original
+        )
+        true_similarity = self._profile_similarity(baseline_profile, true_profile)
+        false_similarity = self._profile_similarity(baseline_profile, false_profile)
+        branch_similarity = self._profile_similarity(true_profile, false_profile)
+
+        # Repeat both branches. A one-off cache miss, rotating token, or unstable
+        # response must not become a SQLi finding.
+        repeat_true, _ = self._send_payload(point, true_value)
+        repeat_false, _ = self._send_payload(point, false_value)
+        if not got_response(repeat_true) or not got_response(repeat_false):
+            return False
+        repeat_true_profile = self._response_profile_for_boolean_pair(
+            repeat_true, (true_value,), original
+        )
+        repeat_false_profile = self._response_profile_for_boolean_pair(
+            repeat_false, (false_value,), original
+        )
+        true_repeatability = self._profile_similarity(true_profile, repeat_true_profile)
+        false_repeatability = self._profile_similarity(false_profile, repeat_false_profile)
+
+        confirmed = (
+            true_similarity >= 0.90
+            and false_similarity <= 0.82
+            and branch_similarity <= 0.82
+            and true_repeatability >= 0.94
+            and false_repeatability >= 0.94
+        )
+        if not confirmed:
+            return False
+
+        self.context.add_vulnerability(
+            name="Potential Boolean-Based SQL Injection (Adaptive Differential Pair)",
+            severity="Medium",
+            description=(
+                "A generated constant-only true/false predicate pair produced a repeatable "
+                "response split: the true branch matched the baseline, while the false branch "
+                "changed application output. This is strong evidence of SQL expression influence, "
+                "but does not demonstrate data extraction or a state-changing operation."
+            ),
+            cwe="CWE-89",
+            remediation=(
+                "Use parameterized queries and avoid concatenating untrusted input into SQL syntax. "
+                "Confirm the query construction path with the application owner in a staging environment."
+            ),
+            evidence={
+                "url": point.get("url"),
+                "method": str(point.get("method", "GET")).upper(),
+                "parameter": point.get("param"),
+                "input_location": point.get("input_location", "query"),
+                "probe_kind": probe_kind,
+                "comparison": {
+                    "baseline_to_true_similarity": round(true_similarity, 4),
+                    "baseline_to_false_similarity": round(false_similarity, 4),
+                    "true_to_false_similarity": round(branch_similarity, 4),
+                    "true_branch_repeatability": round(true_repeatability, 4),
+                    "false_branch_repeatability": round(false_repeatability, 4),
+                },
+                "response_statuses": {
+                    "baseline": baseline_profile["status"],
+                    "true": true_profile["status"],
+                    "false": false_profile["status"],
+                },
+                "response_fingerprints": {
+                    "baseline": baseline_profile["hash"],
+                    "true": true_profile["hash"],
+                    "false": false_profile["hash"],
+                },
+                "predicate_values_retained": False,
+                "data_extraction_attempted": False,
+                "time_delay_attempted": False,
+                "state_change_attempted": False,
+            },
+            confidence=0.82,
+        )
+        return True
 
     @staticmethod
     def _is_sensitive_parameter(name):
