@@ -282,22 +282,37 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @staticmethod
     def _prioritize_probes(probes, point, baseline):
-        """Prioritize probes using the inferred field contract and response type."""
+        """Prioritize contract-breaking probes before low-information formatting changes."""
         field = point.get("context", {}).get("field", {})
-        declared = str(field.get("type", "") if isinstance(field, dict) else "").lower()
+        field = field if isinstance(field, dict) else {}
+        declared = str(field.get("type") or field.get("format") or "").lower()
         content_type = str(baseline.get("content_type", ""))
+        is_json_body = (
+            str(point.get("input_location", "")).lower() == "body"
+            and str(point.get("body_kind", "")).lower() == "json"
+        )
+
         def score(item):
             kind = item[0]
             value = 0
-            if declared in {"number", "integer", "decimal", "float"} and "numeric" in kind:
-                value += 5
-            if declared in {"boolean", "bool", "checkbox"} and ("boolean" in kind or "toggle" in kind):
-                value += 5
+            if is_json_body and kind.startswith("json_"):
+                value += 8
+            if declared in {"number", "integer", "decimal", "float", "int"}:
+                if any(token in kind for token in ("numeric", "integer_to", "number_to")):
+                    value += 6
+            if declared in {"boolean", "bool", "checkbox"}:
+                if "boolean" in kind or "toggle" in kind:
+                    value += 6
+            if declared in {"string", "text", "password"} and "to_string" not in kind:
+                value += 1
+            if isinstance(field.get("enum"), list) and "enum" in kind:
+                value += 4
             if "json" in content_type and ("type" in kind or "null" in kind):
                 value += 2
             if "unicode" in kind or "normalization" in kind:
                 value += 1
             return -value
+
         return sorted(probes, key=score)
 
     def _reasoning_trace(self, point, baseline, anomaly, confirmed, outcome, verification=None):
@@ -481,6 +496,42 @@ class AdaptiveBehaviorModule(ScannerModule):
             # new object with unknown side effects.
             add("object_key_order_variation", dict(reversed(list(value.items()))))
 
+        # JSON APIs preserve primitive types. A type-boundary probe is therefore
+        # more informative than merely stringifying every value.
+        is_json_body = (
+            str(point.get("input_location", "")).lower() == "body"
+            and str(point.get("body_kind", "")).lower() == "json"
+        )
+        declared_type = str(field.get("type") or field.get("format") or "").lower()
+
+        if is_json_body:
+            if isinstance(value, str):
+                stripped = value.strip()
+                if re.fullmatch(r"-?\d+", stripped or ""):
+                    add("json_string_to_integer", int(stripped))
+                elif re.fullmatch(r"-?(?:\d+\.\d*|\d*\.\d+)", stripped or ""):
+                    add("json_string_to_number", float(stripped))
+                if stripped.lower() in {"true", "false"}:
+                    add("json_string_to_boolean", stripped.lower() == "true")
+                else:
+                    add("json_string_to_null", None)
+            elif isinstance(value, bool):
+                add("json_boolean_to_string", "true" if value else "false")
+                add("json_boolean_to_null", None)
+            elif isinstance(value, int) and not isinstance(value, bool):
+                add("json_integer_to_string", str(value))
+                add("json_integer_to_null", None)
+            elif isinstance(value, float) and math.isfinite(value):
+                add("json_number_to_string", str(value))
+                add("json_number_to_null", None)
+            elif value is None:
+                add("json_null_to_string", "x")
+                add("json_null_to_boolean", False)
+            elif isinstance(value, list):
+                add("json_array_to_null", None)
+            elif isinstance(value, dict):
+                add("json_object_to_null", None)
+
         enum_values = field.get("enum")
         if isinstance(enum_values, list):
             for candidate in enum_values:
@@ -502,6 +553,9 @@ class AdaptiveBehaviorModule(ScannerModule):
             "material_body_change": "input_dependent_content_or_business_rule",
             "large_body_divergence": "conditional_response_content",
             "response_size_shift": "response_boundary_or_filtering_difference",
+            "access_control_policy_transition": "authentication_or_cross_origin_policy_branch",
+            "cache_policy_transition": "cache_variance_or_cache_key_behavior",
+            "security_header_transition": "input_dependent_security_header_policy",
         }
         for signal in signals or []:
             hypothesis = mapping.get(signal)
@@ -568,10 +622,23 @@ class AdaptiveBehaviorModule(ScannerModule):
             parsed = urlparse(location)
             location = parsed.path or location
         content_type = str(headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+        # Keep security-relevant response metadata but never retain cookie values.
+        policy_headers = {
+            "access_control_allow_origin": str(headers.get("Access-Control-Allow-Origin", "") or "").strip().lower()[:160],
+            "access_control_allow_credentials": str(headers.get("Access-Control-Allow-Credentials", "") or "").strip().lower(),
+            "www_authenticate_present": bool(headers.get("WWW-Authenticate")),
+            "cache_control": str(headers.get("Cache-Control", "") or "").strip().lower()[:160],
+            "content_security_policy_present": bool(headers.get("Content-Security-Policy")),
+            "x_frame_options": str(headers.get("X-Frame-Options", "") or "").strip().lower()[:80],
+            "referrer_policy": str(headers.get("Referrer-Policy", "") or "").strip().lower()[:80],
+            "permissions_policy_present": bool(headers.get("Permissions-Policy")),
+            "allow": str(headers.get("Allow", "") or "").strip().lower()[:120],
+        }
         return {
             "status": int(getattr(response, "status_code", 0) or 0),
             "location": location,
             "content_type": content_type,
+            "policy_headers": policy_headers,
             "json_shape": tuple(json_shape),
             "body": normalized,
             "length": len(body),
@@ -594,6 +661,29 @@ class AdaptiveBehaviorModule(ScannerModule):
         if left["json_shape"] != right["json_shape"] and (left["json_shape"] or right["json_shape"]):
             score += 0.28
             signals.append("json_contract_change")
+
+        left_policy = left.get("policy_headers", {})
+        right_policy = right.get("policy_headers", {})
+        auth_keys = (
+            "access_control_allow_origin",
+            "access_control_allow_credentials",
+            "www_authenticate_present",
+        )
+        if any(left_policy.get(key) != right_policy.get(key) for key in auth_keys):
+            score += 0.14
+            signals.append("access_control_policy_transition")
+
+        if left_policy.get("cache_control") != right_policy.get("cache_control"):
+            score += 0.08
+            signals.append("cache_policy_transition")
+
+        security_keys = (
+            "content_security_policy_present", "x_frame_options",
+            "referrer_policy", "permissions_policy_present", "allow",
+        )
+        if any(left_policy.get(key) != right_policy.get(key) for key in security_keys):
+            score += 0.08
+            signals.append("security_header_transition")
 
         similarity = SequenceMatcher(
             None, left["body"], right["body"], autojunk=True
