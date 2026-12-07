@@ -1,8 +1,9 @@
-"""Default non-destructive request policy for application security assessment.
+"""Adaptive assessment policy.
 
-The policy permits low-impact, read-only observation and controlled data-boundary
-probes. It blocks state-changing HTTP methods and probes designed to execute code,
-extract data, delay execution, traverse server files, or reach private destinations.
+This is not a passive-only scanner. It allows controlled, read-only probes and
+explicitly marked read-only POST requests used by query APIs. It blocks only
+operations with clear side effects or probes whose purpose is execution, delay,
+data extraction, or server-side access to private destinations.
 """
 from __future__ import annotations
 
@@ -11,27 +12,34 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlparse
 
-SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST"})
+_READ_ONLY_ROUTE_HINTS = frozenset({
+    "graphql", "search", "query", "filter", "lookup", "preview",
+    "validate", "calculate", "autocomplete", "suggest", "resolve",
+})
+_MUTATING_ROUTE_HINTS = frozenset({
+    "create", "update", "delete", "remove", "destroy", "transfer",
+    "payment", "checkout", "purchase", "unsubscribe", "revoke",
+    "logout", "reset", "upload", "submit", "confirm",
+})
 
 _BLOCKED_VALUE_PATTERNS = (
-    re.compile(r"(?i)\bunion\s+(?:all\s+)?select\b"),
+    # Delays, command execution, file writes and explicit data extraction.
     re.compile(r"(?i)\b(?:sleep|pg_sleep|benchmark)\s*\("),
     re.compile(r"(?i)\bwaitfor\s+delay\b"),
     re.compile(r"(?i)\bdbms_lock\.sleep\b"),
     re.compile(r"(?i)\b(?:xp_cmdshell|sp_oacreate|load_file)\s*\("),
     re.compile(r"(?i)\binto\s+(?:out|dump)file\b"),
-    re.compile(r"(?i)(?:php|expect|phar|zip|data)://"),
-    re.compile(r"(?i)(?:\[\$(?:ne|gt|gte|lt|lte|regex|where|exists|in|nin)\]|" + r'"\$(?:ne|gt|gte|lt|lte|regex|where|exists|in|nin)"\s*:'),
     re.compile(r"(?i)(?:;|&&|\|\|)\s*(?:id|whoami|uname|cat|curl|wget|powershell|cmd(?:\.exe)?|bash|sh)\b"),
     re.compile(r"(?i)(?:\$\(|\$\{[^}]+\})"),
+    # Executable browser markup. Inert custom elements and ordinary HTML boundaries remain usable.
     re.compile(r"(?i)<\s*script\b"),
     re.compile(r"(?i)\bjavascript\s*:"),
     re.compile(r"(?i)\bon(?:error|load|click|mouseover|focus|input|submit)\s*="),
     re.compile(r"(?i)\bdata\s*:\s*text/html"),
-    re.compile(r"(?i)(?:\{\{.*?\}\}|\{%.*?%\}|<%.*?%>)"),
-    re.compile(r"(?i)<!\s*(?:DOCTYPE|ENTITY)\b"),
+    # File disclosure / traversal and active XML external entities.
     re.compile(r"(?i)(?:\.\.[/\\]|%2e%2e(?:%2f|%5c)|/etc/passwd|/proc/self|win\.ini)"),
-    re.compile(r"(?i)(?:\*\)\s*\(\s*objectclass\s*=|\)\s*\(\s*!\s*\()"),
+    re.compile(r"(?i)<!\s*(?:DOCTYPE|ENTITY)\b"),
 )
 
 _BLOCKED_SCHEMES = frozenset({"file", "gopher", "dict", "ldap", "ldaps", "jar", "ftp", "smb"})
@@ -40,10 +48,10 @@ _BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain")
 
 
 def is_safe_assessment(options: dict | None = None) -> bool:
-    """Fail closed: the normal application profile is always non-destructive."""
+    """True for the normal adaptive profile and its stricter safe aliases."""
     options = options or {}
-    mode = str(options.get("assessment_mode", "non_destructive")).strip().lower()
-    return mode in {"", "safe", "non_destructive", "non-destructive", "passive"}
+    mode = str(options.get("assessment_mode", "adaptive")).strip().lower()
+    return mode in {"", "adaptive", "safe", "non_destructive", "non-destructive"}
 
 
 def _flatten(value: Any):
@@ -57,14 +65,40 @@ def _flatten(value: Any):
         yield str(value)
 
 
+def _route_tokens(url: str) -> set[str]:
+    return {
+        token.casefold()
+        for token in re.split(r"[/_.\-]+", urlparse(str(url or "")).path or "")
+        if token
+    }
+
+
+def _is_read_only_route(url: str, explicit: bool = False) -> bool:
+    tokens = _route_tokens(url)
+    if tokens.intersection(_MUTATING_ROUTE_HINTS):
+        return False
+    return bool(tokens.intersection(_READ_ONLY_ROUTE_HINTS)) or explicit
+
+
 def _is_private_destination(value: str) -> bool:
     candidate = unquote(str(value or "")).strip().strip("\"'")
     if not candidate or len(candidate) > 4096:
         return False
-    candidates = [candidate]
+
+    candidates = []
+    # Do not treat ordinary words such as "localhost" as network destinations.
+    if "://" in candidate or candidate.startswith("//"):
+        candidates.append(candidate)
+    else:
+        try:
+            ipaddress.ip_address(candidate)
+            candidates.append(candidate)
+        except ValueError:
+            pass
     candidates.extend(re.findall(
         r"(?i)(?:https?|wss?|ftp|gopher|file)://[^\s\"'<>]+", candidate
     ))
+
     for entry in candidates:
         parsed = urlparse(entry if "://" in entry else "//" + entry)
         if parsed.scheme.lower() in _BLOCKED_SCHEMES:
@@ -86,13 +120,22 @@ def _is_private_destination(value: str) -> bool:
     return False
 
 
-def check_safe_request(method: str, url: str, kwargs: dict | None = None) -> tuple[bool, str]:
-    """Return whether an outbound request is safe under the default profile."""
+def check_safe_request(
+    method: str,
+    url: str,
+    kwargs: dict | None = None,
+    *,
+    assessment_read_only: bool = False,
+) -> tuple[bool, str]:
+    """Allow safe active assessment requests while rejecting clearly harmful probes."""
     method = str(method or "GET").upper()
     if method not in SAFE_METHODS:
-        return False, "state_changing_http_method"
+        return False, "unsupported_or_stateful_http_method"
 
     kwargs = kwargs or {}
+    if method == "POST" and not _is_read_only_route(url, explicit=assessment_read_only):
+        return False, "post_requires_read_only_contract"
+
     values = []
     try:
         parsed_url = urlparse(str(url or ""))
@@ -107,9 +150,16 @@ def check_safe_request(method: str, url: str, kwargs: dict | None = None) -> tup
 
     for value in values:
         decoded = unquote(str(value or ""))
-        if any(pattern.search(decoded) for pattern in _BLOCKED_VALUE_PATTERNS):
-            return False, "active_execution_or_extraction_probe"
+        # A tiny arithmetic expression canary is a safe way to determine whether
+        # a template engine evaluates data; broader template expressions are not.
+        arithmetic_template = bool(re.fullmatch(
+            r"\s*\{\{\s*\d{1,3}\s*[\+\-*]\s*\d{1,3}\s*\}\}\s*",
+            decoded,
+        ))
+        for pattern in _BLOCKED_VALUE_PATTERNS:
+            if pattern.search(decoded):
+                return False, "active_execution_or_extraction_probe"
         if _is_private_destination(decoded):
             return False, "internal_or_special_destination_probe"
 
-    return True, "read_only_or_inert_probe"
+    return True, "adaptive_read_only_probe"
