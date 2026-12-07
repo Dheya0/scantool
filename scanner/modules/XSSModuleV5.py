@@ -115,7 +115,7 @@ class XSSModuleV5(ScannerModule):
             "script_execution_attempted": False,
             "script_execution_confirmed": 0,
             "stored_input_attempted": False,
-            "browser_verification_available": bool(self.context.selenium_driver and WebDriverWait),
+            "browser_verification_available": False,
             "read_only_post_points": sum(1 for point in points if point.get("method") == "post"),
         }
 
@@ -141,17 +141,24 @@ class XSSModuleV5(ScannerModule):
             script_attempted_for_point = False
             dom_nonce = uuid.uuid4().hex[:16]
 
-            # A script canary is only meaningful on a GET query reflection and
-            # only when the scanner owns a browser to observe the DOM-side effect.
-            # It writes one random attribute; it does not alert, navigate, fetch,
-            # read storage/cookies, or persist data.
+            # Initialize the browser lazily, only after a real HTML reflection
+            # candidate exists. Ordinary scans without such a candidate remain
+            # HTTP-only and do not pay the Selenium startup cost.
+            canary_browser_available = False
             if (
                 str(point.get("method", "get")).lower() == "get"
                 and str(point.get("input_location", "query")).lower() == "query"
-                and self.context.selenium_driver
                 and WebDriverWait
                 and self.context.remaining_scan_seconds > 0
             ):
+                canary_browser_available = bool(self.context.selenium_driver)
+                summary["browser_verification_available"] = (
+                    summary["browser_verification_available"] or canary_browser_available
+                )
+
+            # It writes one random attribute; it does not alert, navigate, fetch,
+            # read storage/cookies, or persist data.
+            if canary_browser_available:
                 dom_probe = (
                     '<svg xmlns="http://www.w3.org/2000/svg" '
                     f"onload=\"document.documentElement.setAttribute('data-esscan-xss','{dom_nonce}')\"></svg>"
@@ -159,12 +166,15 @@ class XSSModuleV5(ScannerModule):
                 dom_point = dict(point)
                 dom_point["context"] = dict(point.get("context", {}) or {})
                 dom_point["context"]["assessment_probe_kind"] = "xss_dom_canary"
+                dom_point["context"]["allow_redirects"] = False
                 summary["script_execution_attempted"] = True
                 script_attempted_for_point = True
                 dom_response, dom_test_url = self._send_payload(dom_point, dom_probe)
                 if (
                     got_response(dom_response)
-                    and int(getattr(dom_response, "status_code", 0) or 0) < 400
+                    and 200 <= int(getattr(dom_response, "status_code", 0) or 0) < 300
+                    and urlparse(str(getattr(dom_response, "url", dom_test_url))).netloc
+                    == urlparse(dom_test_url).netloc
                 ):
                     executed = self._verify_dom_canary(dom_test_url, dom_nonce)
                 test_url = dom_test_url
