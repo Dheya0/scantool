@@ -91,3 +91,5 @@ The unified surface router now distinguishes a parser being available from an ac
 ## Passive RPC message metadata capture
 
 The default passive response observer now passes already-buffered, bounded HTTP request and response envelopes to the JSON-RPC and XML-RPC parsers. This adds no network calls and does not replay a request. The observer requires a same-scope response URL, accepts only JSON/XML media types, skips unbuffered streaming responses, and enforces the 256 KB parser limit. It stores the endpoint path shape (masking numeric and high-entropy path segments), HTTP method/status, direction, RPC operation name, and structural parameter metadata only. Request identifiers, cookies, query values, result values, fault text, and raw request/response bodies are never included in the persisted inventory. The per-scan list is capped at 300 observations and deduplicated.
+
+The HTML/PDF report includes a dedicated observed RPC inventory section with endpoint path shape, protocol, request/response direction, safe operation names, parameter names/types, and HTTP status. It does not render RPC values, request IDs, result bodies, or fault text.

@@ -253,6 +253,78 @@
     </section>
     {% endif %}
 
+    {% set protocol_message_inventory = results.context.get('protocol_message_inventory', {}) %}
+    {% set protocol_observations = protocol_message_inventory.get('observations', []) %}
+    {% if protocol_observations %}
+    <section id="protocol-message-inventory">
+        <h2 class="section-title">
+            1.3 {% if lang == 'ar' %}جرد رسائل RPC المرصودة{% else %}Observed RPC Message Inventory{% endif %}
+        </h2>
+        <p class="workflow-note">
+            {% if lang == 'ar' %}
+            جُمعت هذه البيانات سلبياً من طلبات واستجابات HTTP التي مرّت أثناء الفحص. يعرض الجدول وصفاً بنيوياً فقط؛ لا تُحفظ قيم المعاملات أو معرّفات الطلبات أو محتويات النتائج والأخطاء، ولم تُرسل استدعاءات RPC إضافية.
+            {% else %}
+            These observations were collected passively from HTTP requests and responses seen during the scan. The table contains structural metadata only; parameter values, request identifiers, result/error contents, and raw messages are not retained. No additional RPC calls were sent.
+            {% endif %}
+        </p>
+        <div class="summary-grid">
+            <div class="summary-card">
+                <div class="value">{{ protocol_message_inventory.get('observation_count', protocol_observations|length) }}</div>
+                <div class="label">{% if lang == 'ar' %}ملاحظات RPC{% else %}RPC observations{% endif %}</div>
+            </div>
+            <div class="summary-card">
+                <div class="value">{{ protocol_observations|selectattr('protocol', 'equalto', 'json-rpc')|list|length }}</div>
+                <div class="label">JSON-RPC</div>
+            </div>
+            <div class="summary-card">
+                <div class="value">{{ protocol_observations|selectattr('protocol', 'equalto', 'xml-rpc')|list|length }}</div>
+                <div class="label">XML-RPC</div>
+            </div>
+        </div>
+        <table class="workflow-table">
+            <thead><tr>
+                <th>{% if lang == 'ar' %}نقطة النهاية{% else %}Endpoint{% endif %}</th>
+                <th>{% if lang == 'ar' %}البروتوكول{% else %}Protocol{% endif %}</th>
+                <th>{% if lang == 'ar' %}الاتجاه{% else %}Direction{% endif %}</th>
+                <th>{% if lang == 'ar' %}العملية والبنية{% else %}Operation and structure{% endif %}</th>
+                <th>HTTP</th>
+            </tr></thead>
+            <tbody>
+            {% for observation in protocol_observations[:100] %}
+                <tr>
+                    <td>{{ observation.get('endpoint_path', '—') }}</td>
+                    <td>{{ observation.get('protocol', '—') }}</td>
+                    <td>{{ observation.get('direction', '—') }}</td>
+                    <td>
+                        {% if observation.get('protocol') == 'json-rpc' %}
+                            {% for message in observation.get('messages', []) %}
+                                {{ message.get('message_kind', '—') }}
+                                {% if message.get('method') %}: {{ message.get('method') }}{% endif %}
+                                {% if message.get('parameter_names') %} ({{ message.get('parameter_names')|join(', ') }}){% endif %}
+                                {% if not loop.last %}; {% endif %}
+                            {% endfor %}
+                            {% if observation.get('messages_truncated') %}
+                                {% if lang == 'ar' %}؛ عُرض جزء من الرسائل{% else %}; messages truncated{% endif %}
+                            {% endif %}
+                        {% else %}
+                            {{ observation.get('message_kind', '—') }}
+                            {% if observation.get('method') %}: {{ observation.get('method') }}{% endif %}
+                            {% if observation.get('parameter_types') %} ({{ observation.get('parameter_types')|join(', ') }}){% endif %}
+                        {% endif %}
+                    </td>
+                    <td>{{ observation.get('http_method', '—') }} {{ observation.get('http_status') or '—' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% if protocol_observations|length > 100 %}
+        <p class="workflow-note">
+            {% if lang == 'ar' %}عُرضت أول 100 ملاحظة من أصل {{ protocol_observations|length }}.{% else %}Showing the first 100 of {{ protocol_observations|length }} observations.{% endif %}
+        </p>
+        {% endif %}
+    </section>
+    {% endif %}
+
     <div class="page-break"></div>
 
     <!-- Detailed Findings -->
