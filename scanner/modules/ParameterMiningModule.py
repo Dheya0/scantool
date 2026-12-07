@@ -1,204 +1,310 @@
-# /scanner/modules/ParameterMiningModule.py
+"""Application-derived hidden input discovery.
 
+No fixed parameter dictionary is used. Candidate names are inferred from the
+target's own routes, sibling request shapes, discovered forms, browser network
+metadata, API schemas and shipped JavaScript. Each candidate is compared against
+an unknown-name control so generic query handling is not mislabeled as discovery.
+"""
+import hashlib
 import logging
 import re
-from difflib import SequenceMatcher
+import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urlparse, urlencode, parse_qs, urlunparse, urljoin, unquote
+from difflib import SequenceMatcher
 from typing import Dict, List
+from urllib.parse import (
+    parse_qs, unquote, urlencode, urljoin, urlparse, urlunparse,
+)
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
 
 
 class ParameterMiningModule(ScannerModule):
-    """
-    [تطوير 2026-12 — قفزة الاستهداف] تعدين البارامترات الخفية (أسلوب arjun).
-
-    المشكلة: وحدات الحقن التقليدية تختبر فقط البارامترات التي يعلنها الزاحف من
-    الروابط والنماذج. البارامترات غير المُشار إليها في أي رابط (debug, admin,
-    internal, token...) لا تُختبر أبداً — وهي غالباً الأثر من حيث الحساسية.
-
-    الحل: لكل URL مكتشف نرسل قيمة مسبار فريدة لكل اسم بارامتر مرشّح من قائمة
-    عالية القيمة، ونقارن الاستجابة بخط أساس (بلا بارامتر):
-      - تغيّر رمز الحالة، أو تغيّر طول المحتوى بنسبة ملموسة، مع تأكيد ثانٍ
-        بقيمة مختلفة → البارامتر "مُعترف به" من الخادم.
-    ثم نضيفه إلى urls_found المشتركة لتلتقطه وحدات SQLi/XSS/SSRF... في مرحلة
-    الهجوم، ونبلّغ عنه كنتيجة Info قابلة للتحقق.
-
-    PHASE = 3: يعمل مع الزاحف (نهائياً قبل مرحلة الهجوم).
-    """
-
     PHASE = 3
 
-    # قائمة مرشحين عالية القيمة (أمنية أولاً ثم وظيفية)
-    CANDIDATE_PARAMS = [
-        # أمنية/حساسة
-        'debug', 'test', 'admin', 'internal', 'private', 'secret', 'token',
-        'key', 'api_key', 'apikey', 'auth', 'session', 'password', 'user',
-        'role', 'is_admin', 'dev', 'staging', 'trace', 'log', 'verbose',
-        # وظيفية شائعة تُغيّر الاستجابة
-        'page', 'id', 'lang', 'format', 'view', 'type', 'action', 'query',
-        'search', 'file', 'path', 'dir', 'load', 'source', 'output', 'ref',
-        'callback', 'next', 'url', 'redirect', 'return', 'access', 'hash',
-        'cmd', 'exec', 'run', 'cmd', 'code', 'state', 'data', 'content',
-    ]
-
     MAX_CONTEXTUAL_CANDIDATES = 48
-    MAX_CANDIDATES_PER_URL = 110
-    DYNAMIC_SUFFIXES = ("id", "type", "status", "role", "scope", "owner", "fields", "expand")
-    GENERIC_PATH_TOKENS = {"api", "v1", "v2", "v3", "www", "static", "assets", "public", "private", "index", "html", "json", "js", "css"}
-    SENSITIVE_NAME_TOKENS = {"password", "passwd", "secret", "token", "session", "cookie", "authorization", "credential", "apikey", "privatekey"}
+    MAX_CANDIDATES_PER_URL = 72
+    MAX_REQUESTS_PER_SCAN = 320
+    MAX_URLS = 24
+    MAX_JS_FILES = 8
+    MAX_JS_BYTES = 100_000
+    MAX_RESPONSE_BYTES = 24_000
+
+    # These are naming transformations, not a list of parameter names.
+    DYNAMIC_SUFFIXES = (
+        "id", "type", "status", "owner", "scope", "fields", "expand",
+        "page", "limit", "sort", "order", "include",
+    )
+    DYNAMIC_PREFIXES = ("is", "has", "with", "include", "show")
+    GENERIC_ROUTE_TOKENS = {
+        "api", "v1", "v2", "v3", "www", "static", "assets",
+        "public", "private", "index", "html", "json", "js", "css",
+    }
+    SENSITIVE_TOKENS = {
+        "password", "passwd", "secret", "token", "session", "cookie",
+        "authorization", "credential", "apikey", "privatekey", "csrf",
+        "signature", "command", "cmd", "shell", "exec", "process",
+        "webhook", "callback", "redirect", "payment", "transfer",
+    }
+    JS_KEY_PATTERNS = (
+        re.compile(
+            r'''(?i)(?:URLSearchParams|\\.append|\\.set|\\.get)\\s*\\(\\s*["']([\\w.-]{2,60})["']'''
+        ),
+        re.compile(
+            r'''(?i)(?:params|data|query|filters|variables|payload)\\s*[:=]\\s*\\{[^}]{0,1400}?["']([\\w.-]{2,60})["']\\s*:'''
+        ),
+        re.compile(
+            r'''(?i)["']([\\w.-]{2,60})["']\\s*:\\s*(?:encodeURIComponent|JSON\\.stringify|[A-Za-z_$][\\w$]*\\.)'''
+        ),
+        re.compile(r'''(?i)[?&]([\\w.-]{2,60})='''),
+    )
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = min(12, int(self.context.options.get('thread_count', 10)))
-        self.max_urls = int(self.context.options.get('param_mining_urls', 20))
-        self.length_ratio = 0.05  # تغيّر الطول بنسبة >5% يُعد دالاً
+        self.max_workers = min(8, max(1, int(self.context.options.get("thread_count", 6))))
+        self.max_urls = min(self.MAX_URLS, max(1, int(self.context.options.get("param_mining_urls", 20))))
+        self._request_budget = min(
+            self.MAX_REQUESTS_PER_SCAN,
+            max(40, int(self.context.options.get("param_mining_request_budget", 240))),
+        )
+        self._request_count = 0
+        self._request_lock = threading.Lock()
+        self._vocabulary_lock = threading.Lock()
+        self._js_vocabulary = None
+        self.length_ratio = 0.04
 
     def run(self):
-        self.logger.info("Starting hidden-parameter mining (arjun-style)...")
-
-        # نقطة البداية: الهدف نفسه + ما جمعه الزاحف حتى الآن + روابط صفحة الهدف
+        self.logger.info("Starting application-derived hidden-input discovery...")
         urls = self._candidate_urls()
         if not urls:
-            self.logger.info("No URLs to mine for hidden parameters.")
+            self.logger.info("No in-scope URL candidates available for input discovery.")
             return
 
-        self.logger.info(f"Mining hidden parameters on {len(urls)} URL(s)...")
-        discovered_total = 0
-        discovered_records = []
+        discovered = []
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = {executor.submit(self._mine_url, url): url for url in urls}
+            futures = {
+                executor.submit(self._mine_url, url): url
+                for url in urls
+            }
             for future in as_completed(futures):
                 try:
-                    result = future.result() or []
-                    discovered_records.extend(result)
-                    discovered_total += len(result)
-                except Exception as e:
-                    self.logger.error(f"Param mining error: {e}")
+                    discovered.extend(future.result() or [])
+                except Exception as exc:
+                    self.logger.warning(
+                        "Input discovery failed for %s: %s", futures[future], exc,
+                        exc_info=True,
+                    )
 
-        self.context.set_shared_data("hidden_parameters_found", discovered_records)
+        self.context.set_shared_data("hidden_parameters_found", discovered)
         self.context.set_shared_data("parameter_mining_summary", {
             "urls_tested": len(urls),
-            "hidden_parameters_found": discovered_total,
-            "candidate_generation": "static_plus_application_derived",
-            "signature_independent": True,
+            "undocumented_inputs_found": len(discovered),
+            "candidate_generation": "application_derived_semantic_grammar",
+            "fixed_parameter_dictionary_used": False,
+            "unknown_name_control_used": True,
+            "requests_sent": self._request_count,
+            "request_budget": self._request_budget,
+            "javascript_assets_analyzed": len(self._js_vocabulary or []),
         })
-        self.logger.info(f"Parameter mining finished: {discovered_total} hidden parameter(s) discovered "
-                         "(injected into attack surface).")
+        self.logger.info(
+            "Application-derived input discovery completed: %s candidate(s), %s request(s).",
+            len(discovered), self._request_count,
+        )
 
     @staticmethod
     def _name_tokens(value: str) -> list[str]:
-        """Split route/field identifiers while retaining non-Latin application vocabulary."""
+        """Split camelCase, snake_case, paths and Unicode labels without English-only assumptions."""
         text = unquote(str(value or ""))
-        text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
-        tokens = re.split(r"[^\w]+", text, flags=re.UNICODE)
+        text = re.sub(r"([a-z0-9])([A-Z])", r"\\1 \\2", text)
+        tokens = re.split(r"[^\\w]+", text, flags=re.UNICODE)
         return [
             token.strip().lower()
             for token in tokens
             if token and len(token.strip()) >= 2 and not token.strip().isdigit()
         ]
 
+    @classmethod
+    def _is_sensitive_name(cls, name: str) -> bool:
+        normalized = re.sub(r"[^a-z0-9]", "", str(name or "").lower())
+        return any(token in normalized for token in cls.SENSITIVE_TOKENS)
+
+    @staticmethod
+    def _route_overlap(left: str, right: str) -> bool:
+        a = (left or "/").rstrip("/")
+        b = (right or "/").rstrip("/")
+        return (
+            a == b
+            or a.startswith(b + "/")
+            or b.startswith(a + "/")
+        )
+
+    def _javascript_parameter_names(self, target) -> set[str]:
+        with self._vocabulary_lock:
+            if self._js_vocabulary is not None:
+                return set(self._js_vocabulary)
+
+        urls = self.context.get_shared_data("urls_found", set()) or set()
+        scripts = []
+        for value in urls:
+            if not isinstance(value, str):
+                continue
+            parsed = urlparse(value)
+            if (
+                parsed.scheme in {"http", "https"}
+                and parsed.netloc == target.netloc
+                and parsed.path.lower().split("?", 1)[0].endswith(".js")
+            ):
+                scripts.append(value)
+        scripts = sorted(set(scripts))[:self.MAX_JS_FILES]
+
+        found = set()
+        for script_url in scripts:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            response = self._safe_get(script_url)
+            if not got_response(response):
+                continue
+            source = str(getattr(response, "text", "") or "")[:self.MAX_JS_BYTES]
+            for pattern in self.JS_KEY_PATTERNS:
+                for match in pattern.findall(source):
+                    name = str(match).strip()
+                    if self._is_sensitive_name(name):
+                        continue
+                    found.update(self._name_tokens(name))
+                    if len(found) >= self.MAX_CONTEXTUAL_CANDIDATES:
+                        break
+                if len(found) >= self.MAX_CONTEXTUAL_CANDIDATES:
+                    break
+            if len(found) >= self.MAX_CONTEXTUAL_CANDIDATES:
+                break
+
+        with self._vocabulary_lock:
+            self._js_vocabulary = set(sorted(found)[:self.MAX_CONTEXTUAL_CANDIDATES])
+        return set(self._js_vocabulary)
+
+    def _structured_vocabulary(self, target) -> set[str]:
+        """Read names from observed forms and network/API metadata scoped to this route family."""
+        names = set()
+        forms = self.context.get_shared_data("forms_found", []) or []
+        for form in forms:
+            if not isinstance(form, dict) or not form.get("url"):
+                continue
+            parsed = urlparse(str(form.get("url")))
+            if parsed.netloc != target.netloc or not self._route_overlap(parsed.path, target.path):
+                continue
+            for field in form.get("inputs", []) or []:
+                if not isinstance(field, dict):
+                    continue
+                raw = field.get("name") or field.get("property") or field.get("key")
+                if raw and not self._is_sensitive_name(raw):
+                    names.update(self._name_tokens(raw))
+
+        urls = self.context.get_shared_data("urls_found", set()) or set()
+        for value in list(urls)[:300]:
+            if not isinstance(value, str):
+                continue
+            parsed = urlparse(value)
+            if parsed.netloc != target.netloc or not self._route_overlap(parsed.path, target.path):
+                continue
+            for key in parse_qs(parsed.query, keep_blank_values=True):
+                if not self._is_sensitive_name(key):
+                    names.update(self._name_tokens(key))
+
+        # Browser-derived request observations and API schema metadata may carry
+        # richer field names than the crawler's HTML forms.
+        for store_key in (
+            "browser_network_observations",
+            "api_schemas",
+            "openapi_documents",
+            "api_operations",
+        ):
+            records = self.context.get_shared_data(store_key, []) or []
+            if isinstance(records, dict):
+                records = [records]
+            for record in list(records)[:100]:
+                if not isinstance(record, dict):
+                    continue
+                record_url = record.get("url") or record.get("endpoint") or record.get("path")
+                if record_url:
+                    parsed = urlparse(urljoin(self.context.target_url, str(record_url)))
+                    if parsed.netloc != target.netloc or not self._route_overlap(parsed.path, target.path):
+                        continue
+                self._collect_dict_keys(record, names, depth=0)
+
+        return names
+
+    def _collect_dict_keys(self, value, names: set[str], depth: int = 0):
+        if depth > 5 or len(names) >= self.MAX_CONTEXTUAL_CANDIDATES:
+            return
+        if isinstance(value, dict):
+            for key, child in list(value.items())[:80]:
+                if isinstance(key, str) and not self._is_sensitive_name(key):
+                    names.update(self._name_tokens(key))
+                self._collect_dict_keys(child, names, depth + 1)
+                if len(names) >= self.MAX_CONTEXTUAL_CANDIDATES:
+                    return
+        elif isinstance(value, list):
+            for child in value[:30]:
+                self._collect_dict_keys(child, names, depth + 1)
+
     def _candidate_params_for_url(self, base_url: str) -> list[str]:
-        """Combine general candidates with names inferred from this application's own surface."""
+        """Build candidates from application nouns and observed request/schema vocabulary."""
+        target = urlparse(base_url)
+        names = self._structured_vocabulary(target)
+        names.update(
+            token for token in self._name_tokens(target.path)
+            if token not in self.GENERIC_ROUTE_TOKENS
+            and token not in self.SENSITIVE_TOKENS
+        )
+        names.update(self._javascript_parameter_names(target))
+
+        resources = sorted(names, key=lambda item: (len(item), item))[:self.MAX_CONTEXTUAL_CANDIDATES]
         candidates = []
         seen = set()
 
-        def add(name):
-            name = str(name or "").strip()
-            if not name or len(name) > 80 or name.isdigit():
+        def add(value):
+            value = str(value or "").strip()
+            if not value or len(value) > 80 or value.isdigit() or self._is_sensitive_name(value):
                 return
-            normalized = name.casefold()
+            normalized = value.casefold()
             if normalized not in seen:
                 seen.add(normalized)
-                candidates.append(name)
+                candidates.append(value)
 
-        for name in self.CANDIDATE_PARAMS:
-            add(name)
-
-        parsed_target = urlparse(base_url)
-        path_tokens = [
-            token for token in self._name_tokens(parsed_target.path)
-            if token not in self.GENERIC_PATH_TOKENS
-        ]
-
-        observed_field_names = []
-        for form in self.context.get_shared_data("forms_found", []) or []:
-            if not isinstance(form, dict) or not form.get("url"):
+        for resource in resources:
+            if resource in self.GENERIC_ROUTE_TOKENS or resource in self.SENSITIVE_TOKENS:
                 continue
-            parsed_form = urlparse(str(form.get("url")))
-            if (parsed_form.scheme, parsed_form.netloc) != (parsed_target.scheme, parsed_target.netloc):
-                continue
-            # Match the endpoint path or a route ancestor; avoid borrowing vocabulary
-            # from unrelated application pages on the same host.
-            form_path = (parsed_form.path or "/").rstrip("/")
-            target_path = (parsed_target.path or "/").rstrip("/")
-            if not (
-                form_path == target_path
-                or form_path.startswith(target_path + "/")
-                or target_path.startswith(form_path + "/")
-            ):
-                continue
-            for field in form.get("inputs", []) or []:
-                if isinstance(field, dict):
-                    name = field.get("name") or field.get("property") or field.get("key")
-                    if isinstance(name, str):
-                        observed_field_names.append(name)
-
-        resource_tokens = []
-        for token in path_tokens:
-            add(token)
-            resource_tokens.append(token)
-
-        for field_name in observed_field_names:
-            # Use observed labels as vocabulary for related resource selectors, but do
-            # not re-test parameters already declared by the application as "hidden".
-            resource_tokens.extend(self._name_tokens(field_name))
-
-        # Infer related identifiers and selectors from application vocabulary. This is
-        # deliberately bounded and does not send mutating methods or guessed credentials.
-        contextual = 0
-        seen_resources = set()
-        for token in resource_tokens:
-            token = token.strip()
-            if (
-                len(token) < 2
-                or token in self.GENERIC_PATH_TOKENS
-                or token.casefold() in self.SENSITIVE_NAME_TOKENS
-                or token.casefold() in seen_resources
-            ):
-                continue
-            seen_resources.add(token.casefold())
+            # The name forms come from the resource's actual vocabulary; the
+            # grammar only derives likely selectors/identifiers for that resource.
+            add(f"{resource}_id")
+            add(f"{resource}Id")
             for suffix in self.DYNAMIC_SUFFIXES:
-                candidate = f"{token}_{suffix}"
-                before = len(candidates)
-                add(candidate)
-                if len(candidates) > before:
-                    contextual += 1
-                if contextual >= self.MAX_CONTEXTUAL_CANDIDATES:
-                    break
-            if contextual >= self.MAX_CONTEXTUAL_CANDIDATES:
+                add(f"{resource}_{suffix}")
+            for prefix in self.DYNAMIC_PREFIXES:
+                add(f"{prefix}_{resource}")
+            if len(candidates) >= self.MAX_CANDIDATES_PER_URL:
                 break
 
         configured_limit = self.context.options.get(
             "param_mining_max_candidates_per_url", self.MAX_CANDIDATES_PER_URL
         )
         try:
-            limit = min(max(int(configured_limit), 20), 180)
+            limit = min(max(int(configured_limit), 8), self.MAX_CANDIDATES_PER_URL)
         except (TypeError, ValueError):
             limit = self.MAX_CANDIDATES_PER_URL
         return candidates[:limit]
 
     def _candidate_urls(self) -> List[str]:
-        """Collect only in-scope HTTP(S) routes, preserving stable order and a hard cap."""
+        """Collect in-scope HTTP(S) routes from the target, crawler and same-origin assets."""
         candidates = [self.context.target_url.rstrip("/") or self.context.target_url]
-        resp = self.context.make_request("get", self.context.target_url)
-        if got_response(resp) and resp.text:
-            from bs4 import BeautifulSoup
+        response = self._safe_get(self.context.target_url)
+        if got_response(response) and response.text:
             try:
-                soup = BeautifulSoup(resp.text, "html.parser")
-                for anchor in soup.find_all("a", href=True)[:50]:
+                from bs4 import BeautifulSoup
+                soup = BeautifulSoup(response.text, "html.parser")
+                for anchor in soup.find_all("a", href=True)[:60]:
                     absolute = urljoin(self.context.target_url, anchor["href"])
                     parsed = urlparse(absolute)
                     if (
@@ -208,7 +314,7 @@ class ParameterMiningModule(ScannerModule):
                     ):
                         candidates.append(urlunparse(parsed._replace(fragment="")))
             except Exception:
-                self.logger.debug("Could not parse target homepage while building mining candidates.", exc_info=True)
+                self.logger.debug("Could not parse target homepage during input discovery.", exc_info=True)
 
         discovered = self.context.get_shared_data("urls_found", set()) or set()
         for value in discovered:
@@ -231,16 +337,33 @@ class ParameterMiningModule(ScannerModule):
                 break
         return unique
 
+    def _safe_get(self, url, **kwargs):
+        with self._request_lock:
+            if self._request_count >= self._request_budget:
+                return None
+            self._request_count += 1
+        if self.context.remaining_scan_seconds <= 0:
+            return None
+        return self.context.make_request("get", url, **kwargs)
+
     @staticmethod
-    def _normalized_body(response, probe_values=()):
-        body = str(getattr(response, "text", "") or "")[:24000]
+    def _with_param(base_url: str, param: str, value: str) -> str:
+        parsed = urlparse(base_url)
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        params[param] = [value]
+        return urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
+
+    @classmethod
+    def _normalized_body(cls, response, probe_values=(), probe_names=()):
+        body = str(getattr(response, "text", "") or "")[:cls.MAX_RESPONSE_BYTES]
         for value in probe_values:
-            if value is not None:
-                token = str(value)
-                if token:
-                    body = body.replace(token, "<probe>")
+            if value is not None and str(value):
+                body = body.replace(str(value), "<probe>")
+        for name in probe_names:
+            if name:
+                body = body.replace(str(name), "<parameter>")
         body = re.sub(
-            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+            r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
             "<uuid>", body, flags=re.I,
         )
         body = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ][0-9:.+-]+Z?\b", "<timestamp>", body)
@@ -248,174 +371,164 @@ class ParameterMiningModule(ScannerModule):
         return body
 
     @classmethod
-    def _response_parts(cls, response, probe_values=()):
+    def _response_parts(cls, response, probe_values=(), probe_names=()):
         headers = getattr(response, "headers", {}) or {}
         location = str(headers.get("Location", "") or "")
         if location:
-            parsed = urlparse(location)
-            location = parsed.path or location
+            location = urlparse(location).path or location
         content_type = str(headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
         return (
             int(getattr(response, "status_code", 0) or 0),
             location,
             content_type,
-            cls._normalized_body(response, probe_values),
+            cls._normalized_body(response, probe_values, probe_names),
         )
 
+    def _meaningful_change(
+        self, response, baseline_response, probe_value=None, probe_name=None
+    ) -> bool:
+        """Require a semantic delta beyond simple value/name reflection."""
+        if response is None or baseline_response is None:
+            return False
+        base = self._response_parts(baseline_response)
+        observed = self._response_parts(
+            response,
+            (probe_value,) if probe_value else (),
+            (probe_name,) if probe_name else (),
+        )
+        if observed[:3] != base[:3]:
+            return True
+        similarity = SequenceMatcher(None, base[3], observed[3], autojunk=True).ratio()
+        return similarity < 0.985
+
+    @classmethod
+    def _equivalent(
+        cls, left, right, probe_values=(), probe_names=()
+    ) -> bool:
+        """Compare complete response profiles after removing scanner canaries."""
+        try:
+            a = cls._response_parts(left, probe_values, probe_names)
+            b = cls._response_parts(right, probe_values, probe_names)
+            if a[:3] != b[:3]:
+                return False
+            return SequenceMatcher(None, a[3], b[3], autojunk=True).ratio() >= 0.97
+        except Exception:
+            return False
+
+    @staticmethod
+    def _fingerprint(value: str) -> dict:
+        value = str(value or "")
+        return {
+            "length": len(value),
+            "sha256": hashlib.sha256(value.encode("utf-8", "replace")).hexdigest(),
+        }
+
     def _mine_url(self, base_url: str) -> list[dict]:
-        """Mine hidden inputs with differential controls and reflection-resistant validation."""
-        baseline_response = self.context.make_request("get", base_url)
-        if not got_response(baseline_response):
+        """Test inferred names using two values plus an unknown-name control."""
+        baseline = self._safe_get(base_url)
+        if not got_response(baseline):
             return []
 
-        baseline_status = baseline_response.status_code
-        baseline_len = len(baseline_response.text or "")
-        existing_params = set(parse_qs(urlparse(base_url).query, keep_blank_values=True))
+        existing_params = {
+            name.casefold()
+            for name in parse_qs(urlparse(base_url).query, keep_blank_values=True)
+        }
         candidates = self._candidate_params_for_url(base_url)
-        discovered = []
         shared_urls = self.context.get_shared_data("urls_found", set())
         if not isinstance(shared_urls, set):
             shared_urls = set(shared_urls or [])
             self.context.set_shared_data("urls_found", shared_urls)
 
+        discovered = []
         for param in candidates:
-            if param.casefold() in {name.casefold() for name in existing_params}:
-                continue
-            if self.context.remaining_scan_seconds <= 0:
+            with self._request_lock:
+                budget_exhausted = self._request_count >= self._request_budget
+            if budget_exhausted or self.context.remaining_scan_seconds <= 0:
                 break
-
-            value_a, value_b = "zzprobeA1", "zzprobeB2"
-            probe1 = self._with_param(base_url, param, value_a)
-            r1 = self.context.make_request("get", probe1)
-            if not got_response(r1):
+            if param.casefold() in existing_params:
                 continue
 
-            # Skip a second request when the first variation is indistinguishable
-            # from the baseline after excluding a simple reflected probe marker.
-            if not self._meaningful_change(
-                r1, baseline_status, baseline_len,
-                baseline_response=baseline_response, probe_value=value_a,
+            value_a = "esscanA" + uuid.uuid4().hex[:8]
+            value_b = "esscanB" + uuid.uuid4().hex[:8]
+            url_a = self._with_param(base_url, param, value_a)
+            response_a = self._safe_get(url_a)
+            if not got_response(response_a):
+                continue
+            if not self._meaningful_change(response_a, baseline, value_a, param):
+                continue
+
+            url_b = self._with_param(base_url, param, value_b)
+            response_b = self._safe_get(url_b)
+            if not got_response(response_b):
+                continue
+            if not self._meaningful_change(response_b, baseline, value_b, param):
+                continue
+            if not self._equivalent(
+                response_a, response_b,
+                probe_values=(value_a, value_b),
+                probe_names=(param,),
             ):
                 continue
 
-            if self.context.remaining_scan_seconds <= 0:
-                break
-            probe2 = self._with_param(base_url, param, value_b)
-            r2 = self.context.make_request("get", probe2)
-            if not got_response(r2):
+            # A different random key with the same value exposes catch-all query
+            # handlers and generic reflection, which are not hidden parameter support.
+            control_name = "esscan_control_" + uuid.uuid4().hex[:10]
+            control_url = self._with_param(base_url, control_name, value_a)
+            control = self._safe_get(control_url)
+            if not got_response(control):
                 continue
-            if not self._meaningful_change(
-                r2, baseline_status, baseline_len,
-                baseline_response=baseline_response, probe_value=value_b,
+            if self._equivalent(
+                response_a, control,
+                probe_values=(value_a,),
+                probe_names=(param, control_name),
             ):
                 continue
-            if not self._equivalent(r1, r2, value_a, value_b):
-                self.logger.debug(
-                    "Candidate parameter '%s' has value-dependent or unstable output on %s.",
-                    param, base_url,
-                )
-                continue
 
-            if probe1 not in shared_urls:
-                shared_urls.add(probe1)
+            surface_url = self._with_param(base_url, param, "esscan-observed")
+            shared_urls.add(surface_url)
             record = {
                 "url": base_url,
                 "parameter": param,
                 "method": "GET",
-                "probe_values": [value_a, value_b],
-                "baseline_status": baseline_status,
-                "probe_statuses": [r1.status_code, r2.status_code],
-                "discovery_source": "application_derived_parameter_mining",
+                "probe_values": [
+                    self._fingerprint(value_a),
+                    self._fingerprint(value_b),
+                ],
+                "baseline_status": baseline.status_code,
+                "probe_statuses": [response_a.status_code, response_b.status_code],
+                "control_status": control.status_code,
+                "discovery_source": "application_derived_semantic_mining",
+                "unknown_name_control_passed": True,
             }
             discovered.append(record)
-            self.logger.info("Hidden parameter recognized: '%s' on %s", param, base_url)
             self.context.add_vulnerability(
-                name="Hidden Parameter Discovered",
+                name="Undocumented Application Input Discovered",
                 severity="Info",
                 description=(
-                    f"The parameter '{param}' produced a repeatable response change at {base_url}. "
-                    "The engine verified the change with two distinct values and excluded a simple "
-                    "reflection-only response. This reveals an undocumented input surface; it is "
-                    "not, by itself, proof of an authorization or injection vulnerability."
+                    f"The inferred input '{param}' produced a repeatable response behavior "
+                    "that was not reproduced by a random unknown-name control. This reveals "
+                    "an undocumented input surface, not proof of an injection or authorization flaw."
                 ),
                 cwe=None,
                 remediation=(
-                    "Document the accepted parameter and validate its intended behavior. Ensure "
-                    "security-sensitive decisions are enforced server-side and are not controlled "
-                    "by undocumented client-supplied flags."
+                    "Document the accepted input and validate its intended behavior. Ensure "
+                    "security-sensitive decisions remain enforced server-side."
                 ),
                 evidence={
                     "url": base_url,
                     "parameter": param,
                     "method": "GET",
-                    "proof": (
-                        "Two distinct same-length values produced repeatable, materially changed "
-                        "responses relative to the baseline, without a reflection-only explanation."
-                    ),
-                    "probe_urls": [probe1, probe2],
-                    "baseline_status": baseline_status,
-                    "probe_statuses": [r1.status_code, r2.status_code],
+                    "baseline_status": baseline.status_code,
+                    "probe_statuses": [response_a.status_code, response_b.status_code],
+                    "control_status": control.status_code,
+                    "probe_fingerprints": record["probe_values"],
+                    "unknown_name_control_passed": True,
                     "response_signatures": [
-                        self._response_parts(r1, (value_a,))[:3],
-                        self._response_parts(r2, (value_b,))[:3],
+                        self._response_parts(response_a, (value_a,), (param,))[:3],
+                        self._response_parts(response_b, (value_b,), (param,))[:3],
                     ],
-                    "discovery_source": "application_derived_parameter_mining",
+                    "discovery_source": record["discovery_source"],
                 },
-                confidence="High",
+                confidence=0.75,
             )
         return discovered
-
-    @staticmethod
-    def _with_param(base_url: str, param: str, value: str) -> str:
-        p = urlparse(base_url)
-        params = parse_qs(p.query, keep_blank_values=True)
-        params[param] = [value]
-        return urlunparse(p._replace(query=urlencode(params, doseq=True)))
-
-    def _meaningful_change(
-        self, response, base_status: int, base_len: int,
-        baseline_response=None, probe_value=None,
-    ) -> bool:
-        """Compare response semantics; a reflected marker alone is not a hidden parameter."""
-        if response is None:
-            return False
-        if int(getattr(response, "status_code", 0) or 0) != int(base_status or 0):
-            return True
-        if baseline_response is None:
-            length = len(getattr(response, "text", "") or "")
-            return length > 0 if base_len == 0 else abs(length - base_len) / base_len > self.length_ratio
-
-        observed_status, observed_location, observed_type, observed_body = self._response_parts(
-            response, (probe_value,) if probe_value else (),
-        )
-        base_status_value, base_location, base_type, base_body = self._response_parts(
-            baseline_response,
-        )
-        if observed_location != base_location or observed_type != base_type:
-            return True
-
-        similarity = SequenceMatcher(None, base_body, observed_body, autojunk=True).ratio()
-        if probe_value and str(probe_value) in str(getattr(response, "text", "") or ""):
-            # Remove the reflected value before deciding whether the response contains
-            # any additional application behavior beyond echoing user-controlled input.
-            cleaned = str(getattr(response, "text", "") or "").replace(str(probe_value), "")
-            cleaned = re.sub(r"\b[0-9a-f]{8}-[0-9a-f-]{27,}\b", "<uuid>", cleaned, flags=re.I)
-            baseline_similarity = SequenceMatcher(None, base_body, cleaned[:24000], autojunk=True).ratio()
-            if baseline_similarity >= 0.985:
-                return False
-
-        return similarity < 0.985 or (
-            base_len > 0 and abs(len(getattr(response, "text", "") or "") - base_len) / base_len > self.length_ratio
-        )
-
-    @classmethod
-    def _equivalent(cls, r1, r2, probe1=None, probe2=None) -> bool:
-        """Require equivalent HTTP features and content, not merely similar lengths."""
-        try:
-            status1, location1, type1, body1 = cls._response_parts(r1, (probe1,) if probe1 else ())
-            status2, location2, type2, body2 = cls._response_parts(r2, (probe2,) if probe2 else ())
-            if (status1, location1, type1) != (status2, location2, type2):
-                return False
-            return SequenceMatcher(None, body1, body2, autojunk=True).ratio() >= 0.97
-        except Exception:
-            return False
