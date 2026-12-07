@@ -7,6 +7,7 @@ from typing import Dict, Any, List, Optional
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class CommandInjectionModule(ScannerModule):
@@ -24,6 +25,9 @@ class CommandInjectionModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Command Injection module...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_execution_inputs()
+            return
 
         all_cmd_payloads = self.context.payloads.get('command_injection', [])
         if not all_cmd_payloads:
@@ -51,6 +55,60 @@ class CommandInjectionModule(ScannerModule):
                     self.logger.error(f"Error testing command injection point: {e}")
 
         self.logger.info("Command Injection module finished.")
+
+
+    def _inventory_execution_inputs(self):
+        """Inventory command-like fields without sending executable strings."""
+        pattern = re.compile(
+            r"(?:^|_)(?:cmd|command|shell|exec|process|program|script|ping|diagnostic|argument)(?:$|_)",
+            re.I,
+        )
+        candidates = []
+        seen = set()
+        for point in self._collect_injection_points():
+            name = str(point.get("param", ""))
+            if not pattern.search(name):
+                continue
+            key = (str(point.get("url", "")), str(point.get("method", "GET")).upper(), name)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append({
+                "url": key[0], "method": key[1], "parameter": name,
+                "candidate_only": True, "probe_sent": False,
+            })
+
+        self.context.set_shared_data("command_execution_input_inventory", candidates)
+        for item in candidates[:30]:
+            self.context.add_vulnerability(
+                name="Potential Command Execution Input Surface",
+                severity="Info",
+                description=(
+                    f"The input '{item['parameter']}' has command/process-related naming. "
+                    "This is an inventory clue only; no command, shell, execution delay, or callback was attempted."
+                ),
+                cwe="CWE-78",
+                remediation=(
+                    "Review server-side data flow and ensure process invocation uses fixed "
+                    "executables, argument arrays, and strict input validation."
+                ),
+                evidence={
+                    "url": item["url"],
+                    "method": item["method"],
+                    "parameter": item["parameter"],
+                    "discovery": "input_name_heuristic",
+                    "candidate_only": True,
+                    "command_execution_attempted": False,
+                    "time_delay_probe_attempted": False,
+                    "oast_callback_attempted": False,
+                },
+                confidence=0.25,
+            )
+
+        self.logger.info(
+            "Non-destructive command-execution inventory completed: %s candidate inputs; no payloads sent.",
+            len(candidates),
+        )
 
     def _filter_payloads_by_os(self, all_payloads: list, target_os: Optional[str]) -> list:
         if target_os:
