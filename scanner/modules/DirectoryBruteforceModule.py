@@ -146,16 +146,50 @@ class DirectoryBruteforceModule(ScannerModule):
     def _read_public_discovery_documents(self, candidates):
         for document_name in ("robots.txt", "sitemap.xml"):
             document_url = urljoin(self.context.target_url, "/" + document_name)
+            response = None
             try:
                 response = self.context.make_request(
-                    "get", document_url, timeout=5, allow_redirects=False
+                    "get",
+                    document_url,
+                    timeout=5,
+                    allow_redirects=False,
+                    stream=True,
                 )
+                if response is None or response.status_code != 200:
+                    continue
+
+                chunks = []
+                total = 0
+                iterator = getattr(response, "iter_content", None)
+                if callable(iterator):
+                    for chunk in iterator(chunk_size=8192):
+                        if not chunk:
+                            continue
+                        remaining = self.MAX_DISCOVERY_DOCUMENT_BYTES - total
+                        if remaining <= 0:
+                            break
+                        chunk = chunk[:remaining]
+                        chunks.append(chunk)
+                        total += len(chunk)
+                        if total >= self.MAX_DISCOVERY_DOCUMENT_BYTES:
+                            break
+                    body = b"".join(chunks).decode("utf-8", "replace")
+                else:
+                    body = str(getattr(response, "text", "") or "")[
+                        :self.MAX_DISCOVERY_DOCUMENT_BYTES
+                    ]
             except Exception:
-                self.logger.debug("Could not retrieve %s.", document_name, exc_info=True)
+                self.logger.debug(
+                    "Could not retrieve or parse %s.", document_name, exc_info=True
+                )
                 continue
-            if response is None or response.status_code != 200:
-                continue
-            body = str(getattr(response, "text", "") or "")[:self.MAX_DISCOVERY_DOCUMENT_BYTES]
+            finally:
+                if response is not None:
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
+
             if document_name == "robots.txt":
                 for raw_line in body.splitlines()[:3000]:
                     line = raw_line.split("#", 1)[0].strip()
