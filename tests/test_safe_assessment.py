@@ -102,3 +102,51 @@ def test_identifier_union_select_is_treated_as_data_extraction_not_a_benign_boun
     )
     assert allowed is False
     assert reason == "active_execution_or_extraction_probe"
+
+
+
+def test_xxe_oast_probe_allows_only_the_exact_operator_generated_callback_host():
+    payload = (
+        '<?xml version="1.0"?>'
+        '<!DOCTYPE esscan [<!ENTITY esscan SYSTEM "https://unique.oast.example/xxe-canary">]>'
+        '<esscan>&esscan;</esscan>'
+    )
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/xml/parse",
+        {"data": payload},
+        assessment_probe_kind="xxe_oast",
+        assessment_oast_host="unique.oast.example",
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
+
+
+def test_xxe_oast_probe_rejects_host_mismatch_and_local_file_access():
+    payload = (
+        '<!DOCTYPE esscan [<!ENTITY esscan SYSTEM "https://other.oast.example/xxe">]>'
+        '<esscan>&esscan;</esscan>'
+    )
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/xml/parse",
+        {"data": payload},
+        assessment_probe_kind="xxe_oast",
+        assessment_oast_host="unique.oast.example",
+    )
+    assert allowed is False
+    assert reason == "invalid_xxe_oast_canary"
+
+    file_payload = (
+        '<!DOCTYPE esscan [<!ENTITY esscan SYSTEM "file:///etc/passwd">]>'
+        '<esscan>&esscan;</esscan>'
+    )
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/xml/parse",
+        {"data": file_payload},
+        assessment_probe_kind="xxe_oast",
+        assessment_oast_host="unique.oast.example",
+    )
+    assert allowed is False
+    assert reason == "invalid_xxe_oast_canary"
