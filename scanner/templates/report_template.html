@@ -161,6 +161,7 @@
             </tbody>
         </table>
     </section>
+    {% endif %}
     {% set application_surface = results.context.get('universal_application_surface', {}) %}
     {% set surface_summary = application_surface.get('summary', {}) %}
     {% set surface_routing = application_surface.get('routing_plan', {}) %}
