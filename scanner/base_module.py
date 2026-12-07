@@ -370,6 +370,12 @@ class ScannerModule:
                 # The caller has classified this specific POST as a read-only
                 # query/validation operation (e.g. search or GraphQL query).
                 request_kwargs["assessment_read_only"] = True
+            if context.get("assessment_probe_kind"):
+                # Forward a narrowly validated assessment intent to the central
+                # request policy; the policy removes it before requests.Session.
+                request_kwargs["assessment_probe_kind"] = context["assessment_probe_kind"]
+            if context.get("assessment_oast_host"):
+                request_kwargs["assessment_oast_host"] = context["assessment_oast_host"]
             if context.get("allow_redirects") is not None:
                 request_kwargs["allow_redirects"] = bool(context["allow_redirects"])
 
