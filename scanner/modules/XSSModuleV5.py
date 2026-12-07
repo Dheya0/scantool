@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Any, Optional
 
@@ -137,6 +138,7 @@ class XSSModuleV5(ScannerModule):
 
             summary["html_injection_candidates"] += 1
             executed = False
+            script_attempted_for_point = False
             dom_nonce = uuid.uuid4().hex[:16]
 
             # A script canary is only meaningful on a GET query reflection and
@@ -152,12 +154,13 @@ class XSSModuleV5(ScannerModule):
             ):
                 dom_probe = (
                     '<svg xmlns="http://www.w3.org/2000/svg" '
-                    f'onload="document.documentElement.setAttribute(\\'data-esscan-xss\\',\\'{dom_nonce}\\')"></svg>'
+                    f"onload=\"document.documentElement.setAttribute('data-esscan-xss','{dom_nonce}')\"></svg>"
                 )
                 dom_point = dict(point)
                 dom_point["context"] = dict(point.get("context", {}) or {})
                 dom_point["context"]["assessment_probe_kind"] = "xss_dom_canary"
                 summary["script_execution_attempted"] = True
+                script_attempted_for_point = True
                 dom_response, dom_test_url = self._send_payload(dom_point, dom_probe)
                 if (
                     got_response(dom_response)
@@ -218,11 +221,7 @@ class XSSModuleV5(ScannerModule):
                         "probe_kind": "inert_custom_element_canary",
                         "marker": marker,
                         "parsed_as_html_element": True,
-                        "script_execution_attempted": bool(
-                            summary["script_execution_attempted"]
-                            and str(point.get("method", "get")).lower() == "get"
-                            and str(point.get("input_location", "query")).lower() == "query"
-                        ),
+                        "script_execution_attempted": script_attempted_for_point,
                         "stored_input_attempted": False,
                         "candidate_only": True,
                     },
