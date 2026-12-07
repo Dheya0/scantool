@@ -119,7 +119,7 @@ class DOMXSSModule(ScannerModule):
     def _report(self, url: str, sink: str, source: str, snippet: str, line_no: int):
         self.context.add_vulnerability(
             name=f"Potential DOM XSS ({source} → {sink})",
-            severity="Medium",
+            severity="Info",
             description=f"Static analysis found source '{source}' and sink '{sink}' in a nearby code region. "
                         "This is a source-to-sink review candidate; proximity alone does not establish a "
                         "runtime data flow or JavaScript execution.",
@@ -133,6 +133,5 @@ class DOMXSSModule(ScannerModule):
                       'candidate_only': True,
                       'runtime_dataflow_confirmed': False,
                       'script_execution_attempted': False},
-            severity="Info",
             confidence=0.40
         )
