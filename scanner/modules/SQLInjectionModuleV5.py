@@ -76,36 +76,51 @@ class SQLInjectionModuleV5(ScannerModule):
 
 
     def _run_non_destructive_checks(self):
-        """Use quote-boundary differential tests only; never delay, extract, or write data."""
-        points = [
-            point for point in self._collect_injection_points()
-            if str(point.get("method", "get")).lower() == "get"
-            and str(point.get("input_location", "query")).lower() == "query"
-            and not self._is_sensitive_parameter(point.get("param", ""))
-        ]
+        """Differential parser-boundary probes for GET and explicitly read-only query POST routes."""
+        points = []
+        for point in self._collect_injection_points():
+            method = str(point.get("method", "get")).lower()
+            location = str(point.get("input_location", "query")).lower()
+            if method not in {"get", "post"} or location not in {"query", "body"}:
+                continue
+            if self._is_sensitive_parameter(point.get("param", "")):
+                continue
+            if method == "post":
+                path = urlparse(str(point.get("url", ""))).path.lower()
+                if not re.search(r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)", path):
+                    continue
+                point.setdefault("context", {})["assessment_read_only"] = True
+            points.append(point)
+
         summary = {
-            "mode": "non_destructive",
+            "mode": "adaptive_non_destructive",
             "points_discovered": len(points),
             "points_tested": 0,
             "candidate_count": 0,
             "timing_tests": 0,
             "boolean_extraction_tests": 0,
             "union_or_data_extraction_tests": 0,
+            "read_only_post_points": sum(1 for point in points if point.get("method") == "post"),
         }
 
-        for point in points[:20]:
+        for point in points[:30]:
             if self.context.remaining_scan_seconds <= 0:
                 break
-            baseline_response = self.context.make_request("get", point["url"])
+            method = str(point.get("method", "get")).lower()
+            original = self._baseline_value(point)
+            original = "" if original is None else str(original)
+            if method == "get":
+                baseline_response = self.context.make_request("get", point["url"])
+            else:
+                baseline_response, _ = self._send_payload(point, original)
             if not got_response(baseline_response):
                 continue
+
             summary["points_tested"] += 1
             baseline_text = str(baseline_response.text or "")
             baseline_signatures = {
                 pattern.pattern for pattern in self.error_patterns if pattern.search(baseline_text)
             }
-            original = self._baseline_value(point)
-            original = "" if original is None else str(original)
 
             for probe_kind, candidate in (
                 ("single_quote_boundary", original + "'"),
@@ -126,18 +141,18 @@ class SQLInjectionModuleV5(ScannerModule):
                     name="Potential SQL Parser Boundary Failure",
                     severity="Info",
                     description=(
-                        "A harmless quote-boundary variation produced a database-specific error "
-                        "signature absent from the baseline. This indicates a possible unsafe query "
-                        "construction path; it does not prove data extraction or query execution."
+                        "A quote-boundary mutation produced a new database-specific parser signature "
+                        "relative to the same input's baseline. This is a strong query-construction "
+                        "candidate, not a data-extraction or write proof."
                     ),
                     cwe="CWE-89",
                     remediation=(
-                        "Review query construction for this input and use parameterized statements. "
-                        "Confirm the data-flow issue in an isolated test environment."
+                        "Inspect the server-side query construction and use parameterized statements. "
+                        "Validate the root cause in a disposable test environment."
                     ),
                     evidence={
                         "url": point["url"],
-                        "method": "GET",
+                        "method": method.upper(),
                         "parameter": point["param"],
                         "probe_kind": probe_kind,
                         "baseline_status": baseline_response.status_code,
@@ -153,7 +168,7 @@ class SQLInjectionModuleV5(ScannerModule):
                 break
 
         self.context.set_shared_data("sqli_safe_assessment", summary)
-        self.logger.info("Non-destructive SQL assessment summary: %s", summary)
+        self.logger.info("Adaptive SQL assessment summary: %s", summary)
 
     @staticmethod
     def _is_sensitive_parameter(name):
