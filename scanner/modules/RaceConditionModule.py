@@ -130,7 +130,7 @@ class RaceConditionModule(ScannerModule):
         seen = set()
         for point in self._collect_injection_points():
             method = str(point.get("method", "GET")).upper()
-            if method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            if method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
                 continue
             stateful, reasons = self._classify_stateful_operation(point)
             if not stateful:
