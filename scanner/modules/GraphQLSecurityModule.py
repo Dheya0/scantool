@@ -16,6 +16,7 @@ import re
 from urllib.parse import urljoin
 
 from ..base_module import ScannerModule, got_response
+from ..safe_assessment import is_safe_assessment
 
 
 class GraphQLSecurityModule(ScannerModule):
@@ -28,6 +29,9 @@ class GraphQLSecurityModule(ScannerModule):
 
     def run(self):
         self.logger.info("GraphQL module: starting...")
+        if is_safe_assessment(self.context.options):
+            self._run_adaptive_read_only_checks()
+            return
 
         graphql_payloads = self.context.payloads.get('graphql', [])
         if not graphql_payloads:
@@ -50,12 +54,92 @@ class GraphQLSecurityModule(ScannerModule):
 
         self.logger.info("GraphQL module finished.")
 
+
+    def _run_adaptive_read_only_checks(self):
+        """Use low-cost query and schema introspection probes; never batch or invoke mutations."""
+        endpoints = self._collect_candidate_endpoints()
+        summary = {
+            "mode": "adaptive_read_only",
+            "endpoints_discovered": len(endpoints),
+            "endpoints_confirmed": 0,
+            "introspection_enabled": 0,
+            "field_suggestion_leaks": 0,
+            "batching_attempted": False,
+            "mutation_attempted": False,
+        }
+        for endpoint in endpoints[:self.MAX_ENDPOINTS]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            probe = self._post_query(endpoint, "{ __typename }")
+            if not self._looks_graphql(probe):
+                continue
+            summary["endpoints_confirmed"] += 1
+
+            schema_query = (
+                "query ESSchemaSurfaceProbe { "
+                "__schema { queryType { name } types { name kind } } }"
+            )
+            response = self._post_query(endpoint, schema_query)
+            if got_response(response) and response.status_code == 200:
+                body = str(response.text or "")
+                try:
+                    data = json.loads(body)
+                except (TypeError, ValueError):
+                    data = {}
+                graphql_data = data.get("data", {}) if isinstance(data, dict) else {}
+                schema = graphql_data.get("__schema") if isinstance(graphql_data, dict) else None
+                if isinstance(schema, dict) and isinstance(schema.get("types"), list):
+                    summary["introspection_enabled"] += 1
+                    self._report(
+                        endpoint,
+                        name="GraphQL Schema Introspection Enabled",
+                        severity="Info",
+                        description=(
+                            "The endpoint returned schema metadata to a read-only introspection query. "
+                            "This exposes API structure; it does not demonstrate unauthorized data access."
+                        ),
+                        remediation="Restrict schema introspection to authenticated development contexts where appropriate.",
+                        evidence={
+                            "url": endpoint,
+                            "query_kind": "read_only_schema_metadata",
+                            "types_returned": len(schema.get("types", [])),
+                            "mutation_attempted": False,
+                        },
+                    )
+
+            unknown_field = "esscanUnknownField" + __import__("hashlib").sha256(endpoint.encode()).hexdigest()[:6]
+            suggestion_query = "{ " + unknown_field + " }"
+            suggestion = self._post_query(endpoint, suggestion_query)
+            if got_response(suggestion) and "did you mean" in str(suggestion.text or "").lower():
+                summary["field_suggestion_leaks"] += 1
+                self._report(
+                    endpoint,
+                    name="GraphQL Field Suggestion Information Disclosure",
+                    severity="Info",
+                    description=(
+                        "The GraphQL validation error disclosed field-name suggestions for an "
+                        "unknown field. This helps map the schema but does not execute a mutation."
+                    ),
+                    remediation="Consider generic validation errors for unauthenticated clients.",
+                    evidence={
+                        "url": endpoint,
+                        "query_kind": "unknown_field_validation",
+                        "unknown_field": unknown_field,
+                        "mutation_attempted": False,
+                    },
+                )
+
+        self.context.set_shared_data("graphql_adaptive_summary", summary)
+        self.logger.info("Adaptive GraphQL summary: %s", summary)
+
     # ----------------------------------------------------------------- مساعدات
 
     def _post_query(self, endpoint: str, query: str):
         """يرسل استعلام GraphQL كـ JSON ويعيد الاستجابة (أو None)."""
         try:
-            return self.context.make_request('post', endpoint, json={'query': query})
+            return self.context.make_request(
+                'post', endpoint, json={'query': query}, assessment_read_only=True
+            )
         except Exception:
             return None
 
