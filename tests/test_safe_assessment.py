@@ -150,3 +150,23 @@ def test_xxe_oast_probe_rejects_host_mismatch_and_local_file_access():
     )
     assert allowed is False
     assert reason == "invalid_xxe_oast_canary"
+
+
+
+def test_adaptive_sql_boolean_predicates_are_permitted_for_read_only_routes():
+    true_predicate = "alice' AND 'a1b2c3'='a1b2c3"
+    false_predicate = "alice' AND 'a1b2c3'='a1b2c3x"
+
+    assert check_safe_request(
+        "GET", "https://app.example.test/search",
+        {"params": {"q": true_predicate}},
+    )[0]
+    assert check_safe_request(
+        "GET", "https://app.example.test/search",
+        {"params": {"q": false_predicate}},
+    )[0]
+    assert check_safe_request(
+        "POST", "https://app.example.test/api/search",
+        {"data": {"q": true_predicate}},
+        assessment_read_only=True,
+    )[0]
