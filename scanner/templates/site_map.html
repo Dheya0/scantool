@@ -60,6 +60,8 @@
         <div class="col-6 col-lg-2"><div class="map-stat"><small>أنواع API</small><strong>{{ summary.get('api_types', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>حقول API</small><strong>{{ summary.get('api_fields', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العمليات والقنوات</small><strong>{{ summary.get('api_operations', 0) + summary.get('message_channels', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط RPC</small><strong>{{ summary.get('rpc_endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>طرق RPC</small><strong>{{ summary.get('rpc_methods', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
     </div>
 
@@ -95,6 +97,10 @@
                     <option value="api_operation">عمليات API وSOAP</option>
                     <option value="message_channel">قنوات الرسائل</option>
                     <option value="messaging_server">خوادم الرسائل</option>
+                    <option value="rpc_endpoint">نقاط RPC وgRPC</option>
+                    <option value="rpc_method">طرق RPC</option>
+                    <option value="rpc_field">حقول RPC</option>
+                    <option value="rpc_type">أنواع RPC</option>
                     <option value="static_asset">الأصول الثابتة</option>
                     <option value="workflow">سير العمل</option>
                     <option value="finding">النتائج الأمنية</option>
