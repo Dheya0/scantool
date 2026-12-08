@@ -378,6 +378,10 @@ class UniversalCrawlerModule(ScannerModule):
         post_data = request.get("postData")
         if not isinstance(post_data, str) or not post_data or len(post_data) > self.MAX_BROWSER_POST_DATA:
             return
+        # GraphQL operations have their own schema-aware assessment path. Do not
+        # retain query text as a generic parameter value or replay it as a form.
+        if self._is_graphql_browser_request(request, content_type):
+            return
 
         body_template = {}
         inputs = []
