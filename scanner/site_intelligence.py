@@ -591,6 +591,85 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             })
             add_edge(site_key, channel_key, "contains_channel")
 
+    # RPC/gRPC protocol observations are already value-redacted by their
+    # inventory adapters. Map endpoints, method names, parameter names/types,
+    # and transport framing metadata only; never persist message bodies.
+    rpc_inventory = context.get("protocol_message_inventory", {})
+    rpc_inventory = rpc_inventory if isinstance(rpc_inventory, dict) else {}
+    for observation in _items(rpc_inventory.get("observations", []))[:300]:
+        if not isinstance(observation, dict):
+            continue
+        protocol = str(observation.get("protocol", "unknown")).lower()[:40]
+        endpoint_path = str(observation.get("endpoint_path", ""))[:2048]
+        safe = sanitise_url(endpoint_path, target_url, allowed_hosts)
+        if not safe:
+            continue
+        endpoint_key = endpoint_nodes.get(safe["locator"])
+        if not endpoint_key:
+            endpoint_key = add_node(
+                "rpc_endpoint",
+                safe["locator"],
+                safe["path"],
+                {
+                    "host": safe["host"],
+                    "protocol": protocol,
+                    "http_method": str(observation.get("http_method", ""))[:12].upper(),
+                    "http_status": int(observation.get("http_status") or 0),
+                    "transport": str(observation.get("transport", ""))[:40],
+                    "frame_count": int(observation.get("frame_count") or 0),
+                    "data_frame_count": int(observation.get("data_frame_count") or 0),
+                    "compressed_frame_count": int(observation.get("compressed_frame_count") or 0),
+                    "trailer_field_names": [
+                        str(name)[:80] for name in _items(observation.get("trailer_field_names", []))[:30]
+                        if name and not _SENSITIVE_NAME.search(str(name))
+                    ],
+                },
+            )
+            endpoint_nodes[safe["locator"]] = endpoint_key
+            attach_endpoint(safe["host"], safe["path"], endpoint_key, "exposes_rpc")
+
+        messages = _items(observation.get("messages", []))
+        if not messages and (observation.get("method") or observation.get("message_kind")):
+            messages = [observation]
+        for message in messages[:20]:
+            if not isinstance(message, dict):
+                continue
+            method_name = str(message.get("method") or message.get("message_kind") or "message")[:120]
+            if _SENSITIVE_NAME.search(method_name):
+                continue
+            method_key = add_node(
+                "rpc_method",
+                f"{safe['locator']}|{protocol}|{method_name}",
+                method_name,
+                {
+                    "protocol": protocol,
+                    "direction": str(message.get("direction") or observation.get("direction") or "")[:20],
+                },
+            )
+            add_edge(endpoint_key, method_key, "supports_rpc_method")
+            for parameter_name in _items(message.get("parameter_names", []))[:50]:
+                parameter_name = str(parameter_name)[:120]
+                if not parameter_name or _SENSITIVE_NAME.search(parameter_name):
+                    continue
+                field_key = add_node(
+                    "rpc_field",
+                    f"{safe['locator']}|{method_name}|{parameter_name}",
+                    parameter_name,
+                    {"protocol": protocol, "parent_method": method_name},
+                )
+                add_edge(method_key, field_key, "accepts_parameter")
+            for parameter_type in _items(message.get("parameter_types", []))[:30]:
+                parameter_type = str(parameter_type)[:60]
+                if not parameter_type or _SENSITIVE_NAME.search(parameter_type):
+                    continue
+                type_key = add_node(
+                    "rpc_type",
+                    f"{safe['locator']}|{method_name}|{parameter_type}",
+                    parameter_type,
+                    {"protocol": protocol, "parent_method": method_name},
+                )
+                add_edge(method_key, type_key, "uses_parameter_type")
+
     # Technology nodes store names/version labels only, never header or HTML evidence.
     for name, raw_value in list(_technology_records(context).items())[:100]:
         if not name or name.casefold() == "open_ports" or _SENSITIVE_NAME.search(name):
@@ -716,6 +795,10 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "api_operations": sum(1 for item in node_list if item["type"] == "api_operation"),
             "message_channels": sum(1 for item in node_list if item["type"] == "message_channel"),
             "messaging_servers": sum(1 for item in node_list if item["type"] == "messaging_server"),
+            "rpc_endpoints": sum(1 for item in node_list if item["type"] == "rpc_endpoint"),
+            "rpc_methods": sum(1 for item in node_list if item["type"] == "rpc_method"),
+            "rpc_fields": sum(1 for item in node_list if item["type"] == "rpc_field"),
+            "rpc_types": sum(1 for item in node_list if item["type"] == "rpc_type"),
             "findings": sum(1 for item in node_list if item["type"] == "finding"),
         },
     }
