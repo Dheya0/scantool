@@ -151,6 +151,42 @@
         </div>
     </div>
 
+    {% set site_intel = results.get('site_intelligence', {}) %}
+    {% if site_intel and site_intel.get('persisted') %}
+    {% set site_delta = site_intel.get('delta', {}) %}
+    {% set delta_plan = site_intel.get('delta_plan', {}) %}
+    <div class="card recon-card shadow-sm mb-5 text-start">
+        <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span class="text-primary fw-bold"><i class="bi bi-diagram-3 me-2"></i>خريطة التطبيق وذاكرة الفحص</span>
+            <span class="badge bg-success bg-opacity-25 text-success">تم حفظ ذاكرة الموقع</span>
+        </div>
+        <div class="card-body">
+            <div class="row g-3 mb-3">
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عدد الفحوصات المحفوظة</div><div class="stat-value">{{ site_intel.get('scan_count', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر جديدة</div><div class="stat-value text-info">{{ site_delta.get('new_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر تغيرت</div><div class="stat-value text-warning">{{ site_delta.get('changed_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر ثابتة</div><div class="stat-value">{{ site_delta.get('unchanged_assets', 0) }}</div></div></div>
+            </div>
+            <p class="text-secondary small mb-3">
+                {% if delta_plan.get('mode') == 'unchanged_surface_incremental' %}
+                    لم يتغير السطح البنيوي؛ أعاد المحرك استخدام ذاكرة الوحدات التي لم تنتهِ صلاحية إعادة التحقق منها، وأبقى الوحدات المستثناة أو المستحقة مجدولة.
+                {% elif delta_plan.get('mode') == 'surface_changed_full_assessment' %}
+                    اكتُشفت تغييرات في بنية التطبيق؛ لذلك نفذ المحرك تقييم الوحدات المحددة بدلاً من الاعتماد على نتائج قديمة.
+                {% elif delta_plan.get('mode') == 'forced_full_scan' %}
+                    تم تنفيذ فحص كامل بناءً على طلب المشغّل.
+                {% else %}
+                    هذه أول خريطة محفوظة لهذا النطاق أو أن إعادة التحقق الكامل كانت مستحقة.
+                {% endif %}
+            </p>
+            <div class="d-flex flex-wrap gap-2">
+                <a class="btn btn-primary" href="{{ url_for('main.site_map_route', profile_id=site_intel.get('profile_id')) }}"><i class="bi bi-diagram-3 me-2"></i>استعراض خريطة التطبيق</a>
+                <a class="btn btn-outline-light" href="{{ url_for('main.site_profiles_route') }}"><i class="bi bi-collection me-2"></i>مكتبة المواقع المحفوظة</a>
+            </div>
+            <div class="small text-muted mt-3">الذاكرة تحفظ البنية والنتائج ومواعيد إعادة التحقق فقط؛ لا تحفظ حمولات الاختبار أو أجسام الطلبات أو قيم بيانات الاعتماد.</div>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- ======================= قائمة الثغرات التفصيلية ======================= -->
     <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>النتائج الفنية التفصيلية</h3>
 
