@@ -532,3 +532,63 @@ def test_text_content_type_detection_accepts_vendor_json_and_graphql_json():
     assert crawler._is_textual_content_type("application/problem+json")
     assert crawler._is_textual_content_type("text/event-stream")
     assert not crawler._is_textual_content_type("application/octet-stream")
+
+
+def test_classifies_graphql_json_operations_without_retaining_query_body():
+    crawler = make_crawler()
+    query_text = "query GetAccount { account { id email } }"
+    driver = FakeBrowserDriver([{
+        "method": "Network.requestWillBeSent",
+        "params": {
+            "requestId": "req-custom-graphql",
+            "type": "Fetch",
+            "initiator": {"type": "script"},
+            "request": {
+                "url": "https://app.example.test/api/execute",
+                "method": "POST",
+                "headers": {"content-type": "application/json"},
+                "postData": json.dumps({
+                    "operationName": "GetAccount",
+                    "query": query_text,
+                    "variables": {"accountId": "synthetic-account-1"},
+                }),
+            },
+        },
+    }])
+
+    crawler._extract_network_logs(driver, "https://app.example.test/")
+
+    observed = crawler.context.shared["browser_network_observations"][0]
+    assert observed["url"] == "https://app.example.test/api/execute"
+    assert observed["protocol"] == "graphql"
+    assert observed["graphql_operation_present"] is True
+    # No raw query, variables, or arbitrary request body enter persistent discovery data.
+    persisted = json.dumps(crawler.context.shared, ensure_ascii=False)
+    assert query_text not in persisted
+    assert "synthetic-account-1" not in persisted
+    assert "query" not in crawler.forms_found[0]["inputs"][0]["name"] if crawler.forms_found else True
+    assert crawler.context.browser_replay_forms == []
+
+
+def test_graphql_protocol_detector_handles_content_type_and_persisted_queries():
+    detector = UniversalCrawlerModule._is_graphql_browser_request
+
+    assert detector(
+        {"postData": "{ account { id } }"},
+        "application/graphql",
+    )
+    assert detector(
+        {"postData": json.dumps({"query": "{ __typename }"})},
+        "application/json",
+    )
+    assert detector(
+        {"postData": json.dumps({
+            "operationName": "GetAccount",
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "a" * 64}},
+        })},
+        "application/json",
+    )
+    assert not detector(
+        {"postData": json.dumps({"query": "please search for my invoices"})},
+        "application/json",
+    )
