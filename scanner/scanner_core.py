@@ -1391,6 +1391,25 @@ class EthicalSecurityScannerV7:
 
         counts["protocol_coverage_gaps"] = len(protocol_gaps)
         counts["surface_route_gaps"] = len(surface_route_gaps)
+
+        module_execution_gaps = [
+            item for item in gaps
+            if item.get("category") == "module_execution"
+            or item.get("reason") == "module_not_registered"
+            or item.get("reason") == "invalid_phase"
+        ]
+        module_execution_completeness = (
+            "complete" if not module_execution_gaps else "partial"
+        )
+        surface_coverage_completeness = (
+            "complete" if not protocol_gaps and not surface_route_gaps else "partial"
+        )
+        overall_coverage_completeness = (
+            "complete"
+            if module_execution_completeness == "complete"
+            and surface_coverage_completeness == "complete"
+            else "partial"
+        )
         return {
             "version": 1,
             "scope": "scheduled_modules_plus_detected_surface",
@@ -1406,7 +1425,10 @@ class EthicalSecurityScannerV7:
             "protocol_coverage_gaps": protocol_gaps,
             "surface_route_gaps": surface_route_gaps,
             "coverage_gaps": gaps,
-            "execution_completeness": "complete" if not gaps and not unstarted else "partial",
+            "module_execution_completeness": module_execution_completeness,
+            "surface_coverage_completeness": surface_coverage_completeness,
+            "overall_coverage_completeness": overall_coverage_completeness,
+            "execution_completeness": overall_coverage_completeness,
         }
 
     def _finalize_scan(self, status_override: Optional[str] = None):
@@ -1438,7 +1460,9 @@ class EthicalSecurityScannerV7:
             with self.vulnerability_lock:
                 self.results["scan_coverage"] = coverage_report
                 stats = self.results.setdefault("scan_stats", {})
-                stats["module_execution_completeness"] = coverage_report["execution_completeness"]
+                stats["module_execution_completeness"] = coverage_report["module_execution_completeness"]
+                stats["surface_coverage_completeness"] = coverage_report["surface_coverage_completeness"]
+                stats["overall_coverage_completeness"] = coverage_report["overall_coverage_completeness"]
                 stats["modules_scheduled"] = coverage_report["counts"]["scheduled"]
                 stats["modules_partial"] = coverage_report["counts"]["partial"]
                 stats["modules_skipped"] = coverage_report["counts"]["skipped"]
