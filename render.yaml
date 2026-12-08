@@ -10,7 +10,7 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python preview_supervisor.py
-    healthCheckPath: /
+    healthCheckPath: /healthz
     autoDeployTrigger: commit
     envVars:
       - key: FLASK_ENV

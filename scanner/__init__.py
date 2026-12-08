@@ -79,6 +79,15 @@ def create_app():
     _load_configuration(app)
     _initialize_extensions(app)
     _register_app_components(app)
+
+    # Render's health checker must not hit the rate-limited homepage.
+    # The endpoint is intentionally lightweight and independent of the
+    # Redis-backed user rate limiter to avoid restarting a healthy instance.
+    @app.get("/healthz")
+    @limiter.exempt
+    def healthz():
+        return "ok", 200, {"Cache-Control": "no-store"}
+
     # [إصلاح 2026-12 — خطأ "no such table: user"] إنشاء الجداول تلقائياً في أول تشغيل
     _ensure_database_tables(app)
     _recover_orphaned_scans(app)

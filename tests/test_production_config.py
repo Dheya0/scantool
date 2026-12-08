@@ -154,3 +154,25 @@ def test_untrusted_forwarded_https_header_does_not_disable_redirect(monkeypatch,
     # The forwarded header is present, but this app instance must not trust it
     # unless the operator explicitly enables SCANNER_TRUST_PROXY.
     assert not isinstance(app.wsgi_app, ProxyFix)
+
+def test_render_health_check_uses_dedicated_endpoint():
+    config = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "healthCheckPath: /healthz" in config
+
+
+def test_health_endpoint_is_exempt_from_global_rate_limit(monkeypatch, tmp_path):
+    from scanner import create_app
+
+    monkeypatch.setenv("FLASK_ENV", "development")
+    monkeypatch.setenv("FLASK_SECRET_KEY", "health-check-test-secret")
+    monkeypatch.setenv("SCANNER_FORCE_HTTPS", "0")
+    monkeypatch.setenv("SCANNER_TRUST_PROXY", "0")
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "health.sqlite"))
+
+    client = create_app().test_client()
+    responses = [client.get("/healthz") for _ in range(75)]
+
+    assert all(response.status_code == 200 for response in responses)
+    assert responses[-1].get_data(as_text=True) == "ok"
+
