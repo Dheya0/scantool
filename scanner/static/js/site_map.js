@@ -25,20 +25,21 @@
 
     const columns = {
         site: 0, host: 1, network_port: 2, messaging_server: 2, route_group: 3,
-        route: 4, api_endpoint: 4, websocket_endpoint: 4, event_stream: 4,
-        form: 5, workflow: 5, static_asset: 5, api_operation: 5,
+        route: 4, api_endpoint: 4, websocket_endpoint: 4, event_stream: 4, rpc_endpoint: 4,
+        form: 5, workflow: 5, static_asset: 5, api_operation: 5, rpc_method: 5, rpc_field: 5,
         technology: 6, protocol: 6, api_contract: 6, identity_provider: 6,
-        api_type: 6, api_field: 6, message_channel: 6,
+        api_type: 6, api_field: 6, rpc_type: 6, message_channel: 6,
         finding: 7
     };
     const colors = {
         site: "#7887ff", host: "#7887ff", network_port: "#e6a23c", messaging_server: "#e6a23c",
         route_group: "#35b6d4", route: "#35b6d4", api_endpoint: "#35b6d4",
-        websocket_endpoint: "#35b6d4", event_stream: "#35b6d4",
+        websocket_endpoint: "#35b6d4", event_stream: "#35b6d4", rpc_endpoint: "#35b6d4",
         form: "#a78bfa", workflow: "#a78bfa", static_asset: "#a78bfa", api_operation: "#a78bfa",
+        rpc_method: "#a78bfa", rpc_field: "#a78bfa",
         technology: "#40c98b", protocol: "#40c98b", api_contract: "#40c98b",
         identity_provider: "#54c4a4", api_type: "#54c4a4", api_field: "#54c4a4",
-        message_channel: "#54c4a4", finding: "#f08a68"
+        rpc_type: "#54c4a4", message_channel: "#54c4a4", finding: "#f08a68"
     };
     const svgNS = "http://www.w3.org/2000/svg";
     const width = 1800;
