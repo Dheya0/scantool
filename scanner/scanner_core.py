@@ -878,6 +878,7 @@ class EthicalSecurityScannerV7:
                     if phase_number == 3 and not self._check_if_aborted():
                         for post_module in post_crawl_modules:
                             self._execute_module(post_module)
+                        self._auto_route_surface_modules(all_classes, phases)
                     # Snapshot only after every module in this phase has reached a terminal state.
                     self._snapshot_results()
                     if self._cancel_event.is_set():
@@ -995,6 +996,73 @@ class EthicalSecurityScannerV7:
             self._record_module_state(name, "failed", f"Module {name} failed: {type(exc).__name__}.")
             self.logger.exception("Module %s failed.", name)
             return "failed"
+
+    def _auto_route_surface_modules(self, all_classes: dict, phases: dict) -> list:
+        """Schedule narrowly scoped protocol modules from the discovered application surface.
+
+        Automatic routing is restricted to the adaptive, non-destructive profile.
+        It never enables legacy payload catalogs. GraphQL uses read-only query and
+        schema probes; SOAP/XXE is routed only when an operator-owned OAST service
+        was explicitly configured for this scan.
+        """
+        if not is_safe_assessment(getattr(self, "options", {}) or {}):
+            return []
+
+        routing = self.context.get_shared_data("surface_routing_plan", {}) or {}
+        protocols = {
+            str(item).strip().lower()
+            for item in (routing.get("detected_protocols", []) if isinstance(routing, dict) else [])
+            if str(item).strip()
+        }
+        candidates = []
+        if "graphql" in protocols:
+            candidates.append(("GraphQLSecurityModule", "surface_protocol_detected:graphql"))
+        if "soap" in protocols and getattr(self, "oob_manager", None) is not None:
+            if getattr(self.oob_manager, "enabled", False):
+                candidates.append(("XXEModule", "surface_protocol_detected:soap_with_operator_oast"))
+
+        plan = getattr(self, "_module_plan", None)
+        if not isinstance(plan, dict):
+            plan = {
+                "selected_modules": [], "scheduled_modules": [],
+                "auto_enabled_modules": [], "passive_observers": [],
+                "rejected_modules": [],
+            }
+            self._module_plan = plan
+        scheduled = plan.setdefault("scheduled_modules", [])
+        auto_enabled = plan.setdefault("auto_enabled_modules", [])
+        already_scheduled = set(scheduled)
+        added = []
+
+        for module_name, reason in candidates:
+            if module_name in already_scheduled:
+                continue
+            module_class = all_classes.get(module_name)
+            if module_class is None:
+                continue
+            phase = getattr(module_class, "PHASE", 4)
+            if phase != 4 or phase not in phases:
+                plan.setdefault("rejected_modules", []).append({
+                    "name": module_name,
+                    "reason": "surface_route_module_has_invalid_phase",
+                    "phase": str(phase),
+                })
+                continue
+            phases[phase].append(module_class)
+            scheduled.append(module_name)
+            auto_enabled.append({"name": module_name, "reason": reason})
+            already_scheduled.add(module_name)
+            added.append(module_name)
+
+        if added:
+            self._module_total = len(set(scheduled))
+            if redis_client:
+                try:
+                    redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
+                except Exception:
+                    self.logger.exception("Unable to publish dynamically routed module count.")
+            self.logger.info("Surface-driven adaptive modules scheduled: %s", ", ".join(added))
+        return added
 
     def _run_parallel_phase(self, executor, module_classes, phase_name, progress):
         if not module_classes or self._check_if_aborted():
