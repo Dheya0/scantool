@@ -295,6 +295,7 @@ def test_unchanged_surface_reuses_only_recently_completed_module_memory(monkeypa
     }
     monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
         "fingerprint": "same-surface", "nodes": [],
+        "completeness": {"complete": True, "omitted": {}},
     })
     cached_class = type("CachedModule", (), {"PHASE": 4})
     due_class = type("DueModule", (), {"PHASE": 4})
@@ -336,6 +337,7 @@ def test_surface_change_or_explicit_full_scan_never_uses_cached_modules(monkeypa
     }
     monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
         "fingerprint": "new-surface", "nodes": [],
+        "completeness": {"complete": True, "omitted": {}},
     })
     cached_class = type("CachedModule", (), {"PHASE": 4})
     phases = {1: [], 2: [], 3: [], 4: [cached_class], 5: []}
@@ -395,6 +397,7 @@ def test_authentication_context_and_business_state_modules_bypass_cache(monkeypa
     }
     monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
         "fingerprint": "same-surface", "nodes": [],
+        "completeness": {"complete": True, "omitted": {}},
     })
     cached_class = type("CachedModule", (), {"PHASE": 4})
     business_class = type("BusinessLogicModule", (), {"PHASE": 4})
@@ -440,6 +443,7 @@ def test_current_ttl_setting_can_force_earlier_revalidation_from_last_execution(
     }
     monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
         "fingerprint": "same-surface", "nodes": [],
+        "completeness": {"complete": True, "omitted": {}},
     })
     cached_class = type("CachedModule", (), {"PHASE": 4})
     phases = {1: [], 2: [], 3: [], 4: [cached_class], 5: []}
@@ -449,6 +453,53 @@ def test_current_ttl_setting_can_force_earlier_revalidation_from_last_execution(
     assert plan["cached_modules"] == []
     assert plan["modules_due"] == ["CachedModule"]
     assert phases[4] == [cached_class]
+
+
+def test_incomplete_graph_disables_delta_cache_even_when_discovery_modules_complete(monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+
+    engine = _engine(monkeypatch)
+    engine.options = {
+        "assessment_mode": "adaptive",
+        "site_intelligence_enabled": True,
+    }
+    engine.context = _RoutingContext(["rest"])
+    engine._site_baseline = {
+        "exists": True,
+        "previous_graph_fingerprint": "same-surface",
+        "module_memories": {
+            "CachedModule": {
+                "result_state": "completed",
+                "target_fingerprint": "same-surface",
+            },
+        },
+        "asset_fingerprints": {},
+    }
+    engine._module_plan["scheduled_modules"] = [
+        "UniversalCrawlerModule", "UniversalApplicationSurfaceModule"
+    ]
+    engine._module_states = {
+        "UniversalCrawlerModule": "completed",
+        "UniversalApplicationSurfaceModule": "completed",
+    }
+    monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
+        "fingerprint": "same-surface",
+        "nodes": [],
+        "completeness": {
+            "complete": False,
+            "limits": {"max_nodes": 1, "max_edges": 1},
+            "omitted": {"nodes_omitted": 1, "edges_omitted": 0, "edges_missing_endpoint": 0},
+        },
+    })
+    cached_module = type("CachedModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [cached_module], 5: []}
+
+    plan = engine._plan_site_delta_scan(phases)
+
+    assert plan["mode"] == "graph_incomplete_full_scan"
+    assert plan["cached_modules"] == []
+    assert phases[4] == [cached_module]
+    assert engine._module_states.get("CachedModule") != "cached"
 
 
 def test_incomplete_surface_discovery_disables_delta_cache(monkeypatch):
@@ -474,6 +525,7 @@ def test_incomplete_surface_discovery_disables_delta_cache(monkeypatch):
     import scanner.site_intelligence as site_intelligence
     monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
         "fingerprint": "same-surface", "nodes": [],
+        "completeness": {"complete": True, "omitted": {}},
     })
     protected_module = type("ProtectedModule", (), {"PHASE": 4})
     phases = {1: [], 2: [], 3: [], 4: [protected_module], 5: []}
