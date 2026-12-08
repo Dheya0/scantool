@@ -190,7 +190,9 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         baseline = load_site_baseline(user.id, first_scan.target_url, {})
         assert baseline["exists"] is True
         assert baseline["scan_count"] == 1
-        assert "SQLInjectionModuleV5" in baseline["due_modules"]
+        assert "SQLInjectionModuleV5" not in baseline["due_modules"]
+        assert baseline["module_memories"]["SQLInjectionModuleV5"]["result_state"] == "completed"
+        assert baseline["module_memories"]["SQLInjectionModuleV5"]["next_review_at"] is not None
         assert baseline["known_finding_count"] == 1
 
         second_scan = Scan(
