@@ -703,20 +703,21 @@ class EthicalSecurityScannerV7:
                 scan_record = db.session.get(Scan, self.scan_id)
                 if scan_record is not None:
                     scan_record.status = "running"
-                    from .site_intelligence import load_site_baseline
-                    self._site_baseline = load_site_baseline(
-                        scan_record.user_id, self.target_url, self.options
-                    )
-                    with self.vulnerability_lock:
-                        self.results["site_intelligence"] = {
-                            "baseline": {
-                                key: value for key, value in self._site_baseline.items()
-                                if key != "asset_fingerprints"
-                            },
-                            "strategy": self._site_baseline.get(
-                                "strategy", "baseline_full_discovery"
-                            ),
-                        }
+                    if self.options.get("site_intelligence_enabled", True):
+                        from .site_intelligence import load_site_baseline
+                        self._site_baseline = load_site_baseline(
+                            scan_record.user_id, self.target_url, self.options
+                        )
+                        with self.vulnerability_lock:
+                            self.results["site_intelligence"] = {
+                                "baseline": {
+                                    key: value for key, value in self._site_baseline.items()
+                                    if key != "asset_fingerprints"
+                                },
+                                "strategy": self._site_baseline.get(
+                                    "strategy", "baseline_full_discovery"
+                                ),
+                            }
                 db.session.commit()
 
             if redis_client:
@@ -1705,27 +1706,28 @@ class EthicalSecurityScannerV7:
         # Persist the cross-scan site graph and evidence-free test memory only
         # after all modules/passive observers have stopped. This is a separate
         # tenant-owned record; a failure must not destroy the primary scan report.
-        try:
-            from .site_intelligence import persist_site_intelligence
-            with self.app.app_context():
-                site_summary = persist_site_intelligence(
-                    self.scan_id, self.target_url, self.options, self.results
-                )
-            with self.vulnerability_lock:
-                self.results["site_intelligence"] = {
-                    **self.results.get("site_intelligence", {}),
-                    **site_summary,
-                }
-        except Exception as exc:
+        if self.options.get("site_intelligence_enabled", True):
             try:
+                from .site_intelligence import persist_site_intelligence
                 with self.app.app_context():
-                    db.session.rollback()
-            except Exception:
-                pass
-            self.logger.exception("Persistent site intelligence update failed.")
-            with self.vulnerability_lock:
-                self.results.setdefault("site_intelligence", {})["persisted"] = False
-                self.results["site_intelligence"]["persistence_error"] = type(exc).__name__
+                    site_summary = persist_site_intelligence(
+                        self.scan_id, self.target_url, self.options, self.results
+                    )
+                with self.vulnerability_lock:
+                    self.results["site_intelligence"] = {
+                        **self.results.get("site_intelligence", {}),
+                        **site_summary,
+                    }
+            except Exception as exc:
+                try:
+                    with self.app.app_context():
+                        db.session.rollback()
+                except Exception:
+                    pass
+                self.logger.exception("Persistent site intelligence update failed.")
+                with self.vulnerability_lock:
+                    self.results.setdefault("site_intelligence", {})["persisted"] = False
+                    self.results["site_intelligence"]["persistence_error"] = type(exc).__name__
 
         # تجميد البيانات داخل القفل لضمان سلامتها من الضياع
         with self.vulnerability_lock:
