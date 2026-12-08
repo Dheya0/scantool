@@ -1,0 +1,231 @@
+"""Tests for persistent site graph sanitization, tenant isolation, and scan learning."""
+
+import json
+import logging
+from flask import Flask
+
+from scanner import db
+from scanner.models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory, User
+from scanner.site_intelligence import (
+    build_application_graph,
+    get_site_profile_for_owner,
+    load_site_baseline,
+    persist_site_intelligence,
+    sanitise_url,
+    site_profile_identity,
+)
+
+
+def _scan_context():
+    return {
+        "urls_found": {
+            "https://app.example.test/",
+            "https://app.example.test/accounts/12345678?view=summary&access_token=top-secret",
+            "https://outside.example.org/private",
+        },
+        "apis_found": {"https://app.example.test/api/execute?session_id=private"},
+        "js_endpoints": {"https://app.example.test/api/graphql"},
+        "interesting_paths": {"/reports/9f8e7d6c5b4a3210"},
+        "technologies": {"FrameworkX": "4.2"},
+        "technology_inventory": {
+            "technologies": {"GraphQL": {"category": "api", "confidence": 0.92}}
+        },
+        "browser_network_observations": [{
+            "url": "https://app.example.test/api/execute",
+            "protocol": "graphql",
+            "graphql_operation_present": True,
+            "resource_type": "Fetch",
+            "method": "POST",
+            "request_content_type": "application/json",
+            "response_status": 200,
+            "response_mime_type": "application/json",
+        }],
+        "forms_found": [{
+            "url": "https://app.example.test/account/update?csrf=private",
+            "method": "post",
+            "source": "browser_network",
+            "inputs": [
+                {"name": "display_name", "type": "string", "in": "body"},
+                {"name": "password", "type": "string", "in": "body"},
+            ],
+        }],
+        "surface_routing_plan": {"detected_protocols": ["rest", "graphql", "websocket"]},
+        "business_logic_workflow_inventory": [{
+            "workflow_name": "Account Settings",
+            "endpoint_steps": [{"path": "/api/account"}],
+            "business_invariants_detected": ["object_ownership"],
+            "contains_state_changing_steps": True,
+        }],
+    }
+
+
+def test_url_sanitization_removes_query_values_fragments_and_credentials():
+    safe = sanitise_url(
+        "https://app.example.test/orders/123456789?view=full&access_token=secret#private",
+        "https://app.example.test/",
+        {"app.example.test"},
+    )
+    assert safe["locator"] == "https://app.example.test/orders/{id}"
+    assert safe["query_parameter_names"] == ["view"]
+    assert "secret" not in repr(safe)
+    assert "private" not in repr(safe)
+
+    assert sanitise_url(
+        "https://user:password@app.example.test/private",
+        "https://app.example.test/",
+        {"app.example.test"},
+    ) is None
+    assert sanitise_url(
+        "https://outside.example.org/private",
+        "https://app.example.test/",
+        {"app.example.test"},
+    ) is None
+
+
+def test_profile_identity_is_stable_but_tenant_and_scope_isolated():
+    first = site_profile_identity(10, "https://app.example.test/", {"scope_domains": "api.example.test"})
+    same = site_profile_identity(10, "https://APP.example.test:443/path", {"scope_domains": "api.example.test"})
+    another_user = site_profile_identity(11, "https://app.example.test/", {"scope_domains": "api.example.test"})
+    broader_scope = site_profile_identity(10, "https://app.example.test/", {
+        "scope_domains": "api.example.test,cdn.example.test"
+    })
+
+    assert first["profile_key"] == same["profile_key"]
+    assert first["profile_key"] != another_user["profile_key"]
+    assert first["profile_key"] != broader_scope["profile_key"]
+
+
+def test_graph_builder_maps_routes_protocols_workflows_and_findings_without_secrets():
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {"scope_domains": ""},
+        {
+            "context": _scan_context(),
+            "vulnerabilities": [{
+                "name": "Object Authorization Candidate",
+                "severity": "Info",
+                "cwe": "CWE-639",
+                "confidence": 0.35,
+                "evidence": {
+                    "url": "https://app.example.test/accounts/12345678?access_token=private",
+                    "payload_sent": "DO-NOT-STORE",
+                    "response_snippet": "private response content",
+                },
+            }],
+        },
+    )
+
+    types = {node["type"] for node in graph["nodes"]}
+    assert {"site", "host", "route", "api_endpoint", "form", "technology", "protocol", "workflow", "finding"} <= types
+    assert {"REST", "GRAPHQL", "WEBSOCKET"} <= set(graph["summary"]["protocols"])
+    serialized = json.dumps(graph, ensure_ascii=False)
+    for secret in (
+        "top-secret", "private", "DO-NOT-STORE", "private response content",
+        "password", "session_id", "access_token",
+    ):
+        assert secret not in serialized
+    assert all(
+        "outside.example.org" not in node["locator"]
+        for node in graph["nodes"]
+    )
+    assert graph["summary"]["node_count"] == len(graph["nodes"])
+    assert graph["summary"]["edge_count"] == len(graph["edges"])
+
+
+def _database_app(tmp_path):
+    app = Flask("site-intelligence-tests")
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI="sqlite:///" + str(tmp_path / "site-intelligence.sqlite"),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        TESTING=True,
+    )
+    db.init_app(app)
+    return app
+
+
+def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_assets(tmp_path):
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-memory-owner",
+            email="site-memory-owner@example.test",
+            password_hash="test-only",
+            is_email_confirmed=True,
+        )
+        db.session.add(user)
+        db.session.flush()
+
+        first_scan = Scan(
+            id="site-intel-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(first_scan)
+        db.session.commit()
+
+        first_results = {
+            "context": _scan_context(),
+            "scan_coverage": {"module_states": {
+                "SQLInjectionModuleV5": "completed",
+                "AdaptiveBehaviorModule": "completed",
+            }},
+            "scan_stats": {"status": "completed"},
+            "vulnerabilities": [{
+                "name": "Object Authorization Candidate",
+                "severity": "Info",
+                "cwe": "CWE-639",
+                "confidence": 0.35,
+                "evidence": {"url": "https://app.example.test/accounts/12345678"},
+            }],
+        }
+        first = persist_site_intelligence(
+            first_scan.id, first_scan.target_url, {}, first_results
+        )
+        assert first["persisted"] is True
+        assert first["scan_count"] == 1
+        assert first["learning"]["raw_payloads_persisted"] is False
+
+        baseline = load_site_baseline(user.id, first_scan.target_url, {})
+        assert baseline["exists"] is True
+        assert baseline["scan_count"] == 1
+        assert "SQLInjectionModuleV5" in baseline["due_modules"]
+        assert baseline["known_finding_count"] == 1
+
+        second_scan = Scan(
+            id="site-intel-scan-2",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(second_scan)
+        db.session.commit()
+
+        changed_context = _scan_context()
+        changed_context["urls_found"].add("https://app.example.test/new-area")
+        second_results = {
+            "context": changed_context,
+            "scan_coverage": {"module_states": {
+                "SQLInjectionModuleV5": "completed",
+                "AdaptiveBehaviorModule": "partial",
+            }},
+            "scan_stats": {"status": "completed"},
+            "vulnerabilities": [],
+        }
+        second = persist_site_intelligence(
+            second_scan.id, second_scan.target_url, {}, second_results
+        )
+
+        assert second["persisted"] is True
+        assert second["scan_count"] == 2
+        assert second["delta"]["new_assets"] >= 1
+        assert second["delta"]["removed_assets_inferred"] == 0
+        profile = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
+        assert db.session.query(SiteAsset).filter_by(profile_id=profile.id).count() >= 1
+        assert db.session.query(SiteRelation).filter_by(profile_id=profile.id).count() >= 1
+        assert db.session.query(SiteTestMemory).filter_by(profile_id=profile.id).count() >= 2
+        owned = get_site_profile_for_owner(user.id, profile.id)
+        denied = get_site_profile_for_owner(user.id + 999, profile.id)
+        assert owned is not None
+        assert denied is None
