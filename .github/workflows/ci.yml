@@ -67,6 +67,11 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q scanner run.py
 
+      - name: Validate interactive map JavaScript
+        run: |
+          node --check scanner/static/js/site_map.js
+          node --check scanner/static/js/scan_progress.js
+
       - name: Validate Docker Compose configuration
         run: |
           cp .env.example .env
