@@ -1,0 +1,776 @@
+"""Persistent site intelligence: sanitized application graph and scan-to-scan memory.
+
+Only structural metadata is retained. Request bodies, payloads, cookie values,
+authorization headers, query values, and raw response bodies are never stored.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
+
+from sqlalchemy import select
+
+from . import db
+from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
+
+
+_GRAPH_VERSION = 1
+_MAX_NODES = 1800
+_MAX_EDGES = 3600
+_SENSITIVE_NAME = re.compile(
+    r"(?i)(?:password|passwd|secret|token|authorization|credential|cookie|session|"
+    r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf|email|phone|"
+    r"address|ssn|dob|access[_-]?key)"
+)
+_UUID_SEGMENT = re.compile(
+    r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+_HEX_SECRET_SEGMENT = re.compile(r"(?i)^[0-9a-f]{32,}$")
+_LONG_NUMERIC_SEGMENT = re.compile(r"^\d{7,}$")
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _hash(value) -> str:
+    if not isinstance(value, str):
+        value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _normalise_host(value: str) -> str:
+    host = str(value or "").strip().lower().rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return ""
+
+
+def _origin_parts(target_url: str):
+    parsed = urlsplit(str(target_url or ""))
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Site intelligence requires an HTTP(S) target URL.")
+    host = _normalise_host(parsed.hostname)
+    if not host or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Target origin is invalid for site intelligence.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Target port is invalid.") from exc
+    scheme = parsed.scheme.lower()
+    default_port = 443 if scheme == "https" else 80
+    netloc = host if not port or port == default_port else f"{host}:{port}"
+    return f"{scheme}://{netloc}", host, scheme, port or default_port
+
+
+def _scope_hosts(target_url: str, options: dict):
+    origin, target_host, _scheme, _port = _origin_parts(target_url)
+    raw = options.get("scope_domains", []) if isinstance(options, dict) else []
+    if isinstance(raw, str):
+        values = re.split(r"[,;\s]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        values = list(raw)
+    else:
+        values = []
+    hosts = {target_host}
+    for value in values:
+        candidate = str(value or "").strip()
+        if not candidate:
+            continue
+        parsed = urlsplit(candidate if "://" in candidate else "//" + candidate)
+        host = _normalise_host(parsed.hostname or "")
+        if host:
+            hosts.add(host)
+    return origin, target_host, hosts
+
+
+def site_profile_identity(owner_id: int, target_url: str, options: dict | None = None):
+    """Build a tenant- and scope-specific, stable profile identity."""
+    origin, _target_host, hosts = _scope_hosts(target_url, options or {})
+    scope_fingerprint = _hash(sorted(hosts))
+    profile_key = _hash(f"{int(owner_id)}|{origin}|{scope_fingerprint}")
+    return {
+        "profile_key": profile_key,
+        "canonical_origin": origin,
+        "scope_fingerprint": scope_fingerprint,
+        "scope_hosts": hosts,
+    }
+
+
+def _host_in_scope(host: str, allowed_hosts: set[str]) -> bool:
+    normal = _normalise_host(host)
+    return bool(normal) and any(
+        normal == approved or normal.endswith("." + approved)
+        for approved in allowed_hosts
+    )
+
+
+def _safe_path(path: str) -> str:
+    """Keep route shape while removing obvious identifiers and secret path segments."""
+    raw_parts = str(path or "/").split("/")
+    safe_parts = []
+    redact_next = False
+    for raw_part in raw_parts:
+        segment = unquote(raw_part or "")
+        lowered = segment.casefold()
+        if redact_next:
+            safe_parts.append("{redacted}")
+            redact_next = False
+            continue
+        if _SENSITIVE_NAME.search(lowered):
+            safe_parts.append("{sensitive}")
+            redact_next = True
+        elif _UUID_SEGMENT.fullmatch(segment):
+            safe_parts.append("{uuid}")
+        elif _HEX_SECRET_SEGMENT.fullmatch(segment) or len(segment) > 80:
+            safe_parts.append("{redacted}")
+        elif _LONG_NUMERIC_SEGMENT.fullmatch(segment):
+            safe_parts.append("{id}")
+        else:
+            safe_parts.append(segment[:120])
+    result = "/".join(safe_parts)
+    return result or "/"
+
+
+def sanitise_url(url: str, target_url: str, allowed_hosts: set[str]):
+    """Return a scope-checked URL with query values, credentials and fragments removed."""
+    if not isinstance(url, str) or not url or len(url) > 4096:
+        return None
+    absolute = urljoin(target_url, url)
+    parsed = urlsplit(absolute)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    host = _normalise_host(parsed.hostname)
+    if not _host_in_scope(host, allowed_hosts):
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    default_port = 443 if scheme == "https" else 80
+    netloc = host if not port or port == default_port else f"{host}:{port}"
+    path = _safe_path(parsed.path)
+    locator = urlunsplit((scheme, netloc, path, "", ""))
+    query_names = sorted({
+        key[:80] for key, _value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key and not _SENSITIVE_NAME.search(key)
+    })
+    return {
+        "locator": locator,
+        "origin": f"{scheme}://{netloc}",
+        "host": host,
+        "path": path,
+        "query_parameter_names": query_names[:60],
+    }
+
+
+def _items(value):
+    if isinstance(value, (set, list, tuple)):
+        return list(value)
+    return []
+
+
+def _technology_records(context: dict):
+    records = {}
+    raw = context.get("technologies", {})
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            records[str(name)] = value
+    inventory = context.get("technology_inventory", {})
+    if isinstance(inventory, dict):
+        technologies = inventory.get("technologies", {})
+        if isinstance(technologies, dict):
+            for name, value in technologies.items():
+                records[str(name)] = value
+    return records
+
+
+def build_application_graph(target_url: str, options: dict, results: dict):
+    """Build a bounded, scope-checked graph from sanitized discovery metadata only."""
+    results = results if isinstance(results, dict) else {}
+    context = results.get("context", {})
+    context = context if isinstance(context, dict) else {}
+    origin, _target_host, allowed_hosts = _scope_hosts(target_url, options or {})
+
+    nodes = {}
+    edges = {}
+
+    def add_node(asset_type, locator, label, attributes=None):
+        if len(nodes) >= _MAX_NODES:
+            return None
+        safe_attributes = attributes if isinstance(attributes, dict) else {}
+        identity = f"{asset_type}|{locator}"
+        key = _hash(identity)
+        fingerprint = _hash({"type": asset_type, "locator": locator, "attributes": safe_attributes})
+        existing = nodes.get(key)
+        if existing:
+            if isinstance(safe_attributes, dict):
+                existing["attributes"].update(safe_attributes)
+                existing["fingerprint"] = _hash({
+                    "type": existing["type"],
+                    "locator": existing["locator"],
+                    "attributes": existing["attributes"],
+                })
+            return key
+        nodes[key] = {
+            "id": key[:16],
+            "key": key,
+            "type": asset_type,
+            "label": str(label or asset_type)[:140],
+            "locator": str(locator or "")[:2048],
+            "fingerprint": fingerprint,
+            "attributes": safe_attributes,
+        }
+        return key
+
+    def add_edge(source, target, relation_type, attributes=None):
+        if not source or not target or source == target or len(edges) >= _MAX_EDGES:
+            return
+        identity = f"{source}|{relation_type}|{target}"
+        key = _hash(identity)
+        edges[key] = {
+            "id": key[:16],
+            "key": key,
+            "source": source[:16],
+            "source_key": source,
+            "target": target[:16],
+            "target_key": target,
+            "type": relation_type,
+            "attributes": attributes if isinstance(attributes, dict) else {},
+        }
+
+    site_key = add_node("site", origin, origin, {"origin": origin})
+    root_host = urlsplit(origin).hostname or ""
+    host_key = add_node("host", root_host, root_host, {"in_scope": True})
+    add_edge(site_key, host_key, "contains")
+
+    endpoint_nodes = {}
+    sources = (
+        ("urls_found", "route", "crawler"),
+        ("interesting_paths", "route", "path_inventory"),
+        ("js_endpoints", "api_endpoint", "javascript"),
+        ("apis_found", "api_endpoint", "api_discovery"),
+    )
+    discovered_urls = []
+    for field, asset_type, source in sources:
+        raw_values = context.get(field, [])
+        if isinstance(raw_values, str):
+            raw_values = [raw_values]
+        discovered_urls.extend((value, asset_type, source) for value in _items(raw_values))
+
+    for raw_url, asset_type, source in discovered_urls:
+        safe = sanitise_url(str(raw_url), target_url, allowed_hosts)
+        if not safe:
+            continue
+        attributes = {
+            "host": safe["host"],
+            "source": source,
+            "query_parameter_names": safe["query_parameter_names"],
+        }
+        key = add_node(asset_type, safe["locator"], safe["path"], attributes)
+        if key:
+            endpoint_nodes[safe["locator"]] = key
+            add_edge(host_key, key, "exposes")
+
+    # Browser telemetry contributes route/protocol evidence, never request values.
+    observations = _items(context.get("browser_network_observations", []))
+    for item in observations[:1000]:
+        if not isinstance(item, dict):
+            continue
+        safe = sanitise_url(str(item.get("url", "")), target_url, allowed_hosts)
+        if not safe:
+            continue
+        protocol = str(item.get("protocol", "http_api")).lower()[:40]
+        resource_type = str(item.get("resource_type", ""))[:30]
+        asset_type = "websocket_endpoint" if protocol == "websocket" else (
+            "event_stream" if protocol in {"server_sent_events", "sse"} else "api_endpoint"
+        )
+        attributes = {
+            "protocol": protocol,
+            "resource_type": resource_type,
+            "method": str(item.get("method", "GET")).upper()[:12],
+            "response_status": int(item.get("response_status") or 0),
+            "response_mime_type": str(item.get("response_mime_type", ""))[:100],
+            "request_content_type": str(item.get("request_content_type", ""))[:100],
+        }
+        key = add_node(asset_type, safe["locator"], safe["path"], attributes)
+        if key:
+            endpoint_nodes[safe["locator"]] = key
+            add_edge(host_key, key, "communicates_with")
+
+    # Forms are structural assets: only field names/types and HTTP methods are retained.
+    for form in _items(context.get("forms_found", []))[:500]:
+        if not isinstance(form, dict):
+            continue
+        safe = sanitise_url(str(form.get("url", "")), target_url, allowed_hosts)
+        if not safe:
+            continue
+        fields = []
+        for field in _items(form.get("inputs", []))[:100]:
+            if not isinstance(field, dict):
+                continue
+            name = str(field.get("name", ""))[:100]
+            if not name or _SENSITIVE_NAME.search(name):
+                continue
+            fields.append({
+                "name": name,
+                "type": str(field.get("type", "unknown"))[:40],
+                "location": str(field.get("in", "body"))[:20],
+            })
+        method = str(form.get("method", "GET")).upper()[:12]
+        form_locator = f"{safe['locator']}|{method}|{_hash(fields)}"
+        form_key = add_node("form", form_locator, f"{method} {safe['path']}", {
+            "method": method,
+            "field_count": len(fields),
+            "fields": fields,
+            "source": str(form.get("source", ""))[:40],
+        })
+        endpoint_key = endpoint_nodes.get(safe["locator"])
+        if endpoint_key:
+            add_edge(endpoint_key, form_key, "accepts_input", {"method": method})
+
+    # Technology nodes store names/version labels only, never header or HTML evidence.
+    for name, raw_value in list(_technology_records(context).items())[:100]:
+        if not name or _SENSITIVE_NAME.search(name):
+            continue
+        version = ""
+        category = "technology"
+        confidence = None
+        if isinstance(raw_value, str):
+            version = raw_value[:60]
+        elif isinstance(raw_value, dict):
+            version = str(raw_value.get("version", ""))[:60]
+            category = str(raw_value.get("category", category))[:40]
+            try:
+                confidence = round(float(raw_value.get("confidence")), 3)
+            except (TypeError, ValueError):
+                confidence = None
+        key = add_node("technology", name.casefold(), name[:100], {
+            "version": version,
+            "category": category,
+            "confidence": confidence,
+        })
+        add_edge(site_key, key, "uses_technology")
+
+    surface = context.get("surface_routing_plan", {})
+    surface = surface if isinstance(surface, dict) else {}
+    protocols = surface.get("detected_protocols", [])
+    for protocol in sorted({str(item).lower()[:40] for item in _items(protocols) if item}):
+        key = add_node("protocol", protocol, protocol.upper(), {"protocol": protocol})
+        add_edge(site_key, key, "speaks_protocol")
+
+    workflow_inventory = context.get("business_logic_workflow_inventory", [])
+    for workflow in _items(workflow_inventory)[:100]:
+        if not isinstance(workflow, dict):
+            continue
+        label = str(workflow.get("workflow_name") or workflow.get("workflow_file") or "workflow")[:120]
+        key = add_node("workflow", _hash(label), label, {
+            "endpoint_count": len(_items(workflow.get("endpoint_steps", []))),
+            "invariant_count": len(_items(workflow.get("business_invariants_detected", []))),
+            "contains_stateful_steps": bool(workflow.get("contains_state_changing_steps")),
+        })
+        add_edge(site_key, key, "contains_workflow")
+        for step in _items(workflow.get("endpoint_steps", []))[:30]:
+            if not isinstance(step, dict):
+                continue
+            safe = sanitise_url(
+                str(step.get("url") or step.get("path") or ""),
+                target_url,
+                allowed_hosts,
+            )
+            if safe and safe["locator"] in endpoint_nodes:
+                add_edge(key, endpoint_nodes[safe["locator"]], "uses_endpoint")
+
+    # Findings become graph nodes with metadata only; proof strings/payloads are excluded.
+    for finding in _items(results.get("vulnerabilities", []))[:500]:
+        if not isinstance(finding, dict):
+            continue
+        evidence = finding.get("evidence", {})
+        evidence = evidence if isinstance(evidence, dict) else {}
+        safe = sanitise_url(
+            str(evidence.get("url") or evidence.get("vulnerable_url") or ""),
+            target_url,
+            allowed_hosts,
+        )
+        locator = safe["locator"] if safe else origin
+        severity = str(finding.get("severity", "Info"))[:20]
+        cwe = str(finding.get("cwe") or "")[:20]
+        name = str(finding.get("name") or "Finding")[:120]
+        confidence = None
+        try:
+            confidence = round(float(finding.get("confidence")), 3)
+        except (TypeError, ValueError):
+            pass
+        key = add_node("finding", f"{locator}|{cwe}|{name}", name, {
+            "severity": severity,
+            "cwe": cwe,
+            "confidence": confidence,
+        })
+        endpoint_key = endpoint_nodes.get(locator, site_key)
+        add_edge(endpoint_key, key, "has_finding")
+
+    node_list = sorted(nodes.values(), key=lambda item: (item["type"], item["label"].casefold()))
+    edge_list = sorted(edges.values(), key=lambda item: (item["type"], item["source"], item["target"]))
+    graph_fingerprint = _hash({
+        "version": _GRAPH_VERSION,
+        "nodes": [(item["key"], item["fingerprint"]) for item in node_list],
+        "edges": [item["key"] for item in edge_list],
+    })
+    counts = {}
+    for item in node_list:
+        counts[item["type"]] = counts.get(item["type"], 0) + 1
+    return {
+        "version": _GRAPH_VERSION,
+        "origin": origin,
+        "fingerprint": graph_fingerprint,
+        "nodes": node_list,
+        "edges": edge_list,
+        "summary": {
+            "node_count": len(node_list),
+            "edge_count": len(edge_list),
+            "counts_by_type": counts,
+            "protocols": sorted({item["label"] for item in node_list if item["type"] == "protocol"}),
+            "technologies": sum(1 for item in node_list if item["type"] == "technology"),
+            "endpoints": sum(1 for item in node_list if item["type"] in {"route", "api_endpoint", "websocket_endpoint", "event_stream"}),
+            "findings": sum(1 for item in node_list if item["type"] == "finding"),
+        },
+    }
+
+
+def load_site_baseline(owner_id: int, target_url: str, options: dict | None = None):
+    """Load only the calling tenant's prior site state; no global cross-tenant learning."""
+    identity = site_profile_identity(owner_id, target_url, options or {})
+    profile = db.session.execute(
+        select(SiteProfile).where(
+            SiteProfile.owner_id == int(owner_id),
+            SiteProfile.profile_key == identity["profile_key"],
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        return {
+            "exists": False,
+            "profile_id": None,
+            "scan_count": 0,
+            "strategy": "baseline_full_discovery",
+            "due_modules": [],
+            "asset_fingerprints": {},
+        }
+
+    graph = {}
+    try:
+        graph = json.loads(profile.graph_json or "{}")
+    except (TypeError, ValueError):
+        graph = {}
+    assets = db.session.execute(
+        select(SiteAsset).where(SiteAsset.profile_id == profile.id)
+    ).scalars().all()
+    memories = db.session.execute(
+        select(SiteTestMemory).where(SiteTestMemory.profile_id == profile.id)
+    ).scalars().all()
+    now = _now()
+    due_modules = sorted({
+        item.module_name for item in memories
+        if item.memory_type == "module_execution"
+        and item.module_name
+        and (item.next_review_at is None or item.next_review_at <= now)
+    })
+    finding_memories = [
+        item for item in memories
+        if item.memory_type == "finding" and item.result_state in {"confirmed", "candidate"}
+    ]
+    return {
+        "exists": True,
+        "profile_id": profile.id,
+        "profile_key": profile.profile_key,
+        "canonical_origin": profile.canonical_origin,
+        "scan_count": int(profile.scan_count or 0),
+        "last_scan_at": profile.last_scan_at.isoformat() if profile.last_scan_at else None,
+        "previous_graph_fingerprint": profile.graph_fingerprint,
+        "previous_graph_summary": (graph.get("summary", {}) if isinstance(graph, dict) else {}),
+        "due_modules": due_modules,
+        "known_finding_count": len(finding_memories),
+        "asset_fingerprints": {item.asset_key: item.fingerprint for item in assets},
+        "strategy": "delta_discovery_and_due_revalidation",
+    }
+
+
+def _upsert_memory(profile_id: int, scan_id: str, memory_key: str, values: dict):
+    memory = db.session.execute(
+        select(SiteTestMemory).where(
+            SiteTestMemory.profile_id == profile_id,
+            SiteTestMemory.memory_key == memory_key,
+        )
+    ).scalar_one_or_none()
+    now = _now()
+    if memory is None:
+        memory = SiteTestMemory(
+            profile_id=profile_id,
+            memory_key=memory_key,
+            first_seen=now,
+            observation_count=1,
+        )
+        db.session.add(memory)
+    else:
+        memory.observation_count = int(memory.observation_count or 0) + 1
+    for name, value in values.items():
+        setattr(memory, name, value)
+    memory.last_scan_id = scan_id
+    memory.last_seen = now
+    return memory
+
+
+def persist_site_intelligence(
+    scan_id: str,
+    target_url: str,
+    options: dict,
+    results: dict,
+):
+    """Persist graph, first/last-seen state, and non-sensitive test history for one scan."""
+    scan = db.session.get(Scan, scan_id)
+    if scan is None:
+        return {"persisted": False, "reason": "scan_record_not_found"}
+
+    owner_id = int(scan.user_id)
+    identity = site_profile_identity(owner_id, target_url, options or {})
+    graph = build_application_graph(target_url, options or {}, results or {})
+    profile = db.session.execute(
+        select(SiteProfile).where(
+            SiteProfile.owner_id == owner_id,
+            SiteProfile.profile_key == identity["profile_key"],
+        )
+    ).scalar_one_or_none()
+    now = _now()
+    if profile is None:
+        profile = SiteProfile(
+            owner_id=owner_id,
+            profile_key=identity["profile_key"],
+            canonical_origin=identity["canonical_origin"],
+            scope_fingerprint=identity["scope_fingerprint"],
+            created_at=now,
+            updated_at=now,
+        )
+        db.session.add(profile)
+        db.session.flush()
+
+    old_assets = db.session.execute(
+        select(SiteAsset).where(SiteAsset.profile_id == profile.id)
+    ).scalars().all()
+    old_by_key = {item.asset_key: item for item in old_assets}
+    new_by_key = {item["key"]: item for item in graph["nodes"]}
+    delta = {"new": [], "changed": [], "unchanged": 0}
+    asset_rows = {
+        item.asset_key: item for item in old_assets
+    }
+    for node in graph["nodes"]:
+        existing = asset_rows.get(node["key"])
+        if existing is None:
+            delta["new"].append(node["key"])
+            existing = SiteAsset(
+                profile_id=profile.id,
+                asset_key=node["key"],
+                asset_type=node["type"],
+                locator=node["locator"][:2048],
+                fingerprint=node["fingerprint"],
+                state="active",
+                attributes_json=_json(node["attributes"]),
+                first_seen=now,
+                last_seen=now,
+            )
+            db.session.add(existing)
+        else:
+            if existing.fingerprint == node["fingerprint"]:
+                delta["unchanged"] += 1
+            else:
+                delta["changed"].append(node["key"])
+            existing.asset_type = node["type"]
+            existing.locator = node["locator"][:2048]
+            existing.fingerprint = node["fingerprint"]
+            existing.state = "active"
+            existing.attributes_json = _json(node["attributes"])
+            existing.last_seen = now
+
+    old_relations = db.session.execute(
+        select(SiteRelation).where(SiteRelation.profile_id == profile.id)
+    ).scalars().all()
+    relation_by_key = {item.relation_key: item for item in old_relations}
+    new_relation_keys = set()
+    for edge in graph["edges"]:
+        key = edge["key"]
+        new_relation_keys.add(key)
+        existing = relation_by_key.get(key)
+        if existing is None:
+            db.session.add(SiteRelation(
+                profile_id=profile.id,
+                relation_key=key,
+                source_asset_key=edge["source_key"],
+                target_asset_key=edge["target_key"],
+                relation_type=edge["type"],
+                attributes_json=_json(edge["attributes"]),
+                first_seen=now,
+                last_seen=now,
+            ))
+        else:
+            existing.last_seen = now
+            existing.attributes_json = _json(edge["attributes"])
+
+    # No asset is deleted just because a bounded crawl did not see it this time.
+    # The graph records "not observed" only after a future completeness-aware pass.
+    profile.graph_fingerprint = graph["fingerprint"]
+    profile.graph_json = _json(graph)
+    profile.scan_count = int(profile.scan_count or 0) + 1
+    profile.last_scan_id = scan_id
+    profile.last_scan_status = str((results.get("scan_stats") or {}).get("status", scan.status))[:20]
+    profile.last_scan_at = now
+    profile.updated_at = now
+
+    # Record what ran and what it found, but never retain payloads or response bodies.
+    coverage = results.get("scan_coverage", {})
+    coverage = coverage if isinstance(coverage, dict) else {}
+    module_states = coverage.get("module_states", {})
+    module_states = module_states if isinstance(module_states, dict) else {}
+    for module_name, state in module_states.items():
+        module_name = str(module_name)[:96]
+        state = str(state)[:32]
+        memory_key = _hash(f"module_execution|{module_name}")
+        _upsert_memory(profile.id, scan_id, memory_key, {
+            "memory_type": "module_execution",
+            "module_name": module_name,
+            "asset_key": None,
+            "result_state": state,
+            "target_fingerprint": graph["fingerprint"],
+            "evidence_fingerprint": "",
+            "next_review_at": now + timedelta(days=7),
+            "metadata_json": _json({"scope": "site_level", "state": state}),
+        })
+
+    node_by_locator = {item["locator"]: item for item in graph["nodes"]}
+    for finding in (results.get("vulnerabilities", []) or [])[:500]:
+        if not isinstance(finding, dict):
+            continue
+        evidence = finding.get("evidence", {})
+        evidence = evidence if isinstance(evidence, dict) else {}
+        safe = sanitise_url(
+            str(evidence.get("url") or evidence.get("vulnerable_url") or ""),
+            target_url,
+            identity["scope_hosts"],
+        )
+        asset = node_by_locator.get(safe["locator"]) if safe else None
+        asset_key = asset["key"] if asset else ""
+        name = str(finding.get("name") or "Finding")[:120]
+        cwe = str(finding.get("cwe") or "")[:20]
+        severity = str(finding.get("severity") or "Info")[:20]
+        try:
+            confidence = round(float(finding.get("confidence")), 3)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        result_state = "confirmed" if confidence >= 0.85 else "candidate"
+        memory_key = _hash(f"finding|{cwe}|{name.casefold()}|{asset_key}")
+        evidence_fingerprint = _hash({
+            "name": name,
+            "cwe": cwe,
+            "severity": severity,
+            "asset_key": asset_key,
+            "evidence_fields": sorted(
+                key for key in evidence.keys()
+                if key not in {"payload", "payload_sent", "proof_of_concept", "response_snippet"}
+            ),
+        })
+        _upsert_memory(profile.id, scan_id, memory_key, {
+            "memory_type": "finding",
+            "module_name": "",
+            "asset_key": asset_key or None,
+            "result_state": result_state,
+            "target_fingerprint": asset["fingerprint"] if asset else graph["fingerprint"],
+            "evidence_fingerprint": evidence_fingerprint,
+            "next_review_at": now + timedelta(days=7 if severity in {"Critical", "High"} else 14),
+            "metadata_json": _json({
+                "name": name,
+                "cwe": cwe,
+                "severity": severity,
+                "confidence": confidence,
+            }),
+        })
+
+    db.session.commit()
+    delta_summary = {
+        "new_assets": len(delta["new"]),
+        "changed_assets": len(delta["changed"]),
+        "unchanged_assets": int(delta["unchanged"]),
+        "new_asset_keys": delta["new"][:200],
+        "changed_asset_keys": delta["changed"][:200],
+        "removed_assets_inferred": 0,
+    }
+    previous_profile = int(profile.scan_count or 0) > 1
+    return {
+        "persisted": True,
+        "profile_id": profile.id,
+        "profile_key": profile.profile_key,
+        "canonical_origin": profile.canonical_origin,
+        "scan_count": int(profile.scan_count),
+        "graph": graph,
+        "delta": delta_summary,
+        "learning": {
+            "is_returning_site": previous_profile,
+            "module_memories_updated": len(module_states),
+            "finding_memories_updated": sum(
+                1 for item in (results.get("vulnerabilities", []) or [])
+                if isinstance(item, dict)
+            ),
+            "raw_payloads_persisted": False,
+            "request_bodies_persisted": False,
+            "credential_values_persisted": False,
+        },
+        "next_scan_strategy": (
+            "Prioritize new or changed assets, revalidate due findings, and schedule periodic full coverage."
+            if previous_profile else
+            "Establish the baseline graph and test history; use it as the starting point for later delta scans."
+        ),
+    }
+
+
+def get_site_profile_for_owner(owner_id: int, profile_id: int):
+    """Return a graph only when the requesting account owns the site profile."""
+    profile = db.session.execute(
+        select(SiteProfile).where(
+            SiteProfile.id == int(profile_id),
+            SiteProfile.owner_id == int(owner_id),
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        return None
+    try:
+        graph = json.loads(profile.graph_json or "{}")
+    except (TypeError, ValueError):
+        graph = {}
+    memories = db.session.execute(
+        select(SiteTestMemory).where(SiteTestMemory.profile_id == profile.id)
+    ).scalars().all()
+    return {
+        "id": profile.id,
+        "origin": profile.canonical_origin,
+        "scan_count": profile.scan_count,
+        "last_scan_at": profile.last_scan_at.isoformat() if profile.last_scan_at else None,
+        "graph_fingerprint": profile.graph_fingerprint,
+        "graph": graph,
+        "memory_summary": {
+            "total_records": len(memories),
+            "known_findings": sum(1 for item in memories if item.memory_type == "finding"),
+            "due_modules": sorted({
+                item.module_name for item in memories
+                if item.memory_type == "module_execution"
+                and item.module_name
+                and (item.next_review_at is None or item.next_review_at <= _now())
+            }),
+        },
+    }
