@@ -1,7 +1,11 @@
 """Production configuration and explicit scan-scope authorization tests."""
 
+from pathlib import Path
+
 import pytest
 from flask import Flask
+
+ROOT = Path(__file__).resolve().parents[1]
 
 from scanner import _load_configuration
 import scanner.utils as utils
@@ -175,4 +179,7 @@ def test_health_endpoint_is_exempt_from_global_rate_limit(monkeypatch, tmp_path)
 
     assert all(response.status_code == 200 for response in responses)
     assert responses[-1].get_data(as_text=True) == "ok"
+
+    homepage_responses = [client.get("/") for _ in range(75)]
+    assert all(response.status_code == 200 for response in homepage_responses)
 

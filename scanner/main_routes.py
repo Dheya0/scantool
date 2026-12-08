@@ -53,6 +53,7 @@ from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
 # الذي يدير سره بشكل صحيح من البيئة).
 
 @main_bp.route('/')
+@limiter.exempt
 def index_route():
     context = {"current_year": datetime.now().year}
     if current_user.is_authenticated:
