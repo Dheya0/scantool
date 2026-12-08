@@ -42,14 +42,22 @@ class AIReconModule(ScannerModule):
                 self.logger.info("AI Recon: google-generativeai not installed. Skipping (optional dependency).")
             else:
                 self.logger.error("GEMINI_API_KEY is not configured. Skipping AI Recon.")
-            return {"error": "AI service is not configured."}
+            return {
+                "module_status": "skipped",
+                "reason_code": "optional_ai_service_unavailable",
+                "reason": "AI Recon requires the optional Gemini dependency and an operator-provided API key.",
+            }
 
         genai.configure(api_key=self.api_key)
 
         self.logger.info(f"AI Recon: Fetching content for {self.context.target_url}")
         response = self.context.make_request('get', self.context.target_url)
         if not got_response(response) or not response.text:
-            return {"error": "Failed to fetch content from the target URL."}
+            return {
+                "module_status": "partial",
+                "reason_code": "target_content_unavailable",
+                "reason": "AI Recon could not obtain readable target content.",
+            }
 
         soup = BeautifulSoup(response.text, 'html.parser')
         page_text = ' '.join(soup.stripped_strings)[:15000]
@@ -67,12 +75,25 @@ class AIReconModule(ScannerModule):
                 input_content.insert(1, "--- WEBPAGE SCREENSHOT ---")
 
             api_response = model.generate_content(input_content, request_options={'timeout': 60})
-
-            return self._parse_json_response(api_response.text)
+            analysis = self._parse_json_response(api_response.text)
+            if isinstance(analysis, dict) and analysis.get("error"):
+                return {
+                    "module_status": "partial",
+                    "reason_code": "invalid_ai_analysis",
+                    "reason": "The AI provider returned an unreadable analysis; no AI-derived guidance was applied.",
+                }
+            return {
+                "module_status": "completed",
+                "analysis": analysis,
+            }
 
         except Exception as e:
             self.logger.error(f"AI Recon: Error communicating with Gemini API: {e}", exc_info=True)
-            return {"error": f"An error occurred with the AI service: {str(e)}"}
+            return {
+                "module_status": "partial",
+                "reason_code": "ai_provider_error",
+                "reason": f"AI provider request failed ({type(e).__name__}); other scanner modules remain independent.",
+            }
 
     def _take_screenshot(self) -> Image.Image | None:
         driver = self.context.selenium_driver
