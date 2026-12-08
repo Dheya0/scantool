@@ -30,6 +30,7 @@ def make_policy(
     resolver=None,
     allow_internal=False,
     scope_paths=(),
+    exact_hosts_only=False,
 ):
     return NetworkScopePolicy(
         target_url=target,
@@ -39,6 +40,7 @@ def make_policy(
         resolver=resolver or records_for("1.1.1.1"),
         allow_internal=allow_internal,
         scope_paths=scope_paths,
+        exact_hosts_only=exact_hosts_only,
     )
 
 
@@ -61,6 +63,7 @@ def test_exact_path_scope_allows_only_the_selected_route_and_its_query_values():
     policy = make_policy(
         target="https://app.example.test/admin/users?search=ESSCAN_TEST",
         scope_paths=("/admin/users",),
+        exact_hosts_only=True,
     )
     assert policy.is_url_allowed("https://app.example.test/admin/users")
     assert policy.is_url_allowed("https://app.example.test/admin/users?id=ESSCAN_TEST")

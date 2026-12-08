@@ -54,6 +54,7 @@ class NetworkScopePolicy:
         allow_internal: bool | None = None,
         resolver: Callable | None = None,
         scope_paths: Iterable[str] = (),
+        exact_hosts_only: bool = False,
     ):
         parsed = urlsplit(target_url)
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
@@ -66,6 +67,7 @@ class NetworkScopePolicy:
         self.allowed_hosts.add(self.target_host)
         self.scope_ports = {int(port) for port in scope_ports}
         self.scope_paths = {str(path) for path in scope_paths if isinstance(path, str) and path}
+        self.exact_hosts_only = bool(exact_hosts_only)
         self.port_scan_authorized = bool(port_scan_authorized and self.scope_ports)
         self.allow_internal = (
             os.getenv("SCANNER_ALLOW_INTERNAL_TARGETS", "0").strip() == "1"
@@ -86,6 +88,8 @@ class NetworkScopePolicy:
             candidate = _normalise_host(host)
         except ScopeViolation:
             return False
+        if self.exact_hosts_only:
+            return candidate in self.allowed_hosts
         return any(
             candidate == approved or candidate.endswith("." + approved)
             for approved in self.allowed_hosts
