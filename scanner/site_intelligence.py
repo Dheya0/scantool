@@ -652,14 +652,21 @@ def persist_site_intelligence(
     ).scalars().all()
     old_by_key = {item.asset_key: item for item in old_assets}
     new_by_key = {item["key"]: item for item in graph["nodes"]}
-    delta = {"new": [], "changed": [], "unchanged": 0}
+    delta = {
+        "new": [], "changed": [], "unchanged": 0,
+        "new_findings": 0, "changed_findings": 0, "unchanged_findings": 0,
+    }
     asset_rows = {
         item.asset_key: item for item in old_assets
     }
     for node in graph["nodes"]:
         existing = asset_rows.get(node["key"])
+        is_finding_node = node.get("type") == "finding"
         if existing is None:
-            delta["new"].append(node["key"])
+            if is_finding_node:
+                delta["new_findings"] += 1
+            else:
+                delta["new"].append(node["key"])
             existing = SiteAsset(
                 profile_id=profile.id,
                 asset_key=node["key"],
@@ -674,9 +681,15 @@ def persist_site_intelligence(
             db.session.add(existing)
         else:
             if existing.fingerprint == node["fingerprint"]:
-                delta["unchanged"] += 1
+                if is_finding_node:
+                    delta["unchanged_findings"] += 1
+                else:
+                    delta["unchanged"] += 1
             else:
-                delta["changed"].append(node["key"])
+                if is_finding_node:
+                    delta["changed_findings"] += 1
+                else:
+                    delta["changed"].append(node["key"])
             existing.asset_type = node["type"]
             existing.locator = node["locator"][:2048]
             existing.fingerprint = node["fingerprint"]
@@ -800,6 +813,9 @@ def persist_site_intelligence(
         "new_assets": len(delta["new"]),
         "changed_assets": len(delta["changed"]),
         "unchanged_assets": int(delta["unchanged"]),
+        "new_findings": int(delta["new_findings"]),
+        "changed_findings": int(delta["changed_findings"]),
+        "unchanged_findings": int(delta["unchanged_findings"]),
         "new_asset_keys": delta["new"][:200],
         "changed_asset_keys": delta["changed"][:200],
         "removed_assets_inferred": 0,
