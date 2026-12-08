@@ -36,6 +36,15 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+def _is_due(value, now=None) -> bool:
+    if value is None:
+        return True
+    now = now or _now()
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value <= now
+
+
 def _hash(value) -> str:
     if not isinstance(value, str):
         value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -483,7 +492,7 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
         item.module_name for item in memories
         if item.memory_type == "module_execution"
         and item.module_name
-        and (item.next_review_at is None or item.next_review_at <= now)
+        and _is_due(item.next_review_at, now)
     })
     finding_memories = [
         item for item in memories
@@ -770,7 +779,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
                 item.module_name for item in memories
                 if item.memory_type == "module_execution"
                 and item.module_name
-                and (item.next_review_at is None or item.next_review_at <= _now())
+                and _is_due(item.next_review_at)
             }),
         },
     }
