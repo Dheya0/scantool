@@ -65,6 +65,47 @@ def test_exploit_style_payloads_and_internal_destinations_are_blocked(url):
     }
 
 
+def test_critical_route_post_requires_explicit_read_only_metadata_not_route_names():
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": {"q": "alpha"}},
+        assessment_read_only=True,
+        require_explicit_read_only=True,
+        assessment_read_only_explicit=False,
+    )
+    assert allowed is False
+    assert reason == "post_requires_explicit_read_only_metadata"
+
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": {"q": "alpha"}},
+        assessment_read_only=True,
+        require_explicit_read_only=True,
+        assessment_read_only_explicit=True,
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
+
+
+def test_explicit_read_only_classifier_disables_route_name_fallback():
+    assert is_read_only_assessment_endpoint(
+        "https://app.example.test/api/search", {},
+        ("graphql", "search"), require_explicit=True,
+    ) is False
+    assert is_read_only_assessment_endpoint(
+        "https://app.example.test/api/search",
+        {"read_only": True},
+        ("graphql", "search"), require_explicit=True,
+    ) is True
+    assert is_read_only_assessment_endpoint(
+        "https://app.example.test/graphql",
+        {"operation_type": "query"},
+        (), require_explicit=True,
+    ) is True
+
+
 def test_inert_shape_boundary_and_marker_probes_are_permitted():
     for value in ("alpha-123", "alpha-123'", " ", '<esscan-canary data-esscan="abc"></esscan-canary>'):
         allowed, _reason = check_safe_request(

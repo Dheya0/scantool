@@ -716,6 +716,7 @@ def critical_route_active_test_route(profile_id):
         options["site_intelligence_enabled"] = False
         options["adaptive_discovery"] = True
         options["critical_route_test"] = True
+        options["require_explicit_read_only_post"] = True
         options["critical_route_parent_scan_id"] = source_scan.id
         options["critical_route_asset_key"] = route_key
 

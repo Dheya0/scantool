@@ -95,6 +95,7 @@ class XSSModuleV5(ScannerModule):
                     point.get("url", ""),
                     point_context,
                     ("graphql", "search", "query", "filter", "lookup", "preview", "validate", "calculate"),
+                    require_explicit=bool(self.context.options.get("require_explicit_read_only_post", False)),
                 ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True

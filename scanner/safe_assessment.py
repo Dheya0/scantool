@@ -97,6 +97,8 @@ def is_read_only_assessment_endpoint(
     url: str,
     context: dict | None = None,
     extra_read_only_hints=(),
+    *,
+    require_explicit: bool = False,
 ) -> bool:
     """Classify a POST/query endpoint from explicit API semantics plus conservative route hints.
 
@@ -135,6 +137,8 @@ def is_read_only_assessment_endpoint(
     )
     if explicit_read_only:
         return True
+    if require_explicit:
+        return False
 
     hints = set(_READ_ONLY_ROUTE_HINTS)
     hints.update(
@@ -239,6 +243,8 @@ def check_safe_request(
     assessment_read_only: bool = False,
     assessment_probe_kind: str | None = None,
     assessment_oast_host: str | None = None,
+    require_explicit_read_only: bool = False,
+    assessment_read_only_explicit: bool = False,
 ) -> tuple[bool, str]:
     """Allow safe active assessment requests while rejecting clearly harmful probes."""
     method = str(method or "GET").upper()
@@ -266,12 +272,12 @@ def check_safe_request(
         )
         if not xxe_oast_allowed:
             return False, "invalid_xxe_oast_canary"
-    if (
-        method == "POST"
-        and assessment_probe_kind != "xxe_oast"
-        and not _is_read_only_route(url, explicit=assessment_read_only)
-    ):
-        return False, "post_requires_read_only_contract"
+    if method == "POST" and assessment_probe_kind != "xxe_oast":
+        if require_explicit_read_only:
+            if not assessment_read_only_explicit:
+                return False, "post_requires_explicit_read_only_metadata"
+        elif not _is_read_only_route(url, explicit=assessment_read_only):
+            return False, "post_requires_read_only_contract"
 
     try:
         parsed_url = urlparse(str(url or ""))

@@ -1424,6 +1424,7 @@ class EthicalSecurityScannerV7:
         assessment_read_only: bool = False,
         assessment_probe_kind: str | None = None,
         assessment_oast_host: str | None = None,
+        assessment_read_only_explicit: bool = False,
     ) -> bool:
         if not is_safe_assessment(self.options):
             return True
@@ -1434,6 +1435,8 @@ class EthicalSecurityScannerV7:
             assessment_read_only=assessment_read_only,
             assessment_probe_kind=assessment_probe_kind,
             assessment_oast_host=assessment_oast_host,
+            require_explicit_read_only=bool(self.options.get("require_explicit_read_only_post", False)),
+            assessment_read_only_explicit=assessment_read_only_explicit,
         )
         if allowed:
             return True
@@ -1458,7 +1461,19 @@ class EthicalSecurityScannerV7:
     def make_scoped_session_request(self, session: requests.Session, method: str,
                                     url: str, **kwargs) -> Optional[requests.Response]:
         """Run an isolated-auth request through scan accounting and the pinned adapter."""
-        if not self._safe_request_permitted(method, url, kwargs):
+        assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
+        assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
+        assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
+        assessment_oast_host = kwargs.pop("assessment_oast_host", None)
+        if not self._safe_request_permitted(
+            method,
+            url,
+            kwargs,
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
+            assessment_read_only_explicit=assessment_read_only_explicit,
+        ):
             return None
         if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
             return None
@@ -1504,6 +1519,7 @@ class EthicalSecurityScannerV7:
         """Central target request path with DNS-pinned transport and scan accounting."""
         observe_passive = bool(kwargs.pop("observe_passive", True))
         assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
+        assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
         assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
         assessment_oast_host = kwargs.pop("assessment_oast_host", None)
         if not self._safe_request_permitted(
@@ -1513,6 +1529,8 @@ class EthicalSecurityScannerV7:
             assessment_read_only=assessment_read_only,
             assessment_probe_kind=assessment_probe_kind,
             assessment_oast_host=assessment_oast_host,
+            require_explicit_read_only=bool(self.options.get("require_explicit_read_only_post", False)),
+            assessment_read_only_explicit=assessment_read_only_explicit,
         ):
             return None
         if self._check_if_aborted() or not self.consume_network_operation("http"):

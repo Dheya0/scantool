@@ -367,9 +367,36 @@ class ScannerModule:
                     request_kwargs["data"] = data
 
             if context.get("assessment_read_only"):
-                # The caller has classified this specific POST as a read-only
-                # query/validation operation (e.g. search or GraphQL query).
+                # Legacy route-hint classification for ordinary assessment profiles.
                 request_kwargs["assessment_read_only"] = True
+            operation = context.get("operation", {})
+            operation = operation if isinstance(operation, dict) else {}
+            field_metadata = context.get("field", {})
+            field_metadata = field_metadata if isinstance(field_metadata, dict) else {}
+            headers_metadata = context.get("headers", {})
+            headers_metadata = headers_metadata if isinstance(headers_metadata, dict) else {}
+            operation_type = str(
+                context.get("operation_type")
+                or context.get("graphql_operation")
+                or operation.get("operation_type")
+                or operation.get("type")
+                or ""
+            ).strip().casefold()
+            explicit_read_only = (
+                context.get("read_only") is True
+                or context.get("x-read-only") is True
+                or operation.get("read_only") is True
+                or operation.get("x-read-only") is True
+                or field_metadata.get("read_only") is True
+                or any(
+                    str(value).strip().casefold() == "true"
+                    for key, value in headers_metadata.items()
+                    if str(key).strip().casefold() == "x-read-only"
+                )
+                or operation_type in {"query", "read", "read_only", "readonly"}
+            )
+            if explicit_read_only:
+                request_kwargs["assessment_read_only_explicit"] = True
             if context.get("assessment_probe_kind"):
                 # Forward a narrowly validated assessment intent to the central
                 # request policy; the policy removes it before requests.Session.
