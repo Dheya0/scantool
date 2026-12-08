@@ -264,29 +264,36 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _is_read_only_post(cls, point):
-        """Only treat POST as a probe channel when its route expresses read/query semantics."""
-        parsed = urlparse(str(point.get("url", "")))
-        tokens = {
-            token.casefold()
-            for token in re.split(r"[/_.\\-]+", parsed.path or "")
-            if token
-        }
-        if tokens.intersection(cls._STATEFUL_ROUTE_PARTS):
-            return False
+        """Allow POST probes only with explicit read-only metadata, never from route names."""
         context = point.get("context", {}) or {}
+        if not isinstance(context, dict):
+            context = {}
+        url = str(point.get("url", ""))
+        parameter = str(point.get("param", ""))
+        if cls._is_high_risk_route(url, parameter):
+            return False
+
         operation_type = str(
             context.get("operation_type") or context.get("graphql_operation") or ""
         ).strip().casefold()
         if operation_type in {"mutation", "subscription", "write", "stateful", "action"}:
             return False
+
+        headers = context.get("headers", {})
+        if not isinstance(headers, dict):
+            headers = {}
+        read_only_header = any(
+            str(value).strip().casefold() == "true"
+            for key, value in headers.items()
+            if str(key).strip().casefold() == "x-read-only"
+        )
         explicitly_read_only = (
             context.get("read_only") is True
+            or context.get("x-read-only") is True
+            or read_only_header
             or operation_type in {"query", "read", "read_only", "readonly"}
         )
-        return bool(tokens.intersection({
-            "graphql", "search", "query", "filter", "lookup", "preview",
-            "validate", "calculate", "autocomplete", "suggest",
-        }) or explicitly_read_only)
+        return bool(explicitly_read_only)
 
     @classmethod
     def _is_high_risk_route(cls, url, parameter):

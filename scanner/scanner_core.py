@@ -1094,6 +1094,20 @@ class EthicalSecurityScannerV7:
             store_plan()
             return plan
 
+        graph_completeness = graph.get("completeness", {})
+        if (
+            not isinstance(graph_completeness, dict)
+            or graph_completeness.get("complete") is not True
+        ):
+            plan.update({
+                "mode": "graph_incomplete_full_scan",
+                "surface_changed": True,
+                "graph_completeness": graph_completeness,
+                "reason": "The application graph exceeded a node/edge limit or contains incomplete relationships; cached module results are disabled.",
+            })
+            store_plan()
+            return plan
+
         current_fingerprint = graph.get("fingerprint", "")
         previous_fingerprint = str(baseline.get("previous_graph_fingerprint") or "")
         same_surface = bool(
