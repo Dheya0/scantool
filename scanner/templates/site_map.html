@@ -57,6 +57,9 @@
         <div class="col-6 col-lg-2"><div class="map-stat"><small>المنافذ المصرح بها</small><strong>{{ summary.get('network_ports', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>مزودو الهوية</small><strong>{{ summary.get('identity_providers', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>عقود API</small><strong>{{ summary.get('api_contracts', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>أنواع API</small><strong>{{ summary.get('api_types', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>حقول API</small><strong>{{ summary.get('api_fields', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العمليات والقنوات</small><strong>{{ summary.get('api_operations', 0) + summary.get('message_channels', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
     </div>
 
@@ -87,6 +90,11 @@
                     <option value="protocol">البروتوكولات</option>
                     <option value="api_contract">عقود API</option>
                     <option value="identity_provider">مزودو الهوية</option>
+                    <option value="api_type">أنواع GraphQL</option>
+                    <option value="api_field">حقول GraphQL</option>
+                    <option value="api_operation">عمليات API وSOAP</option>
+                    <option value="message_channel">قنوات الرسائل</option>
+                    <option value="messaging_server">خوادم الرسائل</option>
                     <option value="static_asset">الأصول الثابتة</option>
                     <option value="workflow">سير العمل</option>
                     <option value="finding">النتائج الأمنية</option>
