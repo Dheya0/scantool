@@ -359,7 +359,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         discovered_urls.extend((value, asset_type, source) for value in _items(raw_values))
 
     for raw_url, asset_type, source in discovered_urls:
-        safe = safe_url(str(raw_url), target_url, allowed_hosts)
+        safe = safe_url(str(raw_url))
         if not safe:
             continue
         attributes = {
@@ -377,7 +377,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for item in observations[:1000]:
         if not isinstance(item, dict):
             continue
-        safe = safe_url(str(item.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(item.get("url", "")))
         if not safe:
             continue
         protocol = str(item.get("protocol", "http_api")).lower()[:40]
@@ -402,7 +402,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for form in _items(context.get("forms_found", []))[:500]:
         if not isinstance(form, dict):
             continue
-        safe = safe_url(str(form.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(form.get("url", "")))
         if not safe:
             continue
         fields = []
@@ -482,7 +482,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for contract in _items(modern.get("api_documentation", []))[:100]:
         if not isinstance(contract, dict):
             continue
-        safe = safe_url(str(contract.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(contract.get("url", "")))
         if not safe:
             continue
         kind = str(contract.get("kind", "api_contract"))[:40]
@@ -495,7 +495,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for source_map in _items(modern.get("source_maps", []))[:100]:
         if not isinstance(source_map, dict):
             continue
-        safe = safe_url(str(source_map.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(source_map.get("url", "")))
         if not safe:
             continue
         map_key = add_node("static_asset", safe["locator"], safe["path"], {
@@ -510,7 +510,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for schema_record in _items(context.get("graphql_schema_inventory", []))[:8]:
         if not isinstance(schema_record, dict):
             continue
-        safe = safe_url(str(schema_record.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(schema_record.get("url", "")))
         if not safe:
             continue
         endpoint_key = endpoint_nodes.get(safe["locator"])
@@ -563,9 +563,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             for operation in _items(contract.get("operations", []))[:250]:
                 if not isinstance(operation, dict):
                     continue
-                safe = safe_url(
-                    str(operation.get("endpoint", "")), target_url, allowed_hosts
-                )
+                safe = safe_url(str(operation.get("endpoint", "")))
                 if not safe:
                     continue
                 method = str(operation.get("method", operation.get("protocol", ""))).upper()[:16]
@@ -638,7 +636,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             continue
         protocol = str(observation.get("protocol", "unknown")).lower()[:40]
         endpoint_path = str(observation.get("endpoint_path", ""))[:2048]
-        safe = safe_url(endpoint_path, target_url, allowed_hosts)
+        safe = safe_url(endpoint_path)
         if not safe:
             continue
         endpoint_key = endpoint_nodes.get(safe["locator"])
@@ -751,11 +749,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         for step in _items(workflow.get("endpoint_steps", []))[:30]:
             if not isinstance(step, dict):
                 continue
-            safe = safe_url(
-                str(step.get("url") or step.get("path") or ""),
-                target_url,
-                allowed_hosts,
-            )
+            safe = safe_url(str(step.get("url") or step.get("path") or ""))
             if safe and safe["locator"] in endpoint_nodes:
                 add_edge(key, endpoint_nodes[safe["locator"]], "uses_endpoint")
 
@@ -765,11 +759,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             continue
         evidence = finding.get("evidence", {})
         evidence = evidence if isinstance(evidence, dict) else {}
-        safe = safe_url(
-            str(evidence.get("url") or evidence.get("vulnerable_url") or ""),
-            target_url,
-            allowed_hosts,
-        )
+        safe = safe_url(str(evidence.get("url") or evidence.get("vulnerable_url") or ""))
         locator = safe["locator"] if safe else origin
         severity = str(finding.get("severity", "Info"))[:20]
         cwe = str(finding.get("cwe") or "")[:20]
@@ -783,6 +773,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "severity": severity,
             "cwe": cwe,
             "confidence": confidence,
+            "endpoint_locator": locator,
         })
         endpoint_key = endpoint_nodes.get(locator, site_key)
         add_edge(endpoint_key, key, "has_finding")
