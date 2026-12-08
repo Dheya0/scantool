@@ -165,6 +165,67 @@
                 asset: other ? other.label : otherKey.slice(0, 16)
             };
         });
+        details.replaceChildren();
+        const risk = node.attributes?.route_risk;
+        if (["critical", "high"].includes(risk) && ["route", "api_endpoint"].includes(node.type)) {
+            const categories = Array.isArray(node.attributes.route_risk_categories)
+                ? node.attributes.route_risk_categories : [];
+            const signals = Array.isArray(node.attributes.route_risk_signals)
+                ? node.attributes.route_risk_signals : [];
+            const actionRoute = categories.includes("state_changing_action");
+            const actionMarkers = new Set([
+                "create", "update", "delete", "remove", "destroy", "transfer",
+                "checkout", "purchase", "unsubscribe", "revoke", "logout", "reset",
+                "upload", "submit", "confirm", "approve", "disable", "enable",
+                "cancel", "restore", "import", "archive", "publish", "withdraw",
+                "deposit", "payout"
+            ]);
+            const unsafeAction = actionRoute || signals.some(signal => actionMarkers.has(String(signal).toLowerCase()));
+            const warning = document.createElement("div");
+            warning.className = "critical-route-warning" + (risk === "high" ? " high" : "");
+            const heading = document.createElement("div");
+            heading.className = "fw-bold mb-1";
+            heading.textContent = risk === "critical" ? "مسار حرج — يتطلب موافقة صريحة" : "مسار عالي الحساسية — يتطلب مراجعة";
+            const reason = document.createElement("div");
+            reason.className = "small text-secondary mb-2";
+            reason.textContent = "المؤشرات: " + (signals.join("، ") || categories.join("، "));
+            warning.append(heading, reason);
+
+            if (unsafeAction) {
+                const blocked = document.createElement("div");
+                blocked.className = "small text-warning";
+                blocked.textContent = "هذا المسار يبدو أنه ينفّذ إجراءً يغيّر الحالة. يُعرض في الخريطة ولا يُسمح بتشغيل مجسات نشطة تلقائية عليه.";
+                warning.appendChild(blocked);
+            } else {
+                const activeButton = document.createElement("button");
+                activeButton.type = "button";
+                activeButton.className = "btn btn-sm btn-danger fw-bold";
+                activeButton.textContent = "طلب اختبار نشط محدود لهذا المسار";
+                activeButton.addEventListener("click", () => {
+                    const dialog = document.getElementById("critical-route-authorization-dialog");
+                    const routeKey = document.getElementById("critical-route-key");
+                    const targetInput = document.getElementById("critical-route-target-url");
+                    const locatorLabel = document.getElementById("critical-route-selected-locator");
+                    const reasonLabel = document.getElementById("critical-route-selected-reason");
+                    const queryNames = Array.isArray(node.attributes.query_parameter_names)
+                        ? node.attributes.query_parameter_names : [];
+                    let target = String(node.locator || "");
+                    if (queryNames.length && !target.includes("?")) {
+                        target += "?" + queryNames.map(name =>
+                            encodeURIComponent(name) + "=" + encodeURIComponent("ESSCAN_TEST")
+                        ).join("&");
+                    }
+                    routeKey.value = node.key;
+                    targetInput.value = target;
+                    locatorLabel.textContent = node.locator;
+                    reasonLabel.textContent = categories.join("، ") + " — " + signals.join("، ");
+                    dialog.showModal();
+                });
+                warning.appendChild(activeButton);
+            }
+            details.appendChild(warning);
+        }
+
         const pre = document.createElement("pre");
         pre.textContent = JSON.stringify({
             type: node.type,
@@ -173,7 +234,7 @@
             attributes: node.attributes || {},
             relationships: related
         }, null, 2);
-        details.replaceChildren(pre);
+        details.appendChild(pre);
     }
 
     function render() {
@@ -293,6 +354,22 @@
         }
         applyTransform();
     }
+
+    const activeDialog = document.getElementById("critical-route-authorization-dialog");
+    const closeActiveDialog = () => {
+        if (activeDialog?.open) activeDialog.close();
+    };
+    document.getElementById("critical-route-dialog-close")?.addEventListener("click", closeActiveDialog);
+    document.getElementById("critical-route-dialog-cancel")?.addEventListener("click", closeActiveDialog);
+    document.getElementById("critical-route-authorization-form")?.addEventListener("submit", event => {
+        const submit = document.getElementById("critical-route-submit");
+        if (!event.currentTarget.reportValidity()) {
+            event.preventDefault();
+            return;
+        }
+        submit.disabled = true;
+        submit.textContent = "جارٍ تسجيل الموافقة وإرسال الفحص...";
+    });
 
     search.addEventListener("input", render);
     typeFilter.addEventListener("change", render);

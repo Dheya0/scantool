@@ -28,6 +28,14 @@
 .map-stat strong { display: block; font-size: 1.35rem; }
 .map-stat small { color: #9ba4bd; }
 @media(max-width:767px){.site-map-canvas{height:66vh;min-height:460px}.site-map-node text{font-size:10px}}
+.critical-route-warning { border:1px solid rgba(255,100,100,.42); background:rgba(100,24,34,.22); border-radius:12px; padding:14px; margin-bottom:12px; }
+.critical-route-warning.high { border-color:rgba(244,180,94,.42); background:rgba(113,76,20,.18); }
+.critical-route-dialog { width:min(720px,calc(100vw - 28px)); max-width:none; border:1px solid #47516b; border-radius:16px; padding:0; color:#edf0f7; background:#151927; box-shadow:0 24px 80px rgba(0,0,0,.6); }
+.critical-route-dialog::backdrop { background:rgba(3,6,14,.78); backdrop-filter:blur(4px); }
+.critical-route-dialog .dialog-body { padding:22px; }
+.critical-route-dialog .form-control { background:#0d1220; color:#edf0f7; border-color:#48516a; }
+.critical-route-dialog .acknowledgement { border:1px solid rgba(150,160,190,.2); border-radius:10px; padding:12px; background:#101525; }
+.critical-route-dialog .dialog-warning { border-inline-start:4px solid #ff6464; background:rgba(150,30,40,.16); padding:12px; border-radius:8px; }
 </style>
 {% endblock %}
 
@@ -156,6 +164,62 @@
             <div class="text-secondary">اختر أي عقدة في الرسم لعرض خصائصها والعلاقات المرتبطة بها.</div>
         </div>
     </div>
+
+    <dialog class="critical-route-dialog" id="critical-route-authorization-dialog" aria-labelledby="critical-route-dialog-title" dir="rtl">
+        <div class="dialog-body">
+            <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
+                <div>
+                    <div class="small text-danger fw-bold mb-1">EXPLICIT AUTHORIZATION REQUIRED</div>
+                    <h2 class="h5 fw-bold mb-1" id="critical-route-dialog-title">تنبيه: هذا مسار حساس</h2>
+                    <p class="small text-secondary mb-0">لن يبدأ أي اختبار نشط قبل إكمال الإقرار أدناه.</p>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" type="button" id="critical-route-dialog-close" aria-label="إغلاق">×</button>
+            </div>
+            <div class="dialog-warning mb-3">
+                تصنيف المسار مبني على مؤشرات في عنوانه وبنية التطبيق، ولا يعني بحد ذاته وجود ثغرة. الاختبار النشط يرسل طلبات تجريبية وقد يظهر في سجلات الموقع أو يؤثر في الخدمة.
+            </div>
+            <div class="small mb-3">
+                <div class="text-secondary mb-1">المسار المحدد</div>
+                <code id="critical-route-selected-locator" class="text-break"></code>
+                <div class="text-secondary mt-2">سبب التصنيف</div>
+                <span id="critical-route-selected-reason"></span>
+            </div>
+            <form method="post" action="{{ active_test_url }}" id="critical-route-authorization-form">
+                <input type="hidden" name="csrf_token" value="{{ active_test_csrf_token }}">
+                <input type="hidden" name="route_key" id="critical-route-key">
+                <div class="mb-3">
+                    <label class="form-label fw-bold" for="critical-route-target-url">عنوان الاختبار الفعلي</label>
+                    <input class="form-control" type="url" name="target_url" id="critical-route-target-url" required>
+                    <div class="form-text">يجب أن يطابق العنوان المسار والمضيف والمنفذ المسجلين في الخريطة. استبدل أي جزء {id} بمعرّف اختباري مصرح به. ستُختبر أسماء معاملات الاستعلام المكتشفة لهذا المسار فقط.</div>
+                </div>
+                <div class="acknowledgement mb-3">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" value="yes" name="authorization_confirmed" id="critical-route-authorization-confirmed" required>
+                        <label class="form-check-label" for="critical-route-authorization-confirmed">
+                            أؤكد أنني مالك الموقع أو أن لدي تفويضًا كتابيًا ساريًا من مالكه لاختبار هذا المسار المحدد.
+                        </label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" value="yes" name="risk_acknowledged" id="critical-route-risk-acknowledged" required>
+                        <label class="form-check-label" for="critical-route-risk-acknowledged">
+                            أفهم أن الطلبات النشطة قد تُسجل أو ترفع الحمل أو تُظهر سلوكًا غير متوقع، وأتحمل مسؤولية التحقق من التفويض والتنسيق مع مالك الموقع بشأن وقت الاختبار ونطاقه.
+                        </label>
+                    </div>
+                </div>
+                <p class="small text-secondary">
+                    سيُشغّل فحصًا محدودًا على المسار المختار فقط باستخدام مجسات غير مدمرة. لا يرسل أوامر حذف أو شراء أو تحويل أو تغيير حالة، ويمنع الطلبات الخارجة عن المسار. هذا الإقرار يسجل موافقتك ولا يُعد إعفاءً قانونيًا أو نقلًا تلقائيًا لمسؤولية أي طرف.
+                </p>
+                <div class="mb-3">
+                    <label class="form-label small fw-bold" for="critical-route-confirmation-phrase">اكتب العبارة التالية للتأكيد: AUTHORIZE ACTIVE TEST</label>
+                    <input class="form-control" type="text" name="typed_confirmation" id="critical-route-confirmation-phrase" autocomplete="off" required>
+                </div>
+                <div class="d-flex justify-content-end gap-2">
+                    <button class="btn btn-outline-secondary" type="button" id="critical-route-dialog-cancel">إلغاء</button>
+                    <button class="btn btn-danger fw-bold" type="submit" id="critical-route-submit">تأكيد الموافقة وبدء الاختبار النشط</button>
+                </div>
+            </form>
+        </div>
+    </dialog>
 
     <script type="application/json" id="site-map-data">{{ graph|tojson }}</script>
 </div>

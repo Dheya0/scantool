@@ -35,6 +35,10 @@ from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
                     ResetPasswordForm, TwoFaForm)
 from .models import Scan, User, SiteProfile
 from .site_intelligence import get_site_profile_for_owner
+from .critical_route_testing import (
+    CriticalRouteTestError,
+    validate_critical_route_test_target,
+)
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
 from .queueing import enqueue_scan, cancel_queued_scan, reconcile_scan_state, ScanQueueError
@@ -603,7 +607,175 @@ def site_map_route(profile_id):
     site_profile = get_site_profile_for_owner(current_user.id, profile_id)
     if site_profile is None:
         abort(404)
-    return render_template("site_map.html", site_profile=site_profile)
+    return render_template(
+        "site_map.html",
+        site_profile=site_profile,
+        active_test_url=url_for("main.critical_route_active_test_route", profile_id=profile_id),
+        active_test_csrf_token=generate_csrf(),
+    )
+
+
+@main_bp.route('/site-map/<int:profile_id>/active-test', methods=['POST'])
+@login_required
+@limiter.limit("5 per 10 minutes")
+def critical_route_active_test_route(profile_id):
+    """Queue a separately authorized, non-destructive test limited to one inventoried route."""
+    if request.form.get("authorization_confirmed") != "yes":
+        flash("لم يتم بدء الاختبار: يجب تأكيد امتلاك الموقع أو وجود تفويض كتابي ساري.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+    if request.form.get("risk_acknowledged") != "yes":
+        flash("لم يتم بدء الاختبار: يجب الإقرار بمخاطر إرسال طلبات اختبار نشطة.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+    if request.form.get("typed_confirmation", "").strip() != "AUTHORIZE ACTIVE TEST":
+        flash("لم يتم بدء الاختبار: عبارة التأكيد غير مطابقة.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+    profile = db.session.execute(
+        db.select(SiteProfile).where(
+            SiteProfile.id == int(profile_id),
+            SiteProfile.owner_id == current_user.id,
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        abort(404)
+
+    try:
+        graph = json.loads(profile.graph_json or "{}")
+    except (TypeError, ValueError):
+        graph = {}
+    route_key = str(request.form.get("route_key") or "").strip()
+    candidate_url = str(request.form.get("target_url") or "").strip()
+    try:
+        selected = validate_critical_route_test_target(
+            graph, profile.canonical_origin, route_key, candidate_url
+        )
+    except CriticalRouteTestError as exc:
+        flash(f"تم رفض الاختبار النشط: {exc}", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+    source_scan = db.session.get(Scan, profile.last_scan_id) if profile.last_scan_id else None
+    if source_scan is None or source_scan.user_id != current_user.id or source_scan.status != "completed":
+        flash("لا يمكن التحقق من فحص المصدر المرتبط بالخريطة. أعد تشغيل فحص اكتشاف مكتمل أولاً.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+    try:
+        source_results = json.loads(source_scan.results or "{}")
+    except (TypeError, ValueError):
+        source_results = {}
+    if not isinstance(source_results, dict):
+        source_results = {}
+    audit_entries = source_results.setdefault("critical_route_active_tests", [])
+    if not isinstance(audit_entries, list):
+        audit_entries = []
+        source_results["critical_route_active_tests"] = audit_entries
+
+    # Avoid duplicate queueing while an identical route test is still pending or running.
+    for existing in audit_entries[-50:]:
+        if not isinstance(existing, dict) or existing.get("route_asset_key") != route_key:
+            continue
+        child = db.session.get(Scan, str(existing.get("scan_id") or "")) if existing.get("scan_id") else None
+        if child is not None and child.user_id == current_user.id and child.status in {"queued", "running", "scanning"}:
+            flash("يوجد اختبار نشط قيد التنفيذ لهذا المسار بالفعل.", "warning")
+            return redirect(url_for("main.scan_progress_route", scan_id=child.id))
+
+    scan_id = str(uuid.uuid4())
+    target_url = candidate_url
+    try:
+        options = validate_scan_options({
+            "target_url": target_url,
+            "authorization": True,
+            "thread_count": 5,
+            "max_depth": 1,
+            "timeout": 10,
+            "max_network_operations": 120,
+            "max_duration_seconds": 300,
+            "max_cpu_seconds": 180,
+            "max_memory_mb": 256,
+            "scope_domains": selected["host"],
+            "scope_paths": [selected["path"]],
+            "site_intelligence_enabled": False,
+            "modules": [
+                "UniversalCrawlerModule",
+                "UniversalApplicationSurfaceModule",
+                "SQLInjectionModuleV5",
+                "XSSModuleV5",
+                "AdaptiveBehaviorModule",
+                "SecurityHeadersModule",
+                "InformationDisclosureModule",
+            ],
+        })
+        # This workflow never selects destructive/state-transition modules.
+        # The central safe-request policy remains enabled for every target request.
+        options["assessment_mode"] = "adaptive"
+        options["scope_paths"] = [selected["path"]]
+        options["site_intelligence_enabled"] = False
+        options["adaptive_discovery"] = True
+        options["critical_route_test"] = True
+        options["critical_route_parent_scan_id"] = source_scan.id
+        options["critical_route_asset_key"] = route_key
+
+        child_scan = Scan(
+            id=scan_id,
+            target_url=target_url,
+            user_id=current_user.id,
+            status="queued",
+        )
+        audit_entry = {
+            "scan_id": scan_id,
+            "source_scan_id": source_scan.id,
+            "route_asset_key": route_key,
+            "route_locator": selected["locator"],
+            "route_risk": selected["route_risk"],
+            "route_risk_categories": selected["route_risk_categories"],
+            "authorized_by_user_id": int(current_user.id),
+            "authorized_at": datetime.now(timezone.utc).isoformat(),
+            "authorization_basis": "user_attested_site_owner_or_written_permission",
+            "acknowledgement_version": "critical-route-active-test-v1",
+            "acknowledgements": {
+                "permission_confirmed": True,
+                "risk_acknowledged": True,
+                "typed_confirmation": "AUTHORIZE ACTIVE TEST",
+            },
+            "execution_profile": "bounded_non_destructive_active_probes",
+            "scope": {
+                "host": selected["host"],
+                "exact_path": selected["path"],
+                "query_parameter_names": selected["query_parameter_names"],
+                "max_network_operations": 120,
+                "max_duration_seconds": 300,
+            },
+            "status": "queued",
+        }
+        audit_entries.append(audit_entry)
+        source_scan.results = json.dumps(source_results, ensure_ascii=False)
+        db.session.add(child_scan)
+        db.session.commit()
+
+        try:
+            enqueue_scan(scan_id, target_url, str(current_user.id), options)
+        except ScanQueueError:
+            child_scan.status = "error"
+            audit_entry["status"] = "queue_failed"
+            db.session.commit()
+            flash("تم تسجيل الموافقة، لكن تعذر إدراج الاختبار في الطابور. لم تُرسل طلبات إلى الموقع.", "danger")
+            return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+        flash(
+            "تم تسجيل الموافقة وإرسال اختبار نشط محدود للمسار المحدد. "
+            "راجع صفحة التقدم لمتابعة الطلبات والنتائج.",
+            "success",
+        )
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
+
+    except ValueError as exc:
+        db.session.rollback()
+        flash(f"تعذر إعداد الاختبار النشط: {exc}", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.exception("Critical-route active test creation failed for profile %s: %s", profile_id, exc)
+        flash("حدث خطأ أثناء تجهيز الاختبار النشط. لم يتم تأكيد بدء الاختبار.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
 
 
 @main_bp.route('/ai-recon', methods=['POST'])
