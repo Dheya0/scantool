@@ -75,12 +75,16 @@
                 <select id="map-filter" class="form-select">
                     <option value="">كل أنواع العناصر</option>
                     <option value="host">المضيفون</option>
+                    <option value="network_port">المنافذ</option>
                     <option value="route_group">مجموعات المسارات</option>
                     <option value="route">المسارات</option>
                     <option value="api_endpoint">واجهات API</option>
                     <option value="form">النماذج</option>
                     <option value="technology">التقنيات</option>
                     <option value="protocol">البروتوكولات</option>
+                    <option value="api_contract">عقود API</option>
+                    <option value="identity_provider">مزودو الهوية</option>
+                    <option value="static_asset">الأصول الثابتة</option>
                     <option value="workflow">سير العمل</option>
                     <option value="finding">النتائج الأمنية</option>
                 </select>
@@ -88,9 +92,10 @@
         </div>
         <div class="site-map-legend mb-3" id="map-legend">
             <span><i style="background:#7887ff"></i> النطاق والمضيف</span>
-            <span><i style="background:#35b6d4"></i> المسارات وواجهات API</span>
-            <span><i style="background:#a78bfa"></i> النماذج وسير العمل</span>
-            <span><i style="background:#40c98b"></i> التقنيات والبروتوكولات</span>
+            <span><i style="background:#e6a23c"></i> المنافذ المصرح بها</span>
+            <span><i style="background:#35b6d4"></i> مجموعات المسارات وواجهات API</span>
+            <span><i style="background:#a78bfa"></i> النماذج والأصول وسير العمل</span>
+            <span><i style="background:#40c98b"></i> التقنيات والبروتوكولات والهوية</span>
             <span><i style="background:#f08a68"></i> النتائج الأمنية</span>
         </div>
         <div class="site-map-canvas" id="map-canvas">
