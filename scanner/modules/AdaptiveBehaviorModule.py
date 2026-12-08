@@ -269,6 +269,11 @@ class AdaptiveBehaviorModule(ScannerModule):
         Route names such as /search or /preview are not proof that a POST is
         side-effect free. Explicit mutating operation metadata always wins.
         """
+        if cls._is_high_risk_route(
+            str(point.get("url", "")), str(point.get("param", ""))
+        ):
+            return False
+
         context = point.get("context", {}) or {}
         operation_type = str(
             context.get("operation_type") or context.get("graphql_operation") or ""
