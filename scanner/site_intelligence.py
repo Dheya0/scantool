@@ -466,6 +466,130 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         })
         add_edge(get_host_node(safe["host"]), map_key, "serves_asset")
 
+    # GraphQL schemas are retained as structural metadata only: endpoint,
+    # type names/kinds, and non-sensitive field names. Values, descriptions,
+    # query text, argument defaults and variables are intentionally excluded.
+    for schema_record in _items(context.get("graphql_schema_inventory", []))[:8]:
+        if not isinstance(schema_record, dict):
+            continue
+        safe = sanitise_url(str(schema_record.get("url", "")), target_url, allowed_hosts)
+        if not safe:
+            continue
+        endpoint_key = endpoint_nodes.get(safe["locator"])
+        if not endpoint_key:
+            endpoint_key = add_node(
+                "api_endpoint", safe["locator"], safe["path"],
+                {"host": safe["host"], "protocol": "graphql"},
+            )
+            endpoint_nodes[safe["locator"]] = endpoint_key
+            attach_endpoint(safe["host"], safe["path"], endpoint_key, "exposes")
+        for type_record in _items(schema_record.get("types", []))[:120]:
+            if not isinstance(type_record, dict):
+                continue
+            type_name = str(type_record.get("name", ""))[:120]
+            if not type_name or type_name.startswith("__") or _SENSITIVE_NAME.search(type_name):
+                continue
+            type_kind = str(type_record.get("kind", ""))[:32]
+            type_key = add_node(
+                "api_type",
+                f"{safe['locator']}|type:{type_name}",
+                type_name,
+                {"kind": type_kind, "protocol": "graphql"},
+            )
+            add_edge(endpoint_key, type_key, "defines_type")
+            for field_name in _items(type_record.get("fields", []))[:80]:
+                field_name = str(field_name)[:100]
+                if (
+                    not field_name
+                    or field_name.startswith("__")
+                    or _SENSITIVE_NAME.search(field_name)
+                ):
+                    continue
+                field_key = add_node(
+                    "api_field",
+                    f"{safe['locator']}|type:{type_name}|field:{field_name}",
+                    field_name,
+                    {"parent_type": type_name, "protocol": "graphql"},
+                )
+                add_edge(type_key, field_key, "defines_field")
+
+    # Contract inventory contributes typed operation and asynchronous channel nodes.
+    surface_inventory = context.get("universal_application_surface", {})
+    surface_inventory = surface_inventory if isinstance(surface_inventory, dict) else {}
+    contracts = surface_inventory.get("contracts", {})
+    contracts = contracts if isinstance(contracts, dict) else {}
+    for contract_kind in ("wsdl", "wadl"):
+        for contract in _items(contracts.get(contract_kind, []))[:80]:
+            if not isinstance(contract, dict):
+                continue
+            for operation in _items(contract.get("operations", []))[:250]:
+                if not isinstance(operation, dict):
+                    continue
+                safe = sanitise_url(
+                    str(operation.get("endpoint", "")), target_url, allowed_hosts
+                )
+                if not safe:
+                    continue
+                method = str(operation.get("method", operation.get("protocol", ""))).upper()[:16]
+                operation_name = str(operation.get("name") or "operation")[:120]
+                operation_key = add_node(
+                    "api_operation",
+                    f"{safe['locator']}|{method}|{operation_name}",
+                    f"{method} {operation_name}".strip(),
+                    {
+                        "method": method,
+                        "protocol": contract_kind,
+                        "soap_action_present": bool(operation.get("soap_action_present")),
+                    },
+                )
+                endpoint_key = endpoint_nodes.get(safe["locator"])
+                if not endpoint_key:
+                    endpoint_key = add_node(
+                        "api_endpoint", safe["locator"], safe["path"],
+                        {"host": safe["host"], "contract": contract_kind},
+                    )
+                    endpoint_nodes[safe["locator"]] = endpoint_key
+                    attach_endpoint(safe["host"], safe["path"], endpoint_key, "exposes")
+                add_edge(endpoint_key, operation_key, "supports_operation")
+
+    for contract in _items(contracts.get("asyncapi", []))[:50]:
+        if not isinstance(contract, dict):
+            continue
+        for server in _items(contract.get("servers", []))[:40]:
+            if not isinstance(server, dict) or server.get("scope_status") != "declared_scope":
+                continue
+            host = _normalise_host(str(server.get("host", "")))
+            try:
+                port = int(server.get("port")) if server.get("port") is not None else None
+            except (TypeError, ValueError):
+                port = None
+            if not host or not _host_in_scope(host, allowed_hosts):
+                continue
+            protocol = str(server.get("protocol", ""))[:32].lower()
+            server_locator = f"{protocol}://{host}" + (f":{port}" if port else "")
+            server_key = add_node(
+                "messaging_server", server_locator, str(server.get("name") or host)[:100],
+                {"protocol": protocol, "host": host, "port": port, "scope_status": "declared_scope"},
+            )
+            add_edge(site_key, server_key, "uses_messaging_server")
+        for channel in _items(contract.get("channels", []))[:200]:
+            if not isinstance(channel, dict):
+                continue
+            channel_name = str(channel.get("name", ""))[:180]
+            if not channel_name:
+                continue
+            channel_key = add_node("message_channel", channel_name, channel_name, {
+                "operations": sorted({
+                    str(item)[:24] for item in _items(channel.get("operations", []))
+                    if item
+                }),
+                "message_names": [
+                    str(item)[:100] for item in _items(channel.get("message_names", []))[:20]
+                    if item
+                ],
+            })
+            add_edge(site_key, channel_key, "contains_channel")
+
     # Technology nodes store names/version labels only, never header or HTML evidence.
     for name, raw_value in list(_technology_records(context).items())[:100]:
         if not name or name.casefold() == "open_ports" or _SENSITIVE_NAME.search(name):
