@@ -132,6 +132,8 @@ def test_coverage_report_separates_rejected_skipped_and_unstarted_modules(monkey
         "failed": 0,
         "timed_out": 0,
         "unstarted": 1,
+        "protocol_coverage_gaps": 0,
+        "surface_route_gaps": 0,
     }
     reasons = {(item["name"], item["reason"]) for item in report["coverage_gaps"]}
     assert ("UnknownModule", "module_not_registered") in reasons
