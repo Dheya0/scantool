@@ -1074,6 +1074,95 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
     memories = db.session.execute(
         select(SiteTestMemory).where(SiteTestMemory.profile_id == profile.id)
     ).scalars().all()
+    graph = graph if isinstance(graph, dict) else {}
+    graph.setdefault("nodes", [])
+    graph.setdefault("edges", [])
+    known_node_keys = {
+        str(item.get("key"))
+        for item in graph["nodes"]
+        if isinstance(item, dict) and item.get("key")
+    }
+    historical_assets = db.session.execute(
+        select(SiteAsset).where(
+            SiteAsset.profile_id == profile.id,
+            SiteAsset.asset_type == "finding",
+        )
+    ).scalars().all()
+    historical_by_key = {item.asset_key: item for item in historical_assets}
+    node_by_locator = {
+        str(item.get("locator")): str(item.get("key"))
+        for item in graph["nodes"]
+        if isinstance(item, dict) and item.get("locator") and item.get("key")
+    }
+    site_node = next(
+        (item for item in graph["nodes"] if isinstance(item, dict) and item.get("type") == "site"),
+        None,
+    )
+    site_key = str(site_node.get("key")) if site_node else ""
+    historical_findings_added = 0
+    for memory in memories:
+        if memory.memory_type != "finding" or not memory.asset_key:
+            continue
+        asset_key = str(memory.asset_key)
+        if asset_key in known_node_keys:
+            continue
+        asset = historical_by_key.get(asset_key)
+        try:
+            metadata = json.loads(memory.metadata_json or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        locator = str(metadata.get("locator") or (asset.locator if asset else "") or profile.canonical_origin)
+        # Historical observations are retained explicitly as not re-tested.
+        # They are never presented as resolved solely because a later scan omitted them.
+        graph["nodes"].append({
+            "id": asset_key[:16],
+            "key": asset_key,
+            "type": "finding",
+            "label": str(metadata.get("name") or "Previously observed finding")[:120],
+            "locator": locator[:2048],
+            "fingerprint": asset.fingerprint if asset else memory.evidence_fingerprint,
+            "attributes": {
+                "severity": str(metadata.get("severity") or "Info")[:20],
+                "cwe": str(metadata.get("cwe") or "")[:20],
+                "confidence": metadata.get("confidence"),
+                "historical": True,
+                "revalidation_state": "not_retested",
+                "last_observed_at": memory.last_seen.isoformat() if memory.last_seen else None,
+            },
+        })
+        endpoint_key = node_by_locator.get(locator, site_key)
+        if endpoint_key:
+            edge_key = _hash(f"{endpoint_key}|has_historical_finding|{asset_key}")
+            graph["edges"].append({
+                "id": edge_key[:16],
+                "key": edge_key,
+                "source": endpoint_key[:16],
+                "source_key": endpoint_key,
+                "target": asset_key[:16],
+                "target_key": asset_key,
+                "type": "has_historical_finding",
+                "attributes": {"revalidation_state": "not_retested"},
+            })
+        known_node_keys.add(asset_key)
+        historical_findings_added += 1
+
+    counts = {}
+    for node in graph["nodes"]:
+        if isinstance(node, dict):
+            node_type = str(node.get("type") or "unknown")
+            counts[node_type] = counts.get(node_type, 0) + 1
+    summary = graph.get("summary", {})
+    if not isinstance(summary, dict):
+        summary = {}
+    summary["node_count"] = len(graph["nodes"])
+    summary["edge_count"] = len(graph["edges"])
+    summary["counts_by_type"] = counts
+    summary["findings"] = counts.get("finding", 0)
+    summary["historical_findings_not_retested"] = historical_findings_added
+    graph["summary"] = summary
+
     return {
         "id": profile.id,
         "origin": profile.canonical_origin,
@@ -1084,6 +1173,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
         "memory_summary": {
             "total_records": len(memories),
             "known_findings": sum(1 for item in memories if item.memory_type == "finding"),
+            "historical_findings_not_retested": historical_findings_added,
             "due_modules": sorted({
                 item.module_name for item in memories
                 if item.memory_type == "module_execution"
