@@ -1030,6 +1030,11 @@ class EthicalSecurityScannerV7:
         from .site_intelligence import build_application_graph
 
         baseline = getattr(self, "_site_baseline", None) or {"exists": False}
+        def store_plan():
+            setter = getattr(getattr(self, "context", None), "set_shared_data", None)
+            if callable(setter):
+                setter("site_delta_plan", plan)
+
         plan = {
             "mode": "baseline_full",
             "surface_changed": True,
@@ -1045,18 +1050,21 @@ class EthicalSecurityScannerV7:
                 "mode": "full_scan",
                 "reason": "Persistent site intelligence is disabled for this scan.",
             })
-            self.context.set_shared_data("site_delta_plan", plan)
+            store_plan()
             return plan
 
         try:
-            graph = build_application_graph(self.target_url, self.options, self.results)
+            target_url = getattr(self, "target_url", None) or baseline.get("canonical_origin")
+            if not target_url:
+                raise ValueError("Target URL is unavailable for site comparison.")
+            graph = build_application_graph(target_url, self.options, self.results)
         except Exception:
             self.logger.exception("Unable to compare the current surface with the site memory.")
             plan.update({
                 "mode": "full_scan",
                 "reason": "Surface comparison failed; all selected modules will run.",
             })
-            self.context.set_shared_data("site_delta_plan", plan)
+            store_plan()
             return plan
 
         current_fingerprint = graph.get("fingerprint", "")
@@ -1195,7 +1203,7 @@ class EthicalSecurityScannerV7:
             })
 
         self.results.setdefault("site_intelligence", {})["delta_plan"] = plan
-        self.context.set_shared_data("site_delta_plan", plan)
+        store_plan()
         self.logger.info(
             "Site delta plan: mode=%s cached=%s due=%s new_assets=%s changed_assets=%s",
             plan["mode"], len(plan["cached_modules"]), len(plan["modules_due"]),
