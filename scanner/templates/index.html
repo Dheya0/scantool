@@ -225,8 +225,15 @@
                                 </div>
                             </div>
 
-                            <input type="hidden" name="site_intelligence_enabled" value="true">
+                            <input type="hidden" name="site_intelligence_enabled" value="false">
                             <div class="row g-3 mt-3 mb-3">
+                                <div class="col-12">
+                                    <div class="form-check form-switch p-3 border border-secondary rounded-3">
+                                        <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_intelligence_enabled" id="site_intelligence_enabled" value="true" checked>
+                                        <label class="form-check-label fw-bold" for="site_intelligence_enabled">تفعيل ذاكرة الموقع وخريطة التطبيق</label>
+                                        <div class="form-text">يحفظ بنية التطبيق وتاريخ الاختبارات المنقحة داخل حسابك. عند إيقافه، لا يتم تحميل أو تحديث الذاكرة الدائمة لهذا الفحص.</div>
+                                    </div>
+                                </div>
                                 <div class="col-lg-7">
                                     <div class="form-check form-switch p-3 border border-secondary rounded-3 h-100">
                                         <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_force_full_scan" id="site_force_full_scan" value="1">
