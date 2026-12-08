@@ -9,7 +9,7 @@ The output is deliberately called an **unclassified behavior anomaly candidate**
 ## Runtime method
 
 1. Collect input points from discovered query strings, HTML forms, and typed API operations.
-2. Generate at most two bounded mutations from the observed value and type: a shape-preserving text substitution, an empty boundary, a numeric neighbor/boundary, or a boolean toggle.
+2. Generate up to three bounded probes per input from its observed type and declared constraints. Probe selection is adaptive: later probes are re-ordered using the previous response differential.
 3. Replay the baseline twice. The second response estimates natural response variance.
 4. Compare probe responses across status, redirect target, content type, JSON structure, normalized body similarity, and response size.
 5. Emit an informational candidate only when the measured difference exceeds the baseline-noise threshold.
@@ -19,10 +19,11 @@ This is response-behavior analysis, not a general-purpose proof engine. It can s
 ## Safety and limits
 
 - Automatic discovery is enabled by default when a scan has selected modules. Set adaptive_discovery to false to disable it.
-- GET, HEAD, and OPTIONS are the default method set.
-- POST, PUT, PATCH, and DELETE are not probed by this module unless behavioral_allow_stateful_methods is explicitly enabled. The optional behavioral_allowed_methods list narrows or expands that explicit set.
-- Cookie inputs and parameter names that indicate credentials, secrets, tokens, or session state are skipped.
-- The module tests at most 30 input points and sends at most 120 requests per scan.
+- GET, HEAD, and OPTIONS are supported by the read-only behavioral pass.
+- POST is considered only when discovery metadata explicitly marks the operation read-only (read_only, x-read-only, or operation type query/read); route names such as search or preview are never sufficient evidence by themselves.
+- POST requests to high-risk paths or parameters, and operations marked mutation/subscription/write/stateful/action, are always rejected. PUT, PATCH, and DELETE are not enabled by this module.
+- Cookie inputs and parameter names that indicate credentials, secrets, tokens, and session state are skipped.
+- The module considers at most 20 input points, up to 3 probes per point, and 120 total requests per scan. Baseline, control, probe, confirmation, and restore requests all consume this shared request budget.
 - Every request uses the scanner's central scope, egress, rate, timeout, and network-operation controls.
 - Response bodies are not copied into findings. Findings store bounded metadata and response digests.
 

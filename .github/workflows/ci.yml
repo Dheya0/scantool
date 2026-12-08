@@ -67,6 +67,31 @@ jobs:
       - name: Compile Python sources
         run: python -m compileall -q scanner run.py
 
+      - name: Build and inspect the distributable wheel
+        run: |
+          python -m pip wheel . --no-deps --wheel-dir dist
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheels = list(Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected one wheel, found {wheels}"
+          required = {
+              "scanner/__init__.py",
+              "scanner/modules/__init__.py",
+              "scanner/templates/base.html",
+              "scanner/templates/report_template.html",
+              "scanner/static/js/site_map.js",
+              "scanner/static/js/scan_progress.js",
+              "scanner/static/css/style.css",
+          }
+          with ZipFile(wheels[0]) as archive:
+              members = set(archive.namelist())
+          missing = sorted(required - members)
+          assert not missing, f"Wheel is missing runtime files: {missing}"
+          print(f"Wheel package contents OK: {wheels[0].name}")
+          PY
+
       - name: Validate interactive map JavaScript
         run: |
           node --check scanner/static/js/site_map.js

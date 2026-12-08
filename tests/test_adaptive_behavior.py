@@ -162,11 +162,40 @@ def test_post_is_allowed_only_for_query_style_read_only_routes():
     query.shared["forms_found"] = [{
         "url": "https://app.example.test/api/search",
         "method": "post",
+        "read_only": True,
         "inputs": [{"name": "q", "in": "body", "value": "alice"}],
     }]
     make_module(query).run()
     assert query.calls
     assert all(call[0] == "post" for call in query.calls)
+
+
+def test_post_classifier_requires_explicit_read_only_metadata_and_rejects_risky_routes():
+    assert not AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/api/search",
+        "param": "q",
+        "context": {},
+    })
+    assert AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/api/search",
+        "param": "q",
+        "context": {"read_only": True},
+    })
+    assert AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/graphql",
+        "param": "query",
+        "context": {"operation_type": "query"},
+    })
+    assert not AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/account/confirm",
+        "param": "q",
+        "context": {"read_only": True, "operation_type": "query"},
+    })
+    assert not AdaptiveBehaviorModule._is_read_only_post({
+        "url": "https://app.example.test/api/search",
+        "param": "q",
+        "context": {"read_only": True, "operation_type": "mutation"},
+    })
 
 
 def test_sensitive_parameters_and_cookies_are_not_mutated():

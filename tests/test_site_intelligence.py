@@ -4,6 +4,7 @@ import json
 import logging
 from flask import Flask
 
+import scanner.site_intelligence as site_intelligence
 from scanner import db
 from scanner.models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory, User
 from scanner.site_intelligence import (
@@ -254,6 +255,82 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         assert historical[0]["attributes"]["historical"] is True
         assert historical[0]["attributes"]["revalidation_state"] == "not_retested"
         assert owned["memory_summary"]["historical_findings_not_retested"] == 1
+
+
+def test_graph_limit_reports_incomplete_node_and_edge_truncation(monkeypatch):
+    monkeypatch.setattr(site_intelligence, "_MAX_NODES", 2)
+    node_limited = build_application_graph(
+        "https://app.example.test/", {}, {"context": _scan_context(), "vulnerabilities": []}
+    )
+    assert len(node_limited["nodes"]) <= 2
+    assert node_limited["completeness"]["complete"] is False
+    assert node_limited["completeness"]["omitted"]["nodes_omitted"] > 0
+
+    monkeypatch.setattr(site_intelligence, "_MAX_NODES", 1800)
+    monkeypatch.setattr(site_intelligence, "_MAX_EDGES", 0)
+    edge_limited = build_application_graph(
+        "https://app.example.test/", {}, {"context": _scan_context(), "vulnerabilities": []}
+    )
+    assert edge_limited["edges"] == []
+    assert edge_limited["completeness"]["complete"] is False
+    assert edge_limited["completeness"]["omitted"]["edges_omitted"] > 0
+
+
+def test_incomplete_graph_does_not_replace_last_complete_profile(tmp_path, monkeypatch):
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-incomplete-owner",
+            email="site-incomplete-owner@example.test",
+            password_hash="test-only",
+        )
+        db.session.add(user)
+        db.session.flush()
+
+        first_scan = Scan(
+            id="site-incomplete-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(first_scan)
+        db.session.commit()
+        full_results = {
+            "context": _scan_context(),
+            "scan_coverage": {"module_states": {"UniversalCrawlerModule": "completed"}},
+            "scan_stats": {"status": "completed"},
+            "vulnerabilities": [],
+        }
+        stored = persist_site_intelligence(
+            first_scan.id, first_scan.target_url, {}, full_results
+        )
+        assert stored["persisted"] is True
+        profile = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
+        original_fingerprint = profile.graph_fingerprint
+        original_graph = profile.graph_json
+        original_count = profile.scan_count
+
+        second_scan = Scan(
+            id="site-incomplete-scan-2",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(second_scan)
+        db.session.commit()
+        monkeypatch.setattr(site_intelligence, "_MAX_NODES", 1)
+        incomplete = persist_site_intelligence(
+            second_scan.id, second_scan.target_url, {}, full_results
+        )
+
+        db.session.refresh(profile)
+        assert incomplete["persisted"] is False
+        assert incomplete["reason"] == "graph_incomplete"
+        assert incomplete["graph_completeness"]["complete"] is False
+        assert profile.graph_fingerprint == original_fingerprint
+        assert profile.graph_json == original_graph
+        assert profile.scan_count == original_count
 
 
 def test_structural_fingerprint_is_independent_of_finding_history():
