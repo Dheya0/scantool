@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container py-4" dir="rtl">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+        <div>
+            <div class="small text-primary fw-bold mb-2">SITE INTELLIGENCE LIBRARY</div>
+            <h1 class="h3 fw-bold mb-1">ذاكرة المواقع وخرائط التطبيقات</h1>
+            <p class="text-secondary mb-0">كل موقع محفوظ ضمن حسابك ونطاق التفويض الخاص به، مع سجل تغيّر السطح وذاكرة الاختبارات.</p>
+        </div>
+        <a href="{{ url_for('main.index_route') }}" class="btn btn-primary"><i class="bi bi-plus-lg me-1"></i> فحص موقع جديد</a>
+    </div>
+
+    {% if site_profiles %}
+    <div class="row g-3">
+        {% for item in site_profiles %}
+        {% set profile = item.profile %}
+        {% set summary = item.summary %}
+        <div class="col-md-6 col-xl-4">
+            <div class="card h-100 border-secondary border-opacity-25 bg-dark shadow-sm">
+                <div class="card-body p-4">
+                    <div class="d-flex justify-content-between align-items-start gap-2 mb-3">
+                        <span class="badge bg-primary bg-opacity-25 text-primary">Site Profile #{{ profile.id }}</span>
+                        <span class="small text-secondary">{{ profile.scan_count }} فحص</span>
+                    </div>
+                    <h2 class="h5 fw-bold text-break">{{ profile.canonical_origin }}</h2>
+                    <div class="row g-2 my-3 text-center">
+                        <div class="col-4"><div class="rounded bg-black bg-opacity-25 p-2"><strong>{{ summary.get('endpoints', 0) }}</strong><div class="small text-secondary">نهايات</div></div></div>
+                        <div class="col-4"><div class="rounded bg-black bg-opacity-25 p-2"><strong>{{ summary.get('technologies', 0) }}</strong><div class="small text-secondary">تقنيات</div></div></div>
+                        <div class="col-4"><div class="rounded bg-black bg-opacity-25 p-2"><strong>{{ summary.get('findings', 0) }}</strong><div class="small text-secondary">نتائج</div></div></div>
+                    </div>
+                    <div class="small text-secondary mb-3">آخر فحص: {{ profile.last_scan_at or 'غير متوفر' }}</div>
+                    <a href="{{ url_for('main.site_map_route', profile_id=profile.id) }}" class="btn btn-outline-primary w-100"><i class="bi bi-diagram-3 me-2"></i> فتح خريطة التطبيق</a>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="card bg-dark border-secondary text-center p-5">
+        <i class="bi bi-diagram-3 display-4 text-secondary mb-3"></i>
+        <h2 class="h5 fw-bold">لا توجد خرائط محفوظة بعد</h2>
+        <p class="text-secondary">بعد أول فحص، ستظهر هنا خريطة الموقع وذاكرة الاختبارات الخاصة به.</p>
+        <a href="{{ url_for('main.index_route') }}" class="btn btn-primary mx-auto">ابدأ أول فحص</a>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
