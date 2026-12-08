@@ -1013,6 +1013,7 @@ def persist_site_intelligence(
                 "cwe": cwe,
                 "severity": severity,
                 "confidence": confidence,
+                "locator": safe["locator"] if safe else "",
             }),
         })
 
