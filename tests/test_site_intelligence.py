@@ -313,3 +313,30 @@ def test_cached_module_outcome_does_not_refresh_test_memory_or_extend_cache(tmp_
         assert memory.last_scan_id == original_last_scan
         assert memory.next_review_at == original_review
         assert memory.observation_count == original_count
+
+
+def test_graph_creates_separate_scoped_subdomain_and_route_prefix_nodes():
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {"scope_domains": "api.example.test"},
+        {
+            "context": {
+                "urls_found": {
+                    "https://api.example.test/v1/accounts/12345678",
+                    "https://outside.example.net/not-in-scope",
+                },
+                "forms_found": [],
+                "browser_network_observations": [],
+                "technologies": {},
+                "surface_routing_plan": {},
+            },
+            "vulnerabilities": [],
+        },
+    )
+
+    hosts = {node["label"] for node in graph["nodes"] if node["type"] == "host"}
+    route_groups = {node["label"] for node in graph["nodes"] if node["type"] == "route_group"}
+    assert "api.example.test" in hosts
+    assert "/v1" in route_groups
+    assert "/v1/accounts" in route_groups
+    assert not any("outside.example.net" in node["locator"] for node in graph["nodes"])
