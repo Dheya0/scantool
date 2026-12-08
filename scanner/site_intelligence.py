@@ -264,7 +264,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     allowed_ports = _scope_ports(target_url, options or {})
 
     def safe_url(url):
-        return safe_url(url, target_url, allowed_hosts, allowed_ports)
+        return sanitise_url(url, target_url, allowed_hosts, allowed_ports)
 
     nodes = {}
     edges = {}
