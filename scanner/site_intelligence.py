@@ -710,6 +710,11 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "network_ports": sum(1 for item in node_list if item["type"] == "network_port"),
             "identity_providers": sum(1 for item in node_list if item["type"] == "identity_provider"),
             "api_contracts": sum(1 for item in node_list if item["type"] == "api_contract"),
+            "api_types": sum(1 for item in node_list if item["type"] == "api_type"),
+            "api_fields": sum(1 for item in node_list if item["type"] == "api_field"),
+            "api_operations": sum(1 for item in node_list if item["type"] == "api_operation"),
+            "message_channels": sum(1 for item in node_list if item["type"] == "message_channel"),
+            "messaging_servers": sum(1 for item in node_list if item["type"] == "messaging_server"),
             "findings": sum(1 for item in node_list if item["type"] == "finding"),
         },
     }
