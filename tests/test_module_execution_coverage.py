@@ -269,6 +269,13 @@ def test_unchanged_surface_reuses_only_recently_completed_module_memory(monkeypa
         "site_scan_cache_hours": 24,
     }
     engine.context = _RoutingContext(["rest"])
+    engine._module_plan["scheduled_modules"] = [
+        "UniversalCrawlerModule", "UniversalApplicationSurfaceModule"
+    ]
+    engine._module_states.update({
+        "UniversalCrawlerModule": "completed",
+        "UniversalApplicationSurfaceModule": "completed",
+    })
     engine._site_baseline = {
         "exists": True,
         "previous_graph_fingerprint": "same-surface",
@@ -411,6 +418,13 @@ def test_current_ttl_setting_can_force_earlier_revalidation_from_last_execution(
         "site_scan_cache_hours": 6,
     }
     engine.context = _RoutingContext(["rest"])
+    engine._module_plan["scheduled_modules"] = [
+        "UniversalCrawlerModule", "UniversalApplicationSurfaceModule"
+    ]
+    engine._module_states.update({
+        "UniversalCrawlerModule": "completed",
+        "UniversalApplicationSurfaceModule": "completed",
+    })
     engine._site_baseline = {
         "exists": True,
         "previous_graph_fingerprint": "same-surface",
@@ -435,3 +449,37 @@ def test_current_ttl_setting_can_force_earlier_revalidation_from_last_execution(
     assert plan["cached_modules"] == []
     assert plan["modules_due"] == ["CachedModule"]
     assert phases[4] == [cached_class]
+
+
+def test_incomplete_surface_discovery_disables_delta_cache(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.options = {
+        "assessment_mode": "adaptive",
+        "site_intelligence_enabled": True,
+    }
+    engine.context = _RoutingContext(["rest"])
+    engine._site_baseline = {
+        "exists": True,
+        "previous_graph_fingerprint": "same-surface",
+        "module_memories": {},
+        "asset_fingerprints": {},
+    }
+    engine._module_plan["scheduled_modules"] = [
+        "UniversalCrawlerModule", "UniversalApplicationSurfaceModule"
+    ]
+    engine._module_states = {
+        "UniversalCrawlerModule": "completed",
+        "UniversalApplicationSurfaceModule": "failed",
+    }
+    import scanner.site_intelligence as site_intelligence
+    monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
+        "fingerprint": "same-surface", "nodes": [],
+    })
+    protected_module = type("ProtectedModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [protected_module], 5: []}
+
+    plan = engine._plan_site_delta_scan(phases)
+
+    assert plan["mode"] == "discovery_incomplete_full_scan"
+    assert phases[4] == [protected_module]
+    assert engine._module_states.get("ProtectedModule") != "cached"
