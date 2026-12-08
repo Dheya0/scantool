@@ -75,7 +75,7 @@ def _origin_parts(target_url: str):
     except ValueError as exc:
         raise ValueError("Target port is invalid.") from exc
     scheme = parsed.scheme.lower()
-    default_port = 443 if scheme == "https" else 80
+    default_port = 443 if scheme in {"https", "wss"} else 80
     netloc = host if not port or port == default_port else f"{host}:{port}"
     return f"{scheme}://{netloc}", host, scheme, port or default_port
 
@@ -170,7 +170,8 @@ def sanitise_url(url: str, target_url: str, allowed_hosts: set[str]):
         return None
     absolute = urljoin(target_url, url)
     parsed = urlsplit(absolute)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname:
         return None
     if parsed.username is not None or parsed.password is not None:
         return None
@@ -182,7 +183,7 @@ def sanitise_url(url: str, target_url: str, allowed_hosts: set[str]):
     except ValueError:
         return None
     scheme = parsed.scheme.lower()
-    default_port = 443 if scheme == "https" else 80
+    default_port = 443 if scheme in {"https", "wss"} else 80
     netloc = host if not port or port == default_port else f"{host}:{port}"
     path = _safe_path(parsed.path)
     locator = urlunsplit((scheme, netloc, path, "", ""))
@@ -389,6 +390,81 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         endpoint_key = endpoint_nodes.get(safe["locator"])
         if endpoint_key:
             add_edge(endpoint_key, form_key, "accepts_input", {"method": method})
+
+    # Explicitly authorized open TCP ports are mapped as host assets. They are
+    # never inferred from a port number and are not probed by this graph builder.
+    legacy_technologies = context.get("technologies", {})
+    if isinstance(legacy_technologies, dict):
+        raw_open_ports = legacy_technologies.get("open_ports", [])
+        if isinstance(raw_open_ports, (list, tuple, set)):
+            for raw_port in sorted(raw_open_ports, key=lambda value: str(value))[:64]:
+                try:
+                    port = int(raw_port)
+                except (TypeError, ValueError):
+                    continue
+                if not 1 <= port <= 65535:
+                    continue
+                port_key = add_node(
+                    "network_port",
+                    f"{root_host}:tcp:{port}",
+                    f"TCP {port}",
+                    {"port": port, "transport": "tcp", "operator_authorized": True},
+                )
+                add_edge(host_key, port_key, "exposes_port", {
+                    "discovered_by": "authorized_port_scan",
+                })
+
+    # Modern reconnaissance contributes identity-provider and contract nodes.
+    # External IdP hosts are represented as metadata only; the mapper never
+    # connects to them unless independently included in the approved scan scope.
+    modern = context.get("modern_attack_surface_inventory", {})
+    modern = modern if isinstance(modern, dict) else {}
+    for identity in _items(modern.get("identity_metadata", []))[:50]:
+        if not isinstance(identity, dict):
+            continue
+        issuer = str(identity.get("issuer", "")).strip()
+        issuer_parsed = urlsplit(issuer)
+        issuer_scheme = issuer_parsed.scheme.lower()
+        issuer_host = _normalise_host(issuer_parsed.hostname or "")
+        if issuer_scheme not in {"http", "https"} or not issuer_host:
+            continue
+        issuer_origin = f"{issuer_scheme}://{issuer_host}"
+        in_scope = _host_in_scope(issuer_host, allowed_hosts)
+        identity_key = add_node("identity_provider", issuer_origin, issuer_host, {
+            "issuer_origin": issuer_origin,
+            "in_scope": in_scope,
+            "authorization_endpoint_present": bool(identity.get("authorization_endpoint_present")),
+            "jwks_uri_present": bool(identity.get("jwks_uri_present")),
+        })
+        add_edge(site_key, identity_key, "federates_with", {
+            "external_dependency": not in_scope,
+            "network_interaction_attempted": False,
+        })
+
+    for contract in _items(modern.get("api_documentation", []))[:100]:
+        if not isinstance(contract, dict):
+            continue
+        safe = sanitise_url(str(contract.get("url", "")), target_url, allowed_hosts)
+        if not safe:
+            continue
+        kind = str(contract.get("kind", "api_contract"))[:40]
+        contract_key = add_node("api_contract", safe["locator"], kind, {
+            "contract_kind": kind,
+            "content_type": str(contract.get("content_type", ""))[:80],
+        })
+        add_edge(get_host_node(safe["host"]), contract_key, "documents_api")
+
+    for source_map in _items(modern.get("source_maps", []))[:100]:
+        if not isinstance(source_map, dict):
+            continue
+        safe = sanitise_url(str(source_map.get("url", "")), target_url, allowed_hosts)
+        if not safe:
+            continue
+        map_key = add_node("static_asset", safe["locator"], safe["path"], {
+            "asset_kind": "source_map",
+            "embedded_source_count": int(source_map.get("embedded_source_count", 0) or 0),
+        })
+        add_edge(get_host_node(safe["host"]), map_key, "serves_asset")
 
     # Technology nodes store names/version labels only, never header or HTML evidence.
     for name, raw_value in list(_technology_records(context).items())[:100]:
