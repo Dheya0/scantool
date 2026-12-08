@@ -17,7 +17,7 @@ from . import db
 from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
 
 
-_GRAPH_VERSION = 1
+_GRAPH_VERSION = 2
 _MAX_NODES = 1800
 _MAX_EDGES = 3600
 _SENSITIVE_NAME = re.compile(
