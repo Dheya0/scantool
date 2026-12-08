@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from . import db
 from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
@@ -837,12 +838,11 @@ def persist_site_intelligence(
     owner_id = int(scan.user_id)
     identity = site_profile_identity(owner_id, target_url, options or {})
     graph = build_application_graph(target_url, options or {}, results)
-    profile = db.session.execute(
-        select(SiteProfile).where(
-            SiteProfile.owner_id == owner_id,
-            SiteProfile.profile_key == identity["profile_key"],
-        )
-    ).scalar_one_or_none()
+    profile_query = select(SiteProfile).where(
+        SiteProfile.owner_id == owner_id,
+        SiteProfile.profile_key == identity["profile_key"],
+    ).with_for_update()
+    profile = db.session.execute(profile_query).scalar_one_or_none()
     now = _now()
     if profile is None:
         profile = SiteProfile(
@@ -854,7 +854,19 @@ def persist_site_intelligence(
             updated_at=now,
         )
         db.session.add(profile)
-        db.session.flush()
+        try:
+            db.session.flush()
+        except IntegrityError:
+            # Two scans for the same owner/scope may start simultaneously. The
+            # unique key is authoritative; after losing the insert race, reload
+            # the winner's row under a write lock before updating its graph.
+            db.session.rollback()
+            scan = db.session.get(Scan, scan_id)
+            if scan is None:
+                raise
+            profile = db.session.execute(profile_query).scalar_one_or_none()
+            if profile is None:
+                raise
 
     old_assets = db.session.execute(
         select(SiteAsset).where(SiteAsset.profile_id == profile.id)
