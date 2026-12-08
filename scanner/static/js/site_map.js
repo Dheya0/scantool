@@ -1,0 +1,269 @@
+(() => {
+    "use strict";
+
+    const dataElement = document.getElementById("site-map-data");
+    const svg = document.getElementById("site-map-svg");
+    const viewport = document.getElementById("site-map-viewport");
+    const canvas = document.getElementById("map-canvas");
+    if (!dataElement || !svg || !viewport || !canvas) return;
+
+    let graph;
+    try {
+        graph = JSON.parse(dataElement.textContent || "{}");
+    } catch (error) {
+        document.getElementById("map-render-status").textContent = "تعذر قراءة بيانات الخريطة.";
+        return;
+    }
+
+    const allNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+    const allEdges = Array.isArray(graph.edges) ? graph.edges : [];
+    const nodeByKey = new Map(allNodes.map(node => [node.key, node]));
+    const search = document.getElementById("map-search");
+    const typeFilter = document.getElementById("map-filter");
+    const details = document.getElementById("map-node-details");
+    const status = document.getElementById("map-render-status");
+
+    const columns = {
+        site: 0, host: 1,
+        route: 2, api_endpoint: 2, websocket_endpoint: 2, event_stream: 2,
+        form: 3, workflow: 3,
+        technology: 4, protocol: 4,
+        finding: 5
+    };
+    const colors = {
+        site: "#7887ff", host: "#7887ff",
+        route: "#35b6d4", api_endpoint: "#35b6d4",
+        websocket_endpoint: "#35b6d4", event_stream: "#35b6d4",
+        form: "#a78bfa", workflow: "#a78bfa",
+        technology: "#40c98b", protocol: "#40c98b",
+        finding: "#f08a68"
+    };
+    const svgNS = "http://www.w3.org/2000/svg";
+    const width = 1500;
+    const columnX = [95, 345, 625, 900, 1170, 1400];
+    let transform = { x: 0, y: 0, scale: 1 };
+    let selectedId = "";
+    let drag = null;
+
+    function el(name, attrs = {}, text = null) {
+        const element = document.createElementNS(svgNS, name);
+        Object.entries(attrs).forEach(([key, value]) => element.setAttribute(key, String(value)));
+        if (text !== null) element.textContent = String(text);
+        return element;
+    }
+
+    function currentNodes() {
+        const query = (search.value || "").trim().toLocaleLowerCase();
+        const type = typeFilter.value;
+        return allNodes.filter(node => {
+            if (type && node.type !== type) return false;
+            if (!query) return true;
+            const searchable = [
+                node.label, node.locator, node.type,
+                JSON.stringify(node.attributes || {})
+            ].join(" ").toLocaleLowerCase();
+            return searchable.includes(query);
+        });
+    }
+
+    function assignPositions(nodes) {
+        const layers = Array.from({ length: 6 }, () => []);
+        nodes.forEach(node => {
+            const layer = columns[node.type] ?? 2;
+            layers[layer].push(node);
+        });
+        let maxCount = 1;
+        layers.forEach(layer => { maxCount = Math.max(maxCount, layer.length); });
+        const height = Math.max(720, maxCount * 92 + 110);
+        const positions = new Map();
+        layers.forEach((layer, index) => {
+            layer.sort((a, b) => String(a.label).localeCompare(String(b.label)));
+            const spacing = height / (layer.length + 1);
+            layer.forEach((node, itemIndex) => {
+                positions.set(node.key, {
+                    x: columnX[index],
+                    y: spacing * (itemIndex + 1)
+                });
+            });
+        });
+        return { positions, height };
+    }
+
+    function resetTransform() {
+        transform = { x: 0, y: 0, scale: 1 };
+        applyTransform();
+    }
+
+    function applyTransform() {
+        viewport.setAttribute(
+            "transform",
+            `translate(${transform.x} ${transform.y}) scale(${transform.scale})`
+        );
+    }
+
+    function renderDetails(node) {
+        if (!node) {
+            details.textContent = "اختر أي عقدة في الرسم لعرض خصائصها.";
+            return;
+        }
+        const relatedEdges = allEdges.filter(edge =>
+            edge.source_key === node.key || edge.target_key === node.key
+        );
+        const related = relatedEdges.map(edge => {
+            const otherKey = edge.source_key === node.key ? edge.target_key : edge.source_key;
+            const other = nodeByKey.get(otherKey);
+            return {
+                relationship: edge.type,
+                direction: edge.source_key === node.key ? "outgoing" : "incoming",
+                asset: other ? other.label : otherKey.slice(0, 16)
+            };
+        });
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify({
+            type: node.type,
+            label: node.label,
+            locator: node.locator,
+            attributes: node.attributes || {},
+            relationships: related
+        }, null, 2);
+        details.replaceChildren(pre);
+    }
+
+    function render() {
+        const nodes = currentNodes();
+        const visible = new Set(nodes.map(node => node.key));
+        const { positions, height } = assignPositions(nodes);
+        const edges = allEdges.filter(edge =>
+            visible.has(edge.source_key) && visible.has(edge.target_key)
+        );
+
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        svg.setAttribute("height", height);
+        viewport.replaceChildren();
+
+        const defs = el("defs");
+        const marker = el("marker", {
+            id: "map-arrow", markerWidth: 8, markerHeight: 8,
+            refX: 6, refY: 3, orient: "auto", markerUnits: "strokeWidth"
+        });
+        marker.appendChild(el("path", { d: "M0,0 L0,6 L6,3 z", fill: "#77819b" }));
+        defs.appendChild(marker);
+        viewport.appendChild(defs);
+
+        const labels = [
+            "النطاق", "المضيفون", "المسارات والخدمات",
+            "النماذج وسير العمل", "التقنيات والبروتوكولات", "النتائج"
+        ];
+        labels.forEach((label, index) => {
+            const x = columnX[index];
+            viewport.appendChild(el("text", {
+                x, y: 32, "text-anchor": "middle",
+                fill: "#8792ad", "font-size": 13, "font-weight": 700
+            }, label));
+            viewport.appendChild(el("line", {
+                x1: x, y1: 48, x2: x, y2: height - 24,
+                stroke: "rgba(137,149,180,.09)", "stroke-dasharray": "3 9"
+            }));
+        });
+
+        edges.forEach(edge => {
+            const source = positions.get(edge.source_key);
+            const target = positions.get(edge.target_key);
+            if (!source || !target) return;
+            const middle = (source.x + target.x) / 2;
+            const path = el("path", {
+                d: `M ${source.x} ${source.y} C ${middle} ${source.y}, ${middle} ${target.y}, ${target.x} ${target.y}`,
+                class: "site-map-edge",
+                "marker-end": "url(#map-arrow)"
+            });
+            const title = el("title", {}, edge.type || "relationship");
+            path.appendChild(title);
+            viewport.appendChild(path);
+        });
+
+        nodes.forEach(node => {
+            const point = positions.get(node.key);
+            if (!point) return;
+            const group = el("g", {
+                class: "site-map-node" + (node.id === selectedId ? " selected" : ""),
+                transform: `translate(${point.x} ${point.y})`,
+                role: "button",
+                tabindex: 0,
+                "aria-label": `${node.type}: ${node.label}`
+            });
+            group.appendChild(el("circle", {
+                cx: 0, cy: 0, r: node.type === "site" ? 19 : node.type === "host" ? 15 : 10,
+                fill: colors[node.type] || "#8b95ad"
+            }));
+            let label = String(node.label || node.type);
+            if (label.length > 36) label = label.slice(0, 33) + "…";
+            group.appendChild(el("text", {
+                x: 0, y: 28, "text-anchor": "middle"
+            }, label));
+            group.appendChild(el("text", {
+                x: 0, y: 43, "text-anchor": "middle", class: "node-subtitle"
+            }, node.type.replaceAll("_", " ")));
+            group.appendChild(el("title", {}, `${node.type} · ${node.locator || node.label}`));
+            group.addEventListener("click", () => {
+                selectedId = node.id;
+                renderDetails(node);
+                render();
+            });
+            group.addEventListener("keydown", event => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    selectedId = node.id;
+                    renderDetails(node);
+                    render();
+                }
+            });
+            viewport.appendChild(group);
+        });
+
+        status.textContent =
+            `معروض ${nodes.length} من ${allNodes.length} عنصر · ${edges.length} علاقة · اضغط على العقدة لعرض التفاصيل، واسحب الرسم لتحريكه.`;
+        if (!nodes.length) {
+            const message = el("text", {
+                x: width / 2, y: height / 2, "text-anchor": "middle",
+                fill: "#9ba4bd", "font-size": 18
+            }, "لا توجد عناصر تطابق عوامل التصفية الحالية.");
+            viewport.appendChild(message);
+        }
+        applyTransform();
+    }
+
+    search.addEventListener("input", render);
+    typeFilter.addEventListener("change", render);
+    document.getElementById("map-reset").addEventListener("click", resetTransform);
+    document.getElementById("map-zoom-in").addEventListener("click", () => {
+        transform.scale = Math.min(2.5, transform.scale * 1.2);
+        applyTransform();
+    });
+    document.getElementById("map-zoom-out").addEventListener("click", () => {
+        transform.scale = Math.max(0.45, transform.scale / 1.2);
+        applyTransform();
+    });
+
+    canvas.addEventListener("wheel", event => {
+        event.preventDefault();
+        const factor = event.deltaY < 0 ? 1.08 : 0.92;
+        transform.scale = Math.max(0.45, Math.min(2.5, transform.scale * factor));
+        applyTransform();
+    }, { passive: false });
+
+    canvas.addEventListener("pointerdown", event => {
+        if (event.target.closest && event.target.closest(".site-map-node")) return;
+        drag = { x: event.clientX, y: event.clientY, originX: transform.x, originY: transform.y };
+        canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener("pointermove", event => {
+        if (!drag) return;
+        transform.x = drag.originX + (event.clientX - drag.x);
+        transform.y = drag.originY + (event.clientY - drag.y);
+        applyTransform();
+    });
+    canvas.addEventListener("pointerup", () => { drag = null; });
+    canvas.addEventListener("pointercancel", () => { drag = null; });
+
+    render();
+})();
