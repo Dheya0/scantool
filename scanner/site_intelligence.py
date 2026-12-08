@@ -133,7 +133,7 @@ def site_profile_identity(owner_id: int, target_url: str, options: dict | None =
     origin, _target_host, hosts = _scope_hosts(target_url, options)
     raw_ports = options.get("scope_ports", [])
     if isinstance(raw_ports, str):
-        raw_ports = re.split(r"[,;\\s]+", raw_ports)
+        raw_ports = re.split(r"[,;\s]+", raw_ports.strip())
     if not isinstance(raw_ports, (list, tuple, set)):
         raw_ports = []
     ports = sorted({
