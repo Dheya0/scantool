@@ -82,3 +82,19 @@ def test_rpc_report_section_renders_only_safe_metadata():
     assert "No additional RPC calls were sent." in rendered
     for secret in ("private-value", "request-id-value", "raw-message-value"):
         assert secret not in rendered
+
+
+def test_site_map_and_site_library_templates_parse_with_jinja():
+    for filename in ("site_map.html", "site_profiles.html"):
+        source = (ROOT / "scanner" / "templates" / filename).read_text(encoding="utf-8")
+        Environment().parse(source)
+
+
+def test_site_map_javascript_uses_safe_dom_text_and_no_raw_html_injection():
+    source = (ROOT / "scanner" / "static" / "js" / "site_map.js").read_text(encoding="utf-8")
+
+    assert "textContent" in source
+    assert "createElementNS" in source
+    assert ".innerHTML" not in source
+    assert "pointerdown" in source
+    assert "pointermove" in source
