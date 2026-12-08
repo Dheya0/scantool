@@ -81,6 +81,7 @@ class ScanProgressManager {
         const operationLimit = numeric(live.max_network_operations);
         const blocked = numeric(live.requests_blocked);
         const completed = numeric(live.modules_completed);
+        const cached = numeric(live.modules_cached);
         const active = numeric(live.modules_active);
         const failed = numeric(live.modules_failed);
         const ratePerSecond = numeric(live.network_rate_per_second) || 5;
@@ -90,7 +91,7 @@ class ScanProgressManager {
         this.elements.statVulns.textContent = numeric(live.vulnerabilities_found).toLocaleString();
         this.elements.statErrors.textContent = numeric(live.errors_encountered).toLocaleString();
         this.elements.statBlocked.textContent = blocked.toLocaleString();
-        this.elements.statModuleSummary.textContent = `${completed} / ${active} / ${failed}`;
+        this.elements.statModuleSummary.textContent = `${completed} / ${cached} / ${active} / ${failed}`;
         this.elements.networkRateText.textContent = `${ratePerSecond} req/s · ${rateWaits.toLocaleString()} waits`;
         this.elements.networkBudgetText.textContent = `${operations.toLocaleString()} / ${operationLimit.toLocaleString()}`;
 
