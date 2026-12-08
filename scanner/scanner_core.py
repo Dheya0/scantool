@@ -1021,6 +1021,32 @@ class EthicalSecurityScannerV7:
             self.logger.exception("Module %s failed.", name)
             return "failed"
 
+    def _site_discovery_incomplete(self) -> bool:
+        """Return True when this scan cannot establish a trustworthy surface baseline."""
+        plan = getattr(self, "_module_plan", {}) or {}
+        scheduled = set(plan.get("scheduled_modules", []) or [])
+        states = dict(getattr(self, "_module_states", {}) or {})
+        # The crawler and unified surface mapper are required for any reusable
+        # site baseline. Other discovery enrichers are required only when selected.
+        required = {"UniversalCrawlerModule", "UniversalApplicationSurfaceModule"}
+        required.update({
+            name for name in ("APIDiscoveryModule", "DeepDiscoveryModule", "ModernAttackSurfaceModule")
+            if name in scheduled
+        })
+        if any(name not in scheduled or states.get(name) != "completed" for name in required):
+            return True
+
+        stats = getattr(self, "results", {}).get("scan_stats", {})
+        stats = stats if isinstance(stats, dict) else {}
+        if stats.get("resource_budget_exhausted"):
+            return True
+        if getattr(self, "_fatal_error", None) is not None:
+            return True
+        cancel_event = getattr(self, "_cancel_event", None)
+        if cancel_event is not None and cancel_event.is_set():
+            return True
+        return False
+
     def _plan_site_delta_scan(self, phases: dict) -> dict:
         """Cache completed phase-4 modules only when the sanitized site surface is identical.
 
@@ -1126,6 +1152,13 @@ class EthicalSecurityScannerV7:
             plan.update({
                 "mode": "authenticated_full_scan",
                 "reason": "Operator-supplied identities or session material are volatile; role-dependent checks will run again.",
+            })
+        elif (
+            self._site_discovery_incomplete()
+        ):
+            plan.update({
+                "mode": "discovery_incomplete_full_scan",
+                "reason": "Crawler, contract mapping, or scan resource budget is incomplete; prior module results cannot safely suppress this assessment.",
             })
         elif not baseline.get("exists"):
             plan.update({
