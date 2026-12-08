@@ -1090,6 +1090,13 @@ class EthicalSecurityScannerV7:
 
         force_full = bool(self.options.get("site_force_full_scan", False))
         safe_mode = is_safe_assessment(self.options)
+        volatile_auth_context = any(
+            self.options.get(key)
+            for key in (
+                "cookies", "victim_cookies", "username_value", "password_value",
+                "username_value_2", "password_value_2",
+            )
+        )
         try:
             cache_hours = max(1, min(int(plan["cache_hours"]), 168))
         except (TypeError, ValueError):
@@ -1105,6 +1112,11 @@ class EthicalSecurityScannerV7:
             plan.update({
                 "mode": "full_scan",
                 "reason": "Adaptive module caching is only applied in the non-destructive assessment profile.",
+            })
+        elif volatile_auth_context:
+            plan.update({
+                "mode": "authenticated_full_scan",
+                "reason": "Operator-supplied identities or session material are volatile; role-dependent checks will run again.",
             })
         elif not baseline.get("exists"):
             plan.update({
