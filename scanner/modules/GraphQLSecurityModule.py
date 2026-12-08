@@ -159,30 +159,69 @@ class GraphQLSecurityModule(ScannerModule):
         return self._looks_graphql(response)
 
     def _collect_candidate_endpoints(self):
-        """يجمع مرشحي GraphQL: مسارات شائعة + ما كشفه تعدين JS (js_endpoints/apis_found)."""
+        """Collect conventional routes and protocol-classified browser-discovered GraphQL endpoints.
+
+        Browser observations contain only the protocol marker and sanitized URL; request
+        query text and variables are deliberately not needed to discover a custom route.
+        Observed endpoints are prioritized ahead of guessed paths so MAX_ENDPOINTS does
+        not starve real application traffic.
+        """
         candidates = []
 
-        # 1) المسارات الشائعة
-        for path in ['/graphql', '/api/graphql', '/v1/graphql', '/v2/graphql', '/graphiql']:
+        observations = self.context.get_shared_data("browser_network_observations", []) or []
+        if isinstance(observations, list):
+            for item in observations:
+                if not isinstance(item, dict):
+                    continue
+                protocol = str(item.get("protocol", "")).lower()
+                request_type = str(item.get("request_content_type", "")).lower()
+                response_type = str(item.get("response_mime_type", "")).lower()
+                is_graphql = (
+                    protocol == "graphql"
+                    or bool(item.get("graphql_operation_present"))
+                    or "application/graphql" in request_type
+                    or "graphql" in response_type
+                )
+                if not is_graphql:
+                    continue
+                endpoint = item.get("url")
+                if isinstance(endpoint, str) and endpoint:
+                    candidates.append(
+                        endpoint if endpoint.startswith(("http://", "https://"))
+                        else urljoin(self.context.target_url, endpoint)
+                    )
+
+        # JavaScript/API miners often identify custom endpoint names and conventional routes.
+        for key in ("js_endpoints", "apis_found"):
+            found = self.context.get_shared_data(key) or set()
+            for endpoint in list(found):
+                if isinstance(endpoint, str) and "graphql" in endpoint.lower():
+                    candidates.append(
+                        endpoint if endpoint.startswith(("http://", "https://"))
+                        else urljoin(self.context.target_url, endpoint)
+                    )
+
+        for endpoint in list(self.context.get_shared_data("urls_found", set()) or []):
+            if isinstance(endpoint, str) and "graphql" in endpoint.lower():
+                candidates.append(
+                    endpoint if endpoint.startswith(("http://", "https://"))
+                    else urljoin(self.context.target_url, endpoint)
+                )
+
+        # Guessed paths are last: a detected custom endpoint must be tested first.
+        for path in ("/graphql", "/api/graphql", "/v1/graphql", "/v2/graphql", "/graphiql"):
             candidates.append(urljoin(self.context.target_url, path))
 
-        # 2) ما استخرجه DeepDiscovery من الـ JS والـ APIs
-        for key in ('js_endpoints', 'apis_found'):
-            found = self.context.get_shared_data(key) or set()
-            for u in list(found):
-                if isinstance(u, str) and 'graphql' in u.lower():
-                    candidates.append(u if u.startswith('http') else urljoin(self.context.target_url, u))
-
-        # 3) روابط الزحف التي تحوي graphql
-        for u in list(self.context.get_shared_data('urls_found', set())):
-            if isinstance(u, str) and 'graphql' in u.lower() and u not in candidates:
-                candidates.append(u)
-
+        in_scope = getattr(self.context, "is_in_scope", None)
         seen, unique = set(), []
-        for c in candidates:
-            if c not in seen:
-                seen.add(c)
-                unique.append(c)
+        for endpoint in candidates:
+            if not isinstance(endpoint, str) or not endpoint:
+                continue
+            if callable(in_scope) and not in_scope(endpoint):
+                continue
+            if endpoint not in seen:
+                seen.add(endpoint)
+                unique.append(endpoint)
         return unique
 
     # ------------------------------------------------------------------- الفحوص
