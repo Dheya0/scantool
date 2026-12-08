@@ -33,7 +33,7 @@ from .decorators import api_auth_required
 from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
                     LoginForm, RegistrationForm, RequestResetForm,
                     ResetPasswordForm, TwoFaForm)
-from .models import Scan, User
+from .models import Scan, User, SiteProfile
 from .site_intelligence import get_site_profile_for_owner
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
@@ -569,6 +569,30 @@ def results_route(scan_id):
     lang = request.args.get('lang', 'ar')
     context = _prepare_report_context(results, lang)
     return render_template('results.html', **context)
+
+
+@main_bp.route('/sites')
+@login_required
+def site_profiles_route():
+    """List persistent site maps belonging to the signed-in account."""
+    profiles = (
+        SiteProfile.query
+        .filter_by(owner_id=current_user.id)
+        .order_by(SiteProfile.updated_at.desc())
+        .limit(200)
+        .all()
+    )
+    items = []
+    for profile in profiles:
+        try:
+            graph = json.loads(profile.graph_json or "{}")
+        except (TypeError, ValueError):
+            graph = {}
+        items.append({
+            "profile": profile,
+            "summary": graph.get("summary", {}) if isinstance(graph, dict) else {},
+        })
+    return render_template("site_profiles.html", site_profiles=items)
 
 
 @main_bp.route('/site-map/<int:profile_id>')
