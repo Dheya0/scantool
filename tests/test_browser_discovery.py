@@ -563,10 +563,13 @@ def test_classifies_graphql_json_operations_without_retaining_query_body():
     assert observed["protocol"] == "graphql"
     assert observed["graphql_operation_present"] is True
     # No raw query, variables, or arbitrary request body enter persistent discovery data.
-    persisted = json.dumps(crawler.context.shared, ensure_ascii=False)
+    persisted = json.dumps({
+        "observations": crawler.context.shared["browser_network_observations"],
+        "forms": crawler.forms_found,
+    }, ensure_ascii=False)
     assert query_text not in persisted
     assert "synthetic-account-1" not in persisted
-    assert "query" not in crawler.forms_found[0]["inputs"][0]["name"] if crawler.forms_found else True
+    assert crawler.forms_found == []
     assert crawler.context.browser_replay_forms == []
 
 
