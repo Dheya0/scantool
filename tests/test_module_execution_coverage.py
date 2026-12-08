@@ -246,4 +246,7 @@ def test_coverage_report_includes_protocol_and_unrouted_surface_gaps(monkeypatch
     assert report["counts"]["surface_route_gaps"] == 1
     assert report["protocol_coverage_gaps"][0]["surface"] == "grpc"
     assert report["surface_route_gaps"][0]["missing_modules"] == ["SQLInjectionModuleV5"]
+    assert report["module_execution_completeness"] == "complete"
+    assert report["surface_coverage_completeness"] == "partial"
+    assert report["overall_coverage_completeness"] == "partial"
     assert report["execution_completeness"] == "partial"
