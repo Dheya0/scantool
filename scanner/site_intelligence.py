@@ -1092,7 +1092,20 @@ def persist_site_intelligence(
             "metadata_json": _json({"scope": "site_level", "state": state}),
         })
 
-    node_by_locator = {item["locator"]: item for item in graph["nodes"]}
+    finding_nodes_by_identity = {}
+    for node in graph["nodes"]:
+        if not isinstance(node, dict) or node.get("type") != "finding":
+            continue
+        attributes = node.get("attributes", {})
+        attributes = attributes if isinstance(attributes, dict) else {}
+        endpoint_locator = str(attributes.get("endpoint_locator") or "")
+        finding_identity = (
+            endpoint_locator,
+            str(attributes.get("cwe") or "")[:20],
+            str(node.get("label") or "").casefold(),
+        )
+        finding_nodes_by_identity[finding_identity] = node
+
     for finding in (results.get("vulnerabilities", []) or [])[:500]:
         if not isinstance(finding, dict):
             continue
@@ -1104,10 +1117,11 @@ def persist_site_intelligence(
             identity["scope_hosts"],
             _scope_ports(target_url, options or {}),
         )
-        asset = node_by_locator.get(safe["locator"]) if safe else None
-        asset_key = asset["key"] if asset else ""
         name = str(finding.get("name") or "Finding")[:120]
         cwe = str(finding.get("cwe") or "")[:20]
+        locator = safe["locator"] if safe else identity["canonical_origin"] + "/"
+        asset = finding_nodes_by_identity.get((locator, cwe, name.casefold()))
+        asset_key = asset["key"] if asset else ""
         severity = str(finding.get("severity") or "Info")[:20]
         try:
             confidence = round(float(finding.get("confidence")), 3)
@@ -1138,7 +1152,7 @@ def persist_site_intelligence(
                 "cwe": cwe,
                 "severity": severity,
                 "confidence": confidence,
-                "locator": safe["locator"] if safe else "",
+                "locator": locator,
             }),
         })
 
