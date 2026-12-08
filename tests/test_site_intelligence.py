@@ -229,3 +229,87 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         denied = get_site_profile_for_owner(user.id + 999, profile.id)
         assert owned is not None
         assert denied is None
+
+
+def test_structural_fingerprint_is_independent_of_finding_history():
+    context = _scan_context()
+    first = build_application_graph(
+        "https://app.example.test/", {}, {"context": context, "vulnerabilities": []}
+    )
+    second = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {
+            "context": context,
+            "vulnerabilities": [{
+                "name": "Different historical finding",
+                "severity": "High",
+                "cwe": "CWE-79",
+                "confidence": 0.9,
+                "evidence": {"url": "https://app.example.test/"},
+            }],
+        },
+    )
+
+    assert first["fingerprint"] == second["fingerprint"]
+    assert first["full_fingerprint"] != second["full_fingerprint"]
+
+
+def test_cached_module_outcome_does_not_refresh_test_memory_or_extend_cache(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-cache-owner",
+            email="site-cache-owner@example.test",
+            password_hash="test-only",
+        )
+        db.session.add(user)
+        db.session.flush()
+        scan = Scan(
+            id="site-cache-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(scan)
+        db.session.commit()
+
+        base_results = {
+            "context": _scan_context(),
+            "scan_coverage": {"module_states": {"SQLInjectionModuleV5": "completed"}},
+            "scan_stats": {"status": "completed"},
+            "vulnerabilities": [],
+        }
+        persist_site_intelligence(scan.id, scan.target_url, {}, base_results)
+        memory = db.session.query(SiteTestMemory).filter_by(
+            module_name="SQLInjectionModuleV5"
+        ).one()
+        original_last_scan = memory.last_scan_id
+        original_review = memory.next_review_at
+        original_count = memory.observation_count
+
+        second_scan = Scan(
+            id="site-cache-scan-2",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(second_scan)
+        db.session.commit()
+        cached_results = {
+            "context": _scan_context(),
+            "scan_coverage": {"module_states": {"SQLInjectionModuleV5": "cached"}},
+            "scan_stats": {"status": "completed"},
+            "vulnerabilities": [],
+        }
+        persist_site_intelligence(
+            second_scan.id, second_scan.target_url, {}, cached_results
+        )
+
+        db.session.refresh(memory)
+        assert memory.last_scan_id == original_last_scan
+        assert memory.next_review_at == original_review
+        assert memory.observation_count == original_count
