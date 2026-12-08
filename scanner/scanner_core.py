@@ -1622,7 +1622,11 @@ class EthicalSecurityScannerV7:
             and surface_coverage_completeness == "complete"
             else "partial"
         )
-        delta_plan = self.context.get_shared_data("site_delta_plan", {}) or {}
+        delta_plan = {}
+        get_delta_plan = getattr(getattr(self, "context", None), "get_shared_data", None)
+        if callable(get_delta_plan):
+            candidate_delta_plan = get_delta_plan("site_delta_plan", {})
+            delta_plan = candidate_delta_plan if isinstance(candidate_delta_plan, dict) else {}
         return {
             "version": 1,
             "scope": "scheduled_modules_plus_detected_surface",
