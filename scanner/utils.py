@@ -259,10 +259,20 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
 
     # Persistent site intelligence is enabled by default. The cache never
     # substitutes for a changed-surface scan and has a bounded revalidation TTL.
-    raw_site_intelligence = form_data.get("site_intelligence_enabled", True)
-    options["site_intelligence_enabled"] = str(raw_site_intelligence).strip().lower() not in {
-        "0", "false", "off", "no", "none"
-    }
+    get_site_values = getattr(form_data, "getlist", None)
+    if callable(get_site_values):
+        site_values = get_site_values("site_intelligence_enabled")
+    else:
+        raw_value = form_data.get("site_intelligence_enabled", True)
+        site_values = raw_value if isinstance(raw_value, (list, tuple)) else [raw_value]
+    if not site_values:
+        options["site_intelligence_enabled"] = True
+    else:
+        truthy_site_values = {"1", "true", "yes", "on"}
+        options["site_intelligence_enabled"] = any(
+            (value is True) or str(value).strip().lower() in truthy_site_values
+            for value in site_values
+        )
     raw_force_full = form_data.get("site_force_full_scan", False)
     options["site_force_full_scan"] = str(raw_force_full).strip().lower() in {
         "1", "true", "yes", "on"
