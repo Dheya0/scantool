@@ -1036,7 +1036,8 @@ def persist_site_intelligence(
         "profile_key": profile.profile_key,
         "canonical_origin": profile.canonical_origin,
         "scan_count": int(profile.scan_count),
-        "graph": graph,
+        "graph_summary": graph["summary"],
+        "graph_fingerprint": graph["fingerprint"],
         "delta": delta_summary,
         "learning": {
             "is_returning_site": previous_profile,
