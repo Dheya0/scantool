@@ -791,7 +791,10 @@ class EthicalSecurityScannerV7:
                 surface_requested = True
                 active_modules = [cls for cls in active_modules if cls is not surface_cls]
             post_crawl_modules = [surface_cls] if surface_cls is not None and surface_requested else []
-            if post_crawl_modules and surface_cls not in active_modules:
+            if (
+                post_crawl_modules
+                and surface_cls.__name__ not in self._module_plan["selected_modules"]
+            ):
                 self._module_plan["auto_enabled_modules"].append({
                     "name": "UniversalApplicationSurfaceModule",
                     "reason": "universal_surface_discovery",
