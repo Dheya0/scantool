@@ -470,6 +470,7 @@ def scan_status_route(scan_id):
             'resource_budget_exhausted': info.get('resource_budget_exhausted', ''),
             'modules_total': info.get('modules_total', '0'),
             'modules_completed': info.get('modules_completed', '0'),
+            'modules_cached': info.get('modules_cached', '0'),
             'modules_failed': info.get('modules_failed', '0'),
             'modules_active': info.get('modules_active', '0'),
             'vulnerabilities_found': info.get('vulnerabilities_found', '0'),
