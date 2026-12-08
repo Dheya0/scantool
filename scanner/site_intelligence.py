@@ -776,6 +776,7 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
                 "result_state": item.result_state,
                 "target_fingerprint": item.target_fingerprint,
                 "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None,
+                "last_tested_at": item.last_seen.isoformat() if item.last_seen else None,
             }
             for item in memories
             if item.memory_type == "module_execution" and item.module_name
