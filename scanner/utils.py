@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 # --- 2. Third-Party Imports ---
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from flask import current_app, render_template, url_for
 from flask_mail import Message
@@ -256,6 +256,30 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         raise ValueError("CPU and memory resource budgets must be valid integer values.")
 
     options['scope_domains'] = form_data.get('scope_domains', '').strip()
+
+    raw_scope_paths = form_data.get('scope_paths', [])
+    if isinstance(raw_scope_paths, str):
+        raw_scope_paths = [item.strip() for item in raw_scope_paths.splitlines() if item.strip()]
+    if not isinstance(raw_scope_paths, (list, tuple, set)):
+        raise ValueError("scope_paths must be a list of exact absolute URL paths.")
+    scope_paths = set()
+    for raw_path in raw_scope_paths:
+        path = str(raw_path or "").strip()
+        decoded_path = unquote(path)
+        if (
+            not path.startswith("/")
+            or len(path) > 2048
+            or "?" in path
+            or "#" in path
+            or "\\" in path
+            or any(part in {".", ".."} for part in decoded_path.split("/"))
+            or "\\" in decoded_path
+        ):
+            raise ValueError("Every scope_paths entry must be a safe exact absolute URL path.")
+        scope_paths.add(path)
+    if len(scope_paths) > 10:
+        raise ValueError("A maximum of 10 exact paths may be authorized for a targeted assessment.")
+    options["scope_paths"] = sorted(scope_paths)
 
     # Persistent site intelligence is enabled by default. The cache never
     # substitutes for a changed-surface scan and has a bounded revalidation TTL.

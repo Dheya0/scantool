@@ -29,6 +29,7 @@ def make_policy(
     port_scan_authorized=False,
     resolver=None,
     allow_internal=False,
+    scope_paths=(),
 ):
     return NetworkScopePolicy(
         target_url=target,
@@ -37,6 +38,7 @@ def make_policy(
         port_scan_authorized=port_scan_authorized,
         resolver=resolver or records_for("1.1.1.1"),
         allow_internal=allow_internal,
+        scope_paths=scope_paths,
     )
 
 
@@ -53,6 +55,18 @@ def test_scope_rejects_external_host_and_unapproved_port():
         policy.authorize_url("https://outside.invalid/")
     with pytest.raises(ScopeViolation):
         policy.authorize_url("https://app.example.test:9443/")
+
+
+def test_exact_path_scope_allows_only_the_selected_route_and_its_query_values():
+    policy = make_policy(
+        target="https://app.example.test/admin/users?search=ESSCAN_TEST",
+        scope_paths=("/admin/users",),
+    )
+    assert policy.is_url_allowed("https://app.example.test/admin/users")
+    assert policy.is_url_allowed("https://app.example.test/admin/users?id=ESSCAN_TEST")
+    assert not policy.is_url_allowed("https://app.example.test/admin/users/123")
+    assert not policy.is_url_allowed("https://app.example.test/admin/roles")
+    assert not policy.is_url_allowed("https://api.example.test/admin/users")
 
 
 def test_scope_rejects_non_http_schemes_and_embedded_credentials():

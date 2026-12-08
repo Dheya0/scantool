@@ -53,6 +53,7 @@ class NetworkScopePolicy:
         port_scan_authorized: bool = False,
         allow_internal: bool | None = None,
         resolver: Callable | None = None,
+        scope_paths: Iterable[str] = (),
     ):
         parsed = urlsplit(target_url)
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
@@ -64,6 +65,7 @@ class NetworkScopePolicy:
         self.allowed_hosts = {_normalise_host(host) for host in allowed_hosts if host}
         self.allowed_hosts.add(self.target_host)
         self.scope_ports = {int(port) for port in scope_ports}
+        self.scope_paths = {str(path) for path in scope_paths if isinstance(path, str) and path}
         self.port_scan_authorized = bool(port_scan_authorized and self.scope_ports)
         self.allow_internal = (
             os.getenv("SCANNER_ALLOW_INTERNAL_TARGETS", "0").strip() == "1"
@@ -167,6 +169,12 @@ class NetworkScopePolicy:
             raise ScopeViolation("Only HTTP and HTTPS URLs are allowed.")
         if parsed.username is not None or parsed.password is not None:
             raise ScopeViolation("URLs containing embedded credentials are not allowed.")
+        if self.scope_paths:
+            request_path = parsed.path or "/"
+            if request_path not in self.scope_paths:
+                raise ScopeViolation(
+                    "Request path is outside the explicitly approved critical-route test scope."
+                )
         if not parsed.hostname:
             raise ScopeViolation("Target URL does not contain a hostname.")
 

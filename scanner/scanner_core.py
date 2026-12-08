@@ -192,6 +192,7 @@ class EthicalSecurityScannerV7:
             allowed_hosts=self.allowed_hosts,
             scope_ports=self.options.get('scope_ports', []),
             port_scan_authorized=self.options.get('port_scan_authorized', False),
+            scope_paths=self.options.get('scope_paths', []),
         )
 
         # Third-party OAST callbacks are disabled by default. They require an

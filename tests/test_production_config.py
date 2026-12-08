@@ -30,6 +30,26 @@ def test_production_accepts_a_strong_configured_secret(monkeypatch, tmp_path):
     assert app.config["SESSION_COOKIE_SECURE"] is True
 
 
+def test_scan_path_scope_requires_exact_safe_absolute_paths(monkeypatch):
+    monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
+    options = utils.validate_scan_options({
+        "target_url": "https://authorized.example.test/admin/users",
+        "authorization": True,
+        "scope_paths": ["/admin/users"],
+        "modules": ["UniversalCrawlerModule"],
+    })
+    assert options["scope_paths"] == ["/admin/users"]
+
+    for invalid in ("admin/users", "/admin/../roles", "/admin/%2e%2e/roles", "/admin/users?x=1", "/admin\\users"):
+        with pytest.raises(ValueError, match="safe exact absolute URL path"):
+            utils.validate_scan_options({
+                "target_url": "https://authorized.example.test/",
+                "authorization": True,
+                "scope_paths": [invalid],
+                "modules": ["UniversalCrawlerModule"],
+            })
+
+
 def test_port_scan_requires_a_separate_explicit_authorization(monkeypatch):
     monkeypatch.setattr(utils, "is_forbidden_target", lambda _url: False)
 
