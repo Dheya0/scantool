@@ -1,4 +1,5 @@
-# Temporary evaluation deployment. Every declared resource uses Free compute.
+# Temporary evaluation deployment; all compute remains on the Free plan.
+# The Postgres and Key Value resources are existing Free resources in the same workspace.
 services:
   - type: web
     name: ethical-security-scanner-preview
@@ -39,21 +40,6 @@ services:
         value: scans
       - key: SCAN_JOB_TIMEOUT_SECONDS
         value: "6000"
-
-  - type: keyvalue
-    name: ethical-security-scanner-preview-queue
-    plan: free
-    region: frankfurt
-    maxmemoryPolicy: noeviction
-    ipAllowList: []
-
-databases:
-  - name: ethical-security-scanner-preview-db
-    databaseName: ethical_security_scanner_preview_db
-    user: ethical_security_scanner_preview_db_user
-    plan: free
-    region: frankfurt
-    postgresMajorVersion: 16
 
 previews:
   generation: off
