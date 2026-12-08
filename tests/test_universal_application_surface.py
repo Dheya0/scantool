@@ -617,3 +617,23 @@ def test_protocol_router_reports_inventory_parsers_without_enabling_active_check
             and item["status"] == "metadata_parser_available_active_testing_not_implemented"
             for item in routing["coverage_gaps"]
         )
+
+
+def test_browser_protocol_marker_discovers_graphql_on_custom_route():
+    context = FakeContext()
+    context.shared["browser_network_observations"] = [{
+        "url": "https://api.example.test/gateway/execute",
+        "method": "POST",
+        "resource_type": "Fetch",
+        "protocol": "graphql",
+        "graphql_operation_present": True,
+        "request_content_type": "application/json",
+        "response_mime_type": "application/json",
+    }]
+    module = _module(context)
+
+    route = module._routing_plan({"asyncapi": [], "wsdl": [], "wadl": []})
+
+    assert "graphql" in route["detected_protocols"]
+    graphql_route = next(item for item in route["routes"] if item["surface"] == "graphql")
+    assert graphql_route["recommended_modules"] == ["GraphQLSecurityModule"]
