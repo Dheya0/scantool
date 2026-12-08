@@ -225,6 +225,27 @@
                                 </div>
                             </div>
 
+                            <input type="hidden" name="site_intelligence_enabled" value="true">
+                            <div class="row g-3 mt-3 mb-3">
+                                <div class="col-lg-7">
+                                    <div class="form-check form-switch p-3 border border-secondary rounded-3 h-100">
+                                        <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_force_full_scan" id="site_force_full_scan" value="1">
+                                        <label class="form-check-label fw-bold" for="site_force_full_scan">تجاوز ذاكرة الموقع وتنفيذ فحص كامل</label>
+                                        <div class="form-text">عند تفعيله، لن يستخدم المحرك ذاكرة الوحدات لتخطي الاختبارات الحديثة.</div>
+                                    </div>
+                                </div>
+                                <div class="col-lg-5">
+                                    <label class="form-label small text-secondary" for="site_scan_cache_hours">فترة إعادة التحقق من الاختبارات المحفوظة</label>
+                                    <select class="form-select bg-dark border-secondary text-white" id="site_scan_cache_hours" name="site_scan_cache_hours">
+                                        <option value="6">كل 6 ساعات</option>
+                                        <option value="12">كل 12 ساعة</option>
+                                        <option value="24" selected>كل 24 ساعة (موصى به)</option>
+                                        <option value="48">كل 48 ساعة</option>
+                                        <option value="72">كل 3 أيام</option>
+                                    </select>
+                                </div>
+                            </div>
+
                             <!-- [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص -->
                             <div class="form-check form-switch d-flex justify-content-center align-items-center gap-2 mt-4 mb-2">
                                 <input class="form-check-input" type="checkbox" role="switch" name="authorization_confirmed" id="authorization_confirmed" required>
