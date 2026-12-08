@@ -160,7 +160,7 @@ def test_critical_route_audit_updates_parent_with_safe_terminal_summary(monkeypa
         scanner.db.session.commit()
 
 
-def test_worker_error_redaction_masks_key_value_and_url_credentials():def test_worker_error_redaction_masks_key_value_and_url_credentials():
+def test_worker_error_redaction_masks_key_value_and_url_credentials():
     safe = _redact_worker_error(
         "password=pass123 api_key:abc123 https://user:pass@example.test/"
     )
