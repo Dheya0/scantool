@@ -54,6 +54,9 @@
         <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط النهاية</small><strong>{{ summary.get('endpoints', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>التقنيات</small><strong>{{ summary.get('technologies', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>البروتوكولات</small><strong>{{ summary.get('protocols', [])|length }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>المنافذ المصرح بها</small><strong>{{ summary.get('network_ports', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>مزودو الهوية</small><strong>{{ summary.get('identity_providers', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>عقود API</small><strong>{{ summary.get('api_contracts', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
     </div>
 
