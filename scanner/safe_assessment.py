@@ -128,13 +128,14 @@ def is_read_only_assessment_endpoint(
 
     explicit_read_only = (
         context.get("read_only") is True
-        or context.get("assessment_read_only") is True
         or context.get("x-read-only") is True
         or operation.get("read_only") is True
         or operation.get("x-read-only") is True
         or field.get("read_only") is True
         or operation_type in {"query", "read", "read_only", "readonly"}
     )
+    if not require_explicit and context.get("assessment_read_only") is True:
+        explicit_read_only = True
     if explicit_read_only:
         return True
     if require_explicit:

@@ -89,6 +89,15 @@ def test_critical_route_post_requires_explicit_read_only_metadata_not_route_name
     assert reason == "adaptive_read_only_probe"
 
 
+def test_internal_legacy_read_only_marker_is_not_explicit_api_metadata():
+    assert not is_read_only_assessment_endpoint(
+        "https://app.example.test/api/search",
+        {"assessment_read_only": True},
+        ("search",),
+        require_explicit=True,
+    )
+
+
 def test_explicit_read_only_classifier_disables_route_name_fallback():
     assert is_read_only_assessment_endpoint(
         "https://app.example.test/api/search", {},

@@ -1529,7 +1529,6 @@ class EthicalSecurityScannerV7:
             assessment_read_only=assessment_read_only,
             assessment_probe_kind=assessment_probe_kind,
             assessment_oast_host=assessment_oast_host,
-            require_explicit_read_only=bool(self.options.get("require_explicit_read_only_post", False)),
             assessment_read_only_explicit=assessment_read_only_explicit,
         ):
             return None
