@@ -17,6 +17,22 @@ def test_production_refuses_missing_or_placeholder_secret(monkeypatch, tmp_path)
         _load_configuration(app)
 
 
+@pytest.mark.parametrize(
+    "database_url, expected",
+    [
+        ("postgres://scanner:secret@db.example:5432/scanner", "postgresql+psycopg://scanner:secret@db.example:5432/scanner"),
+        ("postgresql://scanner:secret@db.example:5432/scanner", "postgresql+psycopg://scanner:secret@db.example:5432/scanner"),
+        ("postgresql+psycopg://scanner:secret@db.example:5432/scanner", "postgresql+psycopg://scanner:secret@db.example:5432/scanner"),
+    ],
+)
+def test_postgres_urls_use_installed_psycopg_v3_driver(monkeypatch, database_url, expected):
+    from scanner import _resolve_database_uri
+
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    app = Flask("database-url-test")
+    assert _resolve_database_uri(app) == expected
+
+
 def test_production_accepts_a_strong_configured_secret(monkeypatch, tmp_path):
     monkeypatch.setenv("FLASK_ENV", "production")
     secret = "A" * 48

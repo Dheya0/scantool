@@ -46,6 +46,6 @@ EXPOSE 5003
 # A TCP healthcheck remains valid when Talisman redirects HTTP to the
 # external TLS terminator. End-to-end HTTPS is verified at the reverse proxy.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=5 \
-    CMD python -c "import socket,sys; s=socket.create_connection(('127.0.0.1',5003), timeout=3); s.close(); sys.exit(0)" || exit 1
+    CMD python -c "import os,socket,sys; p=int(os.getenv('PORT') or os.getenv('FLASK_RUN_PORT','5003')); s=socket.create_connection(('127.0.0.1',p), timeout=3); s.close(); sys.exit(0)" || exit 1
 
 CMD ["sh", "-c", "flask --app run.py db upgrade && python run.py"]

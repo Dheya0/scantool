@@ -1,0 +1,59 @@
+# Temporary evaluation deployment. Every declared resource uses Free compute.
+services:
+  - type: web
+    name: ethical-security-scanner-preview
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: release/hardening-v1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python preview_supervisor.py
+    healthCheckPath: /
+    autoDeployTrigger: commit
+    envVars:
+      - key: FLASK_ENV
+        value: production
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: SCANNER_JOB_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ethical-security-scanner-preview-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: ethical-security-scanner-preview-queue
+          type: keyvalue
+          property: connectionString
+      - key: SCANNER_PREVIEW_AUTO_CONFIRM
+        value: "1"
+      - key: SCANNER_FORCE_HTTPS
+        value: "1"
+      - key: SCANNER_TRUST_PROXY
+        value: "1"
+      - key: SCANNER_ALLOW_INTERNAL_TARGETS
+        value: "0"
+      - key: SCAN_QUEUE_NAME
+        value: scans
+      - key: SCAN_JOB_TIMEOUT_SECONDS
+        value: "6000"
+
+  - type: keyvalue
+    name: ethical-security-scanner-preview-queue
+    plan: free
+    region: frankfurt
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+databases:
+  - name: ethical-security-scanner-preview-db
+    databaseName: ethical_security_scanner_preview_db
+    user: ethical_security_scanner_preview_db_user
+    plan: free
+    region: frankfurt
+    postgresMajorVersion: 16
+
+previews:
+  generation: off

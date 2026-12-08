@@ -60,3 +60,9 @@ def test_scan_progress_page_exposes_live_network_budget_and_module_health():
     assert "resource_budget_exhausted" in script
     assert "statModuleSummary" in script
     assert "textContent" in script
+
+def test_preview_auto_confirmation_is_explicitly_opt_in():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+    assert 'os.getenv("SCANNER_PREVIEW_AUTO_CONFIRM", "0")' in routes
+    assert "is_email_confirmed=preview_auto_confirm" in routes
+    assert "if preview_auto_confirm:" in routes

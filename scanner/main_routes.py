@@ -105,12 +105,24 @@ def register_route():
 
     form = RegistrationForm()
     if form.validate_on_submit():
-        user = User(username=form.username.data, email=form.email.data)
+        # Temporary free preview has no SMTP delivery. This flag is opt-in and
+        # must remain disabled in normal deployments.
+        preview_auto_confirm = os.getenv("SCANNER_PREVIEW_AUTO_CONFIRM", "0").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        user = User(
+            username=form.username.data,
+            email=form.email.data,
+            is_email_confirmed=preview_auto_confirm,
+        )
         user.set_password(form.password.data)
         db.session.add(user)
         db.session.commit()
-        send_confirmation_email(user.email)
-        flash('تم إنشاء حسابك بنجاح! الرجاء مراجعة بريدك الإلكتروني للتفعيل.', 'success')
+        if preview_auto_confirm:
+            flash('تم تفعيل حسابك في وضع العرض المؤقت دون تأكيد البريد الإلكتروني.', 'warning')
+        else:
+            send_confirmation_email(user.email)
+            flash('تم إنشاء حسابك بنجاح! الرجاء مراجعة بريدك الإلكتروني للتفعيل.', 'success')
         return redirect(url_for('main.login_route'))
 
     return render_template('register.html', title='إنشاء حساب', form=form)

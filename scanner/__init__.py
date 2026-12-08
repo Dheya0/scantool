@@ -114,8 +114,12 @@ def _resolve_database_uri(app: Flask) -> str:
     if not raw:
         return default_uri
 
-    if raw.startswith('postgres://'):  # صيغة قديمة يرفضها SQLAlchemy 2.x
-        raw = 'postgresql://' + raw[len('postgres://'):]
+    # Render provides postgres:// URLs; select psycopg v3 explicitly because
+    # requirements install psycopg[binary], not the legacy psycopg2 driver.
+    if raw.startswith('postgres://'):
+        raw = 'postgresql+psycopg://' + raw[len('postgres://'):]
+    elif raw.startswith('postgresql://'):
+        raw = 'postgresql+psycopg://' + raw[len('postgresql://'):]
 
     try:
         # تحليل نحوي + قابلية تحميل المحرك (dialect): روابط مثل file:/... تعبر
