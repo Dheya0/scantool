@@ -138,3 +138,82 @@ def test_coverage_report_separates_rejected_skipped_and_unstarted_modules(monkey
     assert ("OptionalModule", "module_skipped") in reasons
     assert ("NotReachedModule", "not_started_before_scan_termination") in reasons
     assert report["auto_enabled_modules"][0]["name"] == "AdaptiveBehaviorModule"
+
+
+class _RoutingContext:
+    def __init__(self, protocols):
+        self.shared = {"surface_routing_plan": {"detected_protocols": protocols}}
+
+    def get_shared_data(self, key, default=None):
+        return self.shared.get(key, default)
+
+
+def test_detected_graphql_surface_auto_schedules_read_only_security_module(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.options = {"assessment_mode": "adaptive"}
+    engine.context = _RoutingContext(["rest", "graphql"])
+    graphql_module = type("GraphQLSecurityModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [], 5: []}
+
+    added = engine._auto_route_surface_modules(
+        {"GraphQLSecurityModule": graphql_module}, phases
+    )
+
+    assert added == ["GraphQLSecurityModule"]
+    assert phases[4] == [graphql_module]
+    assert engine._module_plan["scheduled_modules"] == ["GraphQLSecurityModule"]
+    assert engine._module_plan["auto_enabled_modules"] == [{
+        "name": "GraphQLSecurityModule",
+        "reason": "surface_protocol_detected:graphql",
+    }]
+
+
+def test_surface_router_does_not_auto_enable_legacy_modules_in_unsafe_mode(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.options = {"assessment_mode": "legacy_active"}
+    engine.context = _RoutingContext(["graphql", "soap"])
+    engine.oob_manager = type("OAST", (), {"enabled": True})()
+    graphql_module = type("GraphQLSecurityModule", (), {"PHASE": 4})
+    xxe_module = type("XXEModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [], 5: []}
+
+    added = engine._auto_route_surface_modules({
+        "GraphQLSecurityModule": graphql_module,
+        "XXEModule": xxe_module,
+    }, phases)
+
+    assert added == []
+    assert phases[4] == []
+    assert engine._module_plan["scheduled_modules"] == []
+
+
+def test_surface_router_skips_operator_selected_module_without_duplicate_scheduling(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.options = {"assessment_mode": "adaptive"}
+    engine.context = _RoutingContext(["graphql"])
+    graphql_module = type("GraphQLSecurityModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [graphql_module], 5: []}
+    engine._module_plan["scheduled_modules"] = ["GraphQLSecurityModule"]
+
+    added = engine._auto_route_surface_modules(
+        {"GraphQLSecurityModule": graphql_module}, phases
+    )
+
+    assert added == []
+    assert phases[4] == [graphql_module]
+    assert engine._module_plan["auto_enabled_modules"] == []
+
+
+def test_soap_auto_route_requires_operator_owned_oast_configuration(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.options = {"assessment_mode": "adaptive"}
+    engine.context = _RoutingContext(["soap"])
+    xxe_module = type("XXEModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [], 5: []}
+
+    assert engine._auto_route_surface_modules({"XXEModule": xxe_module}, phases) == []
+    assert phases[4] == []
+
+    engine.oob_manager = type("OAST", (), {"enabled": True})()
+    assert engine._auto_route_surface_modules({"XXEModule": xxe_module}, phases) == ["XXEModule"]
+    assert phases[4] == [xxe_module]
