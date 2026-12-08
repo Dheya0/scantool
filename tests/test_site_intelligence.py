@@ -401,3 +401,51 @@ def test_failed_scan_does_not_replace_a_completed_site_profile(tmp_path):
         assert failed["reason"] == "scan_not_completed"
         assert profile.scan_count == 1
         assert profile.graph_fingerprint == stored_fingerprint
+
+
+def test_graph_maps_authorized_ports_websockets_contracts_and_identity_metadata():
+    context = _scan_context()
+    context["technologies"]["open_ports"] = [22, 443]
+    context["browser_network_observations"].append({
+        "url": "wss://app.example.test/live/socket",
+        "protocol": "websocket",
+        "resource_type": "WebSocket",
+        "method": "WEBSOCKET",
+        "request_content_type": "",
+        "response_status": 101,
+        "response_mime_type": "",
+    })
+    context["modern_attack_surface_inventory"] = {
+        "identity_metadata": [{
+            "issuer": "https://login.identity.example.org/tenant-a",
+            "authorization_endpoint_present": True,
+            "jwks_uri_present": True,
+        }],
+        "api_documentation": [{
+            "url": "https://app.example.test/openapi.json?access_token=private",
+            "kind": "openapi_or_swagger",
+            "content_type": "application/json",
+        }],
+        "source_maps": [{
+            "url": "https://app.example.test/static/app.js.map",
+            "embedded_source_count": 12,
+        }],
+    }
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+
+    by_type = {}
+    for node in graph["nodes"]:
+        by_type.setdefault(node["type"], []).append(node)
+    assert {node["label"] for node in by_type["network_port"]} == {"TCP 22", "TCP 443"}
+    assert by_type["websocket_endpoint"][0]["locator"].startswith("wss://")
+    assert by_type["identity_provider"][0]["attributes"]["in_scope"] is False
+    assert by_type["api_contract"][0]["attributes"]["contract_kind"] == "openapi_or_swagger"
+    assert by_type["static_asset"][0]["attributes"]["embedded_source_count"] == 12
+    serialized = json.dumps(graph, ensure_ascii=False)
+    assert "access_token" not in serialized
+    assert "private" not in serialized
