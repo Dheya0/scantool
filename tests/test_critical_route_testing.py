@@ -126,6 +126,45 @@ def test_critical_route_exports_only_synthetic_observed_form_fields():
     assert "alice" not in repr(form)
 
 
+def test_critical_route_rejects_duplicate_query_keys():
+    with pytest.raises(CriticalRouteTestError, match="Duplicate"):
+        validate_critical_route_test_target(
+            graph_fixture(),
+            "https://app.example.test/",
+            "critical-route-key",
+            "https://app.example.test/admin/users?search=ESSCAN_TEST&search=ESSCAN_TEST",
+        )
+
+
+def test_critical_route_filters_sensitive_or_malformed_form_fields():
+    graph = graph_fixture()
+    graph["nodes"].append({
+        "type": "form",
+        "key": "unsafe-form",
+        "locator": "https://app.example.test/admin/users|POST|unsafe",
+        "attributes": {
+            "method": "POST",
+            "content_type": "json",
+            "read_only": True,
+            "fields": [
+                {"name": "search", "type": "string", "location": "body"},
+                {"name": "session_token", "type": "string", "location": "body"},
+                {"name": "profile.secret", "type": "string", "location": "body"},
+            ],
+        },
+    })
+    selected = validate_critical_route_test_target(
+        graph,
+        "https://app.example.test/",
+        "critical-route-key",
+        "https://app.example.test/admin/users?search=ESSCAN_TEST",
+    )
+    form = selected["observed_forms"][0]
+    assert [item["name"] for item in form["inputs"]] == ["search"]
+    assert "session_token" not in repr(form)
+    assert "profile.secret" not in repr(form)
+
+
 def test_state_changing_routes_cannot_be_active_tested():
     graph = graph_fixture()
     graph["nodes"][1]["attributes"]["route_risk_categories"].append("state_changing_action")

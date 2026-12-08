@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+import re
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from .site_intelligence import sanitise_url
 
@@ -14,6 +15,13 @@ _UNSAFE_ACTION_SEGMENTS = {
     "cancel", "restore", "import", "archive", "publish", "withdraw",
     "deposit", "payout",
 }
+
+
+_SENSITIVE_FIELD_NAME = re.compile(
+    r"(?i)(?:password|passwd|secret|token|authorization|credential|cookie|session|"
+    r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf|email|phone|"
+    r"address|ssn|dob|access[_-]?key)"
+)
 
 
 class CriticalRouteTestError(ValueError):
@@ -84,9 +92,12 @@ def validate_critical_route_test_target(
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
         raise CriticalRouteTestError("Only absolute HTTP(S) route URLs are accepted.")
 
+    decoded_path = unquote(parsed.path or "")
+    if "\\" in decoded_path or any(part in {".", ".."} for part in decoded_path.split("/")):
+        raise CriticalRouteTestError("Dot-segment or backslash paths are not eligible for active testing.")
     path_segments = {
         segment.casefold()
-        for segment in parsed.path.replace(".", "/").split("/")
+        for segment in decoded_path.replace(".", "/").split("/")
         if segment and segment not in {"json", "xml", "html"}
     }
     if path_segments.intersection(_UNSAFE_ACTION_SEGMENTS):
@@ -209,7 +220,11 @@ def validate_critical_route_test_target(
             name = str(field.get("name") or "")
             location = str(field.get("location") or "body").casefold()
             field_type = str(field.get("type") or "string")[:40]
-            if not name or location not in {"query", "body"}:
+            if (
+                not name
+                or _SENSITIVE_FIELD_NAME.search(name)
+                or location not in {"query", "body"}
+            ):
                 continue
             value = synthetic_value(field_type)
             input_field = {
@@ -220,7 +235,20 @@ def validate_critical_route_test_target(
             }
             json_path = field.get("json_path")
             if isinstance(json_path, list) and json_path:
-                input_field["json_path"] = json_path[:16]
+                safe_json_path = []
+                for part in json_path[:16]:
+                    part_text = str(part)
+                    if (
+                        isinstance(part, bool)
+                        or not isinstance(part, (str, int))
+                        or not part_text
+                        or _SENSITIVE_FIELD_NAME.search(part_text)
+                    ):
+                        safe_json_path = []
+                        break
+                    safe_json_path.append(part)
+                if safe_json_path:
+                    input_field["json_path"] = safe_json_path
             inputs.append(input_field)
             if location == "query":
                 if name not in {key for key, _value in query_pairs}:

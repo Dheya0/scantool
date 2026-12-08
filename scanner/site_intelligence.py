@@ -545,7 +545,15 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             or operation_type in {"query", "read", "read_only", "readonly"}
         )
         raw_content_type = str(form.get("content_type") or "").casefold()
-        raw_body_content_type = str(form.get("body_content_type") or "")[:100]
+        raw_body_content_type = str(form.get("body_content_type") or "").strip()[:100]
+        if raw_body_content_type and not re.fullmatch(
+            r"[A-Za-z0-9!#        raw_body_content_type = str(form.get("body_content_type") or "")[:100]
+        if "json" in raw_content_type or "json" in raw_body_content_type.casefold():^_.+-]+/[A-Za-z0-9!#        raw_body_content_type = str(form.get("body_content_type") or "")[:100]
+        if "json" in raw_content_type or "json" in raw_body_content_type.casefold():^_.+-]+(?:\\s*;\\s*charset=[A-Za-z0-9._-]+)?",
+            raw_body_content_type,
+            re.IGNORECASE,
+        ):
+            raw_body_content_type = ""
         if "json" in raw_content_type or "json" in raw_body_content_type.casefold():
             content_kind = "json"
         elif "xml" in raw_content_type or "xml" in raw_body_content_type.casefold():
