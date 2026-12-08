@@ -13,6 +13,7 @@ def _engine(monkeypatch):
     monkeypatch.setattr(core, "redis_client", None)
     engine = object.__new__(EthicalSecurityScannerV7)
     engine.context = object()
+    engine.target_url = "https://app.example.test/"
     engine.logger = logging.getLogger("module-coverage-tests")
     engine._module_failures = []
     engine._module_states = {}
@@ -132,6 +133,7 @@ def test_coverage_report_separates_rejected_skipped_and_unstarted_modules(monkey
         "failed": 0,
         "timed_out": 0,
         "unstarted": 1,
+        "cached": 0,
         "protocol_coverage_gaps": 0,
         "surface_route_gaps": 0,
     }
@@ -148,6 +150,9 @@ class _RoutingContext:
 
     def get_shared_data(self, key, default=None):
         return self.shared.get(key, default)
+
+    def set_shared_data(self, key, value):
+        self.shared[key] = value
 
 
 def test_detected_graphql_surface_auto_schedules_read_only_security_module(monkeypatch):
