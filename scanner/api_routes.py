@@ -11,7 +11,8 @@ import json
 from flask import request, jsonify, current_app, url_for
 
 from . import db, redis_client, limiter, api_bp
-from .models import Scan, User
+from .models import Scan, User, SiteProfile
+from .site_intelligence import get_site_profile_for_owner
 from .queueing import enqueue_scan, reconcile_scan_state, cancel_queued_scan, ScanQueueError
 from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
@@ -153,6 +154,45 @@ def get_scan_status(user, scan_id):
     return jsonify(response_data)
 
 
+@api_bp.route('/sites', methods=['GET'])
+@api_auth_required
+def list_site_profiles(user):
+    """List only the authenticated tenant's learned site profiles."""
+    profiles = (
+        SiteProfile.query
+        .filter_by(owner_id=user.id)
+        .order_by(SiteProfile.updated_at.desc())
+        .limit(200)
+        .all()
+    )
+    items = []
+    for profile in profiles:
+        try:
+            graph = json.loads(profile.graph_json or "{}")
+        except (TypeError, ValueError):
+            graph = {}
+        items.append({
+            "profile_id": profile.id,
+            "origin": profile.canonical_origin,
+            "scan_count": profile.scan_count,
+            "last_scan_at": profile.last_scan_at.isoformat() if profile.last_scan_at else None,
+            "graph_fingerprint": profile.graph_fingerprint,
+            "summary": graph.get("summary", {}) if isinstance(graph, dict) else {},
+            "map_url": url_for("api_v1.get_site_map", profile_id=profile.id, _external=True),
+        })
+    return jsonify({"count": len(items), "sites": items})
+
+
+@api_bp.route('/sites/<int:profile_id>/map', methods=['GET'])
+@api_auth_required
+def get_site_map(user, profile_id):
+    """Return a sanitized graph and learning summary for an owner-scoped site."""
+    profile = get_site_profile_for_owner(user.id, profile_id)
+    if profile is None:
+        return jsonify({"code": "NOT_FOUND", "message": "Site profile not found."}), 404
+    return jsonify(profile)
+
+
 @api_bp.route('/scans/<scan_id>/abort', methods=['POST'])
 @api_auth_required
 def abort_scan(user, scan_id):
@@ -209,6 +249,8 @@ def get_scan_report(user, scan_id):
             'target': results.get('target'),
             'scan_time': results.get('scan_time'),
             'scan_stats': results.get('scan_stats'),
+            'scan_coverage': results.get('scan_coverage', {}),
+            'site_intelligence': results.get('site_intelligence', {}),
             'vulnerabilities': results.get('vulnerabilities', [])
         }
         return jsonify(report_data)
