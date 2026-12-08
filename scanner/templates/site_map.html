@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+
+{% block head_extra %}
+<style>
+.site-map-page { color: #e7eaf2; }
+.site-map-hero { background: radial-gradient(circle at 85% 15%, rgba(88,101,242,.18), transparent 34%), #171b2a; border: 1px solid rgba(150,160,190,.16); border-radius: 18px; }
+.site-map-panel { background: #151927; border: 1px solid rgba(150,160,190,.16); border-radius: 16px; }
+.site-map-toolbar .form-control, .site-map-toolbar .form-select { background: #0d1220; color: #e7eaf2; border-color: #343c54; }
+.site-map-canvas { min-height: 580px; height: min(72vh, 900px); overflow: hidden; background: radial-gradient(circle at 50% 50%, rgba(88,101,242,.07), transparent 60%), #0c1020; border: 1px solid rgba(150,160,190,.12); border-radius: 12px; cursor: grab; }
+.site-map-canvas:active { cursor: grabbing; }
+.site-map-canvas svg { display: block; width: 100%; height: 100%; touch-action: none; }
+.site-map-edge { fill: none; stroke: #67708b; stroke-width: 1.4; opacity: .48; }
+.site-map-edge-label { fill: #858da5; font-size: 10px; }
+.site-map-node { cursor: pointer; }
+.site-map-node circle { stroke: rgba(255,255,255,.78); stroke-width: 1.4; filter: drop-shadow(0 2px 7px rgba(0,0,0,.3)); }
+.site-map-node text { fill: #eef1f8; font-size: 12px; pointer-events: none; }
+.site-map-node .node-subtitle { fill: #9ba4bd; font-size: 10px; }
+.site-map-node.selected circle { stroke: #fff; stroke-width: 3; }
+.site-map-node.dimmed { opacity: .12; }
+.site-map-detail { min-height: 160px; background: #0c1020; border: 1px solid rgba(150,160,190,.13); border-radius: 12px; }
+.site-map-detail pre { white-space: pre-wrap; word-break: break-word; color: #aeb9d3; font-size: .78rem; }
+.site-map-legend { display: flex; flex-wrap: wrap; gap: .6rem 1rem; }
+.site-map-legend span { color: #9da6bc; font-size: .75rem; display: inline-flex; align-items: center; gap: .4rem; }
+.site-map-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.map-stat { background: #101525; border: 1px solid rgba(150,160,190,.12); border-radius: 12px; padding: .9rem; }
+.map-stat strong { display: block; font-size: 1.35rem; }
+.map-stat small { color: #9ba4bd; }
+@media(max-width:767px){.site-map-canvas{height:66vh;min-height:460px}.site-map-node text{font-size:10px}}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-lg-4 py-4 site-map-page" dir="rtl">
+    <div class="site-map-hero p-4 mb-4">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+            <div>
+                <div class="small text-primary fw-bold mb-2"><i class="bi bi-diagram-3 me-1"></i> SITE INTELLIGENCE / APPLICATION TOPOLOGY</div>
+                <h1 class="h3 fw-bold mb-2">خريطة التطبيق المستهدف</h1>
+                <div class="text-secondary">{{ site_profile.origin }}</div>
+                <div class="small text-secondary mt-2">
+                    ملف الموقع #{{ site_profile.id }} · {{ site_profile.scan_count }} عمليات فحص محفوظة ·
+                    آخر تحديث: {{ site_profile.last_scan_at or 'غير متوفر' }}
+                </div>
+            </div>
+            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-arrow-right me-1"></i> العودة إلى لوحة الفحص</a>
+        </div>
+    </div>
+
+    {% set graph = site_profile.graph or {} %}
+    {% set summary = graph.get('summary', {}) %}
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر</small><strong>{{ summary.get('node_count', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العلاقات</small><strong>{{ summary.get('edge_count', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط النهاية</small><strong>{{ summary.get('endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>التقنيات</small><strong>{{ summary.get('technologies', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>البروتوكولات</small><strong>{{ summary.get('protocols', [])|length }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
+    </div>
+
+    <div class="site-map-panel p-3 p-lg-4 mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+            <div>
+                <h2 class="h5 fw-bold mb-1">رسم العلاقات والاكتشافات</h2>
+                <div class="small text-secondary">الموقع ← المضيفون ← المسارات والخدمات ← النماذج والتقنيات والبروتوكولات ← النتائج</div>
+            </div>
+            <div class="d-flex gap-2">
+                <button class="btn btn-sm btn-outline-secondary" id="map-reset" type="button"><i class="bi bi-bounding-box me-1"></i> إعادة ضبط</button>
+                <button class="btn btn-sm btn-outline-secondary" id="map-zoom-in" type="button">+</button>
+                <button class="btn btn-sm btn-outline-secondary" id="map-zoom-out" type="button">−</button>
+            </div>
+        </div>
+        <div class="site-map-toolbar row g-2 mb-3">
+            <div class="col-md-8"><input id="map-search" class="form-control" type="search" placeholder="ابحث عن مسار، تقنية، بروتوكول أو نتيجة..."></div>
+            <div class="col-md-4">
+                <select id="map-filter" class="form-select">
+                    <option value="">كل أنواع العناصر</option>
+                    <option value="host">المضيفون</option>
+                    <option value="route">المسارات</option>
+                    <option value="api_endpoint">واجهات API</option>
+                    <option value="form">النماذج</option>
+                    <option value="technology">التقنيات</option>
+                    <option value="protocol">البروتوكولات</option>
+                    <option value="workflow">سير العمل</option>
+                    <option value="finding">النتائج الأمنية</option>
+                </select>
+            </div>
+        </div>
+        <div class="site-map-legend mb-3" id="map-legend">
+            <span><i style="background:#7887ff"></i> النطاق والمضيف</span>
+            <span><i style="background:#35b6d4"></i> المسارات وواجهات API</span>
+            <span><i style="background:#a78bfa"></i> النماذج وسير العمل</span>
+            <span><i style="background:#40c98b"></i> التقنيات والبروتوكولات</span>
+            <span><i style="background:#f08a68"></i> النتائج الأمنية</span>
+        </div>
+        <div class="site-map-canvas" id="map-canvas">
+            <svg id="site-map-svg" role="img" aria-label="Application topology graph" viewBox="0 0 1500 720">
+                <g id="site-map-viewport"></g>
+            </svg>
+        </div>
+        <div class="small text-secondary mt-2" id="map-render-status" aria-live="polite"></div>
+    </div>
+
+    <div class="site-map-panel p-3 p-lg-4">
+        <h2 class="h6 fw-bold mb-3"><i class="bi bi-info-circle text-primary me-2"></i>تفاصيل العنصر المحدد</h2>
+        <div class="site-map-detail p-3" id="map-node-details">
+            <div class="text-secondary">اختر أي عقدة في الرسم لعرض خصائصها والعلاقات المرتبطة بها.</div>
+        </div>
+    </div>
+
+    <script type="application/json" id="site-map-data">{{ graph|tojson }}</script>
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+<script src="{{ url_for('static', filename='js/site_map.js') }}" nonce="{{ g.csp_nonce }}"></script>
+{% endblock %}
