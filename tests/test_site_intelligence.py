@@ -553,3 +553,32 @@ def test_graph_maps_json_rpc_xml_rpc_and_grpc_metadata_without_message_values():
     assert "access_token" not in json.dumps(graph, ensure_ascii=False)
     assert graph["summary"]["rpc_endpoints"] == 2
     assert graph["summary"]["rpc_methods"] == 2
+
+
+def test_graph_does_not_persist_non_default_ports_outside_declared_scope():
+    context = {
+        "urls_found": {
+            "https://app.example.test:8443/authorized-api",
+            "https://app.example.test:9443/unauthorized-api",
+        },
+        "forms_found": [],
+        "browser_network_observations": [],
+        "technologies": {},
+        "surface_routing_plan": {},
+    }
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {"scope_ports": [8443]},
+        {"context": context, "vulnerabilities": []},
+    )
+
+    locators = {node["locator"] for node in graph["nodes"]}
+    assert "https://app.example.test:8443/authorized-api" in locators
+    assert "https://app.example.test:9443/unauthorized-api" not in locators
+
+
+def test_site_profile_identity_changes_when_authorized_port_scope_changes():
+    http_only = site_profile_identity(3, "https://app.example.test/", {"scope_ports": []})
+    expanded = site_profile_identity(3, "https://app.example.test/", {"scope_ports": [8443]})
+
+    assert http_only["profile_key"] != expanded["profile_key"]
