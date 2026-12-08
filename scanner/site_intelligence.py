@@ -468,7 +468,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     # Technology nodes store names/version labels only, never header or HTML evidence.
     for name, raw_value in list(_technology_records(context).items())[:100]:
-        if not name or _SENSITIVE_NAME.search(name):
+        if not name or name.casefold() == "open_ports" or _SENSITIVE_NAME.search(name):
             continue
         version = ""
         category = "technology"
@@ -583,6 +583,9 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "protocols": sorted({item["label"] for item in node_list if item["type"] == "protocol"}),
             "technologies": sum(1 for item in node_list if item["type"] == "technology"),
             "endpoints": sum(1 for item in node_list if item["type"] in {"route", "api_endpoint", "websocket_endpoint", "event_stream"}),
+            "network_ports": sum(1 for item in node_list if item["type"] == "network_port"),
+            "identity_providers": sum(1 for item in node_list if item["type"] == "identity_provider"),
+            "api_contracts": sum(1 for item in node_list if item["type"] == "api_contract"),
             "findings": sum(1 for item in node_list if item["type"] == "finding"),
         },
     }
