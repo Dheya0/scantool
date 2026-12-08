@@ -397,3 +397,40 @@ def test_authentication_context_and_business_state_modules_bypass_cache(monkeypa
     assert plan["mode"] == "authenticated_full_scan"
     assert phases[4] == [cached_class, business_class]
     assert engine._module_states == {}
+
+
+def test_current_ttl_setting_can_force_earlier_revalidation_from_last_execution(monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+    from datetime import datetime, timedelta, timezone
+
+    engine = _engine(monkeypatch)
+    engine.options = {
+        "assessment_mode": "adaptive",
+        "site_intelligence_enabled": True,
+        "site_scan_cache_hours": 6,
+    }
+    engine.context = _RoutingContext(["rest"])
+    engine._site_baseline = {
+        "exists": True,
+        "previous_graph_fingerprint": "same-surface",
+        "module_memories": {
+            "CachedModule": {
+                "result_state": "completed",
+                "target_fingerprint": "same-surface",
+                "last_tested_at": (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat(),
+                "next_review_at": (datetime.now(timezone.utc) + timedelta(hours=16)).isoformat(),
+            },
+        },
+        "asset_fingerprints": {},
+    }
+    monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
+        "fingerprint": "same-surface", "nodes": [],
+    })
+    cached_class = type("CachedModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [cached_class], 5: []}
+
+    plan = engine._plan_site_delta_scan(phases)
+
+    assert plan["cached_modules"] == []
+    assert plan["modules_due"] == ["CachedModule"]
+    assert phases[4] == [cached_class]
