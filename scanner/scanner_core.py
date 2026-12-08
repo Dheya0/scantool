@@ -1122,8 +1122,22 @@ class EthicalSecurityScannerV7:
             due_modules = []
             cached_modules = []
             now = datetime.now(timezone.utc)
+            # These modules depend on volatile identity, business state, token
+            # lifetime, or race timing. They must be re-evaluated each scan.
+            never_cache = {
+                "AccessControlModule",
+                "BusinessLogicModule",
+                "RaceConditionModule",
+                "JWTSecurityModule",
+                "CSRFModule",
+                "ThreatIntelModule",
+                "AIReconModule",
+            }
             for module_class in list(phases.get(4, [])):
                 module_name = module_class.__name__
+                if module_name in never_cache:
+                    due_modules.append(module_name)
+                    continue
                 memory = memories.get(module_name)
                 if not isinstance(memory, dict):
                     due_modules.append(module_name)
