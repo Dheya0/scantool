@@ -250,3 +250,106 @@ def test_coverage_report_includes_protocol_and_unrouted_surface_gaps(monkeypatch
     assert report["surface_coverage_completeness"] == "partial"
     assert report["overall_coverage_completeness"] == "partial"
     assert report["execution_completeness"] == "partial"
+
+
+def test_unchanged_surface_reuses_only_recently_completed_module_memory(monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+    from datetime import datetime, timedelta, timezone
+
+    engine = _engine(monkeypatch)
+    engine.options = {
+        "assessment_mode": "adaptive",
+        "site_intelligence_enabled": True,
+        "site_scan_cache_hours": 24,
+    }
+    engine.context = _RoutingContext(["rest"])
+    engine._site_baseline = {
+        "exists": True,
+        "previous_graph_fingerprint": "same-surface",
+        "module_memories": {
+            "CachedModule": {
+                "result_state": "completed",
+                "target_fingerprint": "same-surface",
+                "next_review_at": (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat(),
+            },
+            "DueModule": {
+                "result_state": "completed",
+                "target_fingerprint": "same-surface",
+                "next_review_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+            },
+        },
+        "asset_fingerprints": {},
+    }
+    monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
+        "fingerprint": "same-surface", "nodes": [],
+    })
+    cached_class = type("CachedModule", (), {"PHASE": 4})
+    due_class = type("DueModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [cached_class, due_class], 5: []}
+
+    plan = engine._plan_site_delta_scan(phases)
+
+    assert plan["mode"] == "unchanged_surface_incremental"
+    assert plan["cached_modules"] == ["CachedModule"]
+    assert plan["modules_due"] == ["DueModule"]
+    assert phases[4] == [due_class]
+    assert engine._module_states["CachedModule"] == "cached"
+    assert "unchanged surface" in engine._module_state_details["CachedModule"]
+
+
+def test_surface_change_or_explicit_full_scan_never_uses_cached_modules(monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+    from datetime import datetime, timedelta, timezone
+
+    engine = _engine(monkeypatch)
+    engine.options = {
+        "assessment_mode": "adaptive",
+        "site_intelligence_enabled": True,
+        "site_force_full_scan": True,
+        "site_scan_cache_hours": 24,
+    }
+    engine.context = _RoutingContext(["rest"])
+    engine._site_baseline = {
+        "exists": True,
+        "previous_graph_fingerprint": "old-surface",
+        "module_memories": {
+            "CachedModule": {
+                "result_state": "completed",
+                "target_fingerprint": "old-surface",
+                "next_review_at": (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat(),
+            },
+        },
+        "asset_fingerprints": {},
+    }
+    monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
+        "fingerprint": "new-surface", "nodes": [],
+    })
+    cached_class = type("CachedModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [cached_class], 5: []}
+
+    plan = engine._plan_site_delta_scan(phases)
+
+    assert plan["mode"] == "forced_full_scan"
+    assert phases[4] == [cached_class]
+    assert "CachedModule" not in engine._module_states
+
+
+def test_cache_report_counts_reused_modules_as_completed_coverage_not_gaps(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._module_plan["scheduled_modules"] = ["CachedModule"]
+    engine._module_states = {"CachedModule": "cached"}
+    engine.context = _RoutingContext(["rest"])
+    engine.context.shared["surface_routing_plan"] = {
+        "detected_protocols": ["rest"],
+        "coverage_gaps": [],
+        "routes": [],
+    }
+    engine.context.shared["site_delta_plan"] = {"mode": "unchanged_surface_incremental"}
+
+    report = engine._build_module_coverage_report()
+
+    assert report["counts"]["cached"] == 1
+    assert report["counts"]["unstarted"] == 0
+    assert report["module_execution_completeness"] == "complete"
+    assert report["delta_plan"]["mode"] == "unchanged_surface_incremental"
+    assert report["coverage_gaps"] == []
