@@ -225,6 +225,14 @@ class EthicalSecurityScannerV7:
         self._fatal_error = None
         self._module_failures = []
         self._module_states = {}
+        self._module_state_details = {}
+        self._module_plan = {
+            "selected_modules": [],
+            "scheduled_modules": [],
+            "auto_enabled_modules": [],
+            "passive_observers": [],
+            "rejected_modules": [],
+        }
         self._module_lock = threading.Lock()
         self._finalize_lock = threading.Lock()
         self._finalized = False
@@ -710,14 +718,38 @@ class EthicalSecurityScannerV7:
                 and cls is not modules.ScannerModule
             }
 
+            self._module_plan = {
+                "selected_modules": [],
+                "scheduled_modules": [],
+                "auto_enabled_modules": [],
+                "passive_observers": [],
+                "rejected_modules": [],
+            }
             active_modules = []
-            for name in self.options.get("modules", []):
+            configured_modules = self.options.get("modules", []) or []
+            if isinstance(configured_modules, str):
+                configured_modules = [configured_modules]
+            elif not isinstance(configured_modules, (list, tuple, set)):
+                configured_modules = []
+            for raw_name in configured_modules:
+                name = str(raw_name or "").strip()
+                if not name:
+                    continue
+                if name not in self._module_plan["selected_modules"]:
+                    self._module_plan["selected_modules"].append(name)
                 cls = all_classes.get(name)
                 if cls is None:
                     self.logger.warning("Unknown scan module selected and skipped: %s", name)
+                    self._module_plan["rejected_modules"].append({
+                        "name": name, "reason": "module_not_registered",
+                    })
                     continue
                 if getattr(cls, "IS_PASSIVE", False):
-                    self.passive_instances.append(cls(self.context))
+                    if not any(isinstance(item, cls) for item in self.passive_instances):
+                        self.passive_instances.append(cls(self.context))
+                    self._module_plan["passive_observers"].append({
+                        "name": name, "source": "operator_selected",
+                    })
                     if "run" in cls.__dict__:
                         active_modules.append(cls)
                 else:
@@ -731,6 +763,12 @@ class EthicalSecurityScannerV7:
                     isinstance(instance, fingerprint_cls) for instance in self.passive_instances
                 ):
                     self.passive_instances.append(fingerprint_cls(self.context))
+                    self._module_plan["passive_observers"].append({
+                        "name": "FingerprintModule", "source": "automatic",
+                    })
+                    self._module_plan["auto_enabled_modules"].append({
+                        "name": "FingerprintModule", "reason": "technology_fingerprinting",
+                    })
                     self.logger.info("Passive technology fingerprinting enabled.")
 
             # Add a bounded, signature-independent behavior pass to every configured scan.
@@ -740,6 +778,9 @@ class EthicalSecurityScannerV7:
                 adaptive_cls = all_classes.get("AdaptiveBehaviorModule")
                 if adaptive_cls is not None and adaptive_cls not in active_modules:
                     active_modules.append(adaptive_cls)
+                    self._module_plan["auto_enabled_modules"].append({
+                        "name": "AdaptiveBehaviorModule", "reason": "adaptive_discovery",
+                    })
                     self.logger.info("AdaptiveBehaviorModule enabled for bounded response-differential discovery.")
 
             # Run the unified contract mapper after all crawlers finish phase 3 and
@@ -750,23 +791,49 @@ class EthicalSecurityScannerV7:
                 surface_requested = True
                 active_modules = [cls for cls in active_modules if cls is not surface_cls]
             post_crawl_modules = [surface_cls] if surface_cls is not None and surface_requested else []
+            if post_crawl_modules and surface_cls not in active_modules:
+                self._module_plan["auto_enabled_modules"].append({
+                    "name": "UniversalApplicationSurfaceModule",
+                    "reason": "universal_surface_discovery",
+                })
 
             # Reconstruct passive browser/API sequences after all detection phases.
             if self.options.get("browser_workflow_analysis", True):
                 workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
                 if workflow_cls is not None and workflow_cls not in active_modules:
                     active_modules.append(workflow_cls)
+                    self._module_plan["auto_enabled_modules"].append({
+                        "name": "BrowserWorkflowAnalysisModule", "reason": "browser_workflow_analysis",
+                    })
                     self.logger.info("BrowserWorkflowAnalysisModule enabled for passive multi-step workflow reconstruction.")
 
             phases = {1: [], 2: [], 3: [], 4: [], 5: []}
+            unique_active_modules = []
+            seen_module_classes = set()
             for cls in active_modules:
+                if cls in seen_module_classes:
+                    continue
+                seen_module_classes.add(cls)
+                unique_active_modules.append(cls)
+            for cls in unique_active_modules:
                 phase = getattr(cls, "PHASE", 4)
                 if phase not in phases:
                     self.logger.error("Module %s has invalid phase %r and will be skipped.", cls.__name__, phase)
+                    self._module_plan["rejected_modules"].append({
+                        "name": cls.__name__, "reason": "invalid_phase", "phase": str(phase),
+                    })
                     continue
                 phases[phase].append(cls)
 
-            self._module_total = sum(len(items) for items in phases.values()) + len(post_crawl_modules)
+            scheduled_classes = [
+                cls for phase in sorted(phases) for cls in phases[phase]
+            ] + list(post_crawl_modules)
+            scheduled_names = []
+            for cls in scheduled_classes:
+                if cls.__name__ not in scheduled_names:
+                    scheduled_names.append(cls.__name__)
+            self._module_plan["scheduled_modules"] = scheduled_names
+            self._module_total = len(scheduled_names)
             if redis_client:
                 redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
 
@@ -853,14 +920,21 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to update Redis error counter.")
 
     def _record_module_state(self, name: str, state: str, detail: str = ""):
-        terminal = {"completed", "failed", "skipped", "timed_out"}
+        terminal = {"completed", "partial", "failed", "skipped", "timed_out"}
         with self._module_lock:
             self._module_states[name] = state
+            details = getattr(self, "_module_state_details", None)
+            if details is None:
+                self._module_state_details = {}
+                details = self._module_state_details
+            if detail:
+                details[name] = str(detail)[:300]
             states = dict(self._module_states)
             total = getattr(self, "_module_total", 0)
             finished = sum(1 for value in states.values() if value in terminal)
             completed = sum(1 for value in states.values() if value == "completed")
             failed = sum(1 for value in states.values() if value in {"failed", "timed_out"})
+            partial = sum(1 for value in states.values() if value == "partial")
             active = sum(1 for value in states.values() if value == "running")
             progress = min(95, 5 + int(90 * finished / max(total, 1)))
 
@@ -871,6 +945,7 @@ class EthicalSecurityScannerV7:
                     "progress": progress,
                     "modules_completed": completed,
                     "modules_failed": failed,
+                    "modules_partial": partial,
                     "modules_active": active,
                     "module_states": json.dumps(states, ensure_ascii=False),
                 })
@@ -892,7 +967,25 @@ class EthicalSecurityScannerV7:
 
         self._record_module_state(name, "running", f"Module {name} started.")
         try:
-            module_class(self.context).run()
+            outcome = module_class(self.context).run()
+            marker = (
+                str(outcome.get("module_status", "")).strip().lower()
+                if isinstance(outcome, dict) else ""
+            )
+            detail = ""
+            if isinstance(outcome, dict):
+                detail = str(
+                    outcome.get("reason") or outcome.get("message") or outcome.get("reason_code") or ""
+                ).strip()[:240]
+            if marker in {"failed", "error"}:
+                raise RuntimeError(detail or f"{name} returned an explicit failure outcome.")
+            if marker in {"skipped", "partial"}:
+                state = marker
+                self._record_module_state(
+                    name, state,
+                    f"Module {name} {state}" + (f": {detail}" if detail else "."),
+                )
+                return state
             state = "skipped" if self._check_if_aborted() else "completed"
             self._record_module_state(name, state, f"Module {name} {state}.")
             return state
@@ -1150,6 +1243,58 @@ class EthicalSecurityScannerV7:
             or self._is_abort_requested()
         )
 
+    def _build_module_coverage_report(self) -> dict:
+        """Describe exactly which planned modules ran, were skipped, or never started.
+
+        This is execution coverage, not a claim that every possible weakness was tested.
+        Unselected registry modules are intentionally excluded from the denominator.
+        """
+        plan = getattr(self, "_module_plan", {}) or {}
+        with getattr(self, "_module_lock", threading.Lock()):
+            states = dict(getattr(self, "_module_states", {}) or {})
+            details = dict(getattr(self, "_module_state_details", {}) or {})
+        scheduled = list(dict.fromkeys(plan.get("scheduled_modules", []) or []))
+        unstarted = [name for name in scheduled if name not in states]
+        counts = {
+            "scheduled": len(scheduled),
+            "completed": sum(1 for state in states.values() if state == "completed"),
+            "partial": sum(1 for state in states.values() if state == "partial"),
+            "skipped": sum(1 for state in states.values() if state == "skipped"),
+            "failed": sum(1 for state in states.values() if state == "failed"),
+            "timed_out": sum(1 for state in states.values() if state == "timed_out"),
+            "unstarted": len(unstarted),
+        }
+        gaps = []
+        for item in plan.get("rejected_modules", []) or []:
+            if isinstance(item, dict):
+                gaps.append(dict(item))
+        for name, state in states.items():
+            if state in {"partial", "skipped", "failed", "timed_out"}:
+                gaps.append({
+                    "name": name,
+                    "reason": f"module_{state}",
+                    "detail": details.get(name, ""),
+                })
+        for name in unstarted:
+            gaps.append({
+                "name": name,
+                "reason": "not_started_before_scan_termination",
+            })
+        return {
+            "version": 1,
+            "scope": "scheduled_modules_only",
+            "selected_modules": list(plan.get("selected_modules", []) or []),
+            "scheduled_modules": scheduled,
+            "auto_enabled_modules": list(plan.get("auto_enabled_modules", []) or []),
+            "passive_observers": list(plan.get("passive_observers", []) or []),
+            "module_states": states,
+            "module_state_details": details,
+            "counts": counts,
+            "unstarted_modules": unstarted,
+            "coverage_gaps": gaps,
+            "execution_completeness": "complete" if not gaps and not unstarted else "partial",
+        }
+
     def _finalize_scan(self, status_override: Optional[str] = None):
         """Persist results once, after orchestration has stopped all module workers."""
         with self._finalize_lock:
@@ -1174,6 +1319,18 @@ class EthicalSecurityScannerV7:
             self.logger.exception("Unable to clear transient browser replay data during finalization.")
 
         self._finalize_passive()
+        try:
+            coverage_report = self._build_module_coverage_report()
+            with self.vulnerability_lock:
+                self.results["scan_coverage"] = coverage_report
+                stats = self.results.setdefault("scan_stats", {})
+                stats["module_execution_completeness"] = coverage_report["execution_completeness"]
+                stats["modules_scheduled"] = coverage_report["counts"]["scheduled"]
+                stats["modules_partial"] = coverage_report["counts"]["partial"]
+                stats["modules_skipped"] = coverage_report["counts"]["skipped"]
+                stats["modules_unstarted"] = coverage_report["counts"]["unstarted"]
+        except Exception:
+            self.logger.exception("Unable to build module execution coverage report.")
 
         if self._is_abort_requested():
             status = "aborted"
