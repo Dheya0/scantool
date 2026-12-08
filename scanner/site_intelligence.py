@@ -263,6 +263,32 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     root_host = urlsplit(origin).hostname or ""
     host_key = add_node("host", root_host, root_host, {"in_scope": True})
     add_edge(site_key, host_key, "contains")
+    host_nodes = {root_host: host_key}
+
+    def get_host_node(host):
+        host = _normalise_host(host)
+        if host not in host_nodes:
+            key = add_node("host", host, host, {"in_scope": True})
+            host_nodes[host] = key
+            add_edge(site_key, key, "contains")
+        return host_nodes.get(host)
+
+    def attach_endpoint(host, path, endpoint_key, relation_type):
+        """Create path-prefix nodes so routes form a navigable hierarchy."""
+        parent_key = get_host_node(host)
+        parts = [part for part in str(path or "/").strip("/").split("/") if part]
+        if len(parts) > 1:
+            for index in range(1, len(parts)):
+                prefix = "/" + "/".join(parts[:index])
+                group_key = add_node(
+                    "route_group",
+                    f"{host}|{prefix}",
+                    prefix,
+                    {"host": host, "segment_depth": index},
+                )
+                add_edge(parent_key, group_key, "contains")
+                parent_key = group_key
+        add_edge(parent_key, endpoint_key, relation_type)
 
     endpoint_nodes = {}
     sources = (
@@ -290,7 +316,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         key = add_node(asset_type, safe["locator"], safe["path"], attributes)
         if key:
             endpoint_nodes[safe["locator"]] = key
-            add_edge(host_key, key, "exposes")
+            attach_endpoint(safe["host"], safe["path"], key, "exposes")
 
     # Browser telemetry contributes route/protocol evidence, never request values.
     observations = _items(context.get("browser_network_observations", []))
@@ -316,7 +342,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         key = add_node(asset_type, safe["locator"], safe["path"], attributes)
         if key:
             endpoint_nodes[safe["locator"]] = key
-            add_edge(host_key, key, "communicates_with")
+            attach_endpoint(safe["host"], safe["path"], key, "communicates_with")
 
     # Forms are structural assets: only field names/types and HTTP methods are retained.
     for form in _items(context.get("forms_found", []))[:500]:
