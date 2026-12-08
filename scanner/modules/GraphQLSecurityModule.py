@@ -23,6 +23,13 @@ class GraphQLSecurityModule(ScannerModule):
     PHASE = 4
 
     MAX_ENDPOINTS = 4
+    MAX_SCHEMA_TYPES = 120
+    MAX_SCHEMA_FIELDS = 500
+    MAX_SCHEMA_RESPONSE_BYTES = 220_000
+    SENSITIVE_SCHEMA_NAME = re.compile(
+        r"(?i)(?:password|passwd|secret|token|authorization|credential|cookie|session|"
+        r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf)"
+    )
     SQL_ERROR_SIGNS = re.compile(
         r'SQL syntax|syntax error|unterminated string|extractvalue|SQLSTATE|ORA-\d{5}|'
         r'psycopg2?|MySQLSyntax|sqlite3?\.', re.I)
@@ -64,9 +71,13 @@ class GraphQLSecurityModule(ScannerModule):
             "endpoints_confirmed": 0,
             "introspection_enabled": 0,
             "field_suggestion_leaks": 0,
+            "schema_types_discovered": 0,
+            "schema_fields_discovered": 0,
+            "schema_inventory": [],
             "batching_attempted": False,
             "mutation_attempted": False,
         }
+        schema_inventory = []
         for endpoint in endpoints[:self.MAX_ENDPOINTS]:
             if self.context.remaining_scan_seconds <= 0:
                 break
@@ -77,32 +88,84 @@ class GraphQLSecurityModule(ScannerModule):
 
             schema_query = (
                 "query ESSchemaSurfaceProbe { "
-                "__schema { queryType { name } types { name kind } } }"
+                "__schema { "
+                "queryType { name fields { name } } "
+                "mutationType { name } subscriptionType { name } "
+                "types { name kind fields { name } inputFields { name } } "
+                "} }"
             )
             response = self._post_query(endpoint, schema_query)
             if got_response(response) and response.status_code == 200:
                 body = str(response.text or "")
+                if len(body.encode("utf-8", errors="replace")) > self.MAX_SCHEMA_RESPONSE_BYTES:
+                    body = ""
                 try:
-                    data = json.loads(body)
+                    data = json.loads(body) if body else {}
                 except (TypeError, ValueError):
                     data = {}
                 graphql_data = data.get("data", {}) if isinstance(data, dict) else {}
                 schema = graphql_data.get("__schema") if isinstance(graphql_data, dict) else None
                 if isinstance(schema, dict) and isinstance(schema.get("types"), list):
                     summary["introspection_enabled"] += 1
+                    type_records = []
+                    field_count = 0
+                    for raw_type in schema.get("types", [])[:self.MAX_SCHEMA_TYPES]:
+                        if not isinstance(raw_type, dict):
+                            continue
+                        type_name = str(raw_type.get("name") or "")[:120]
+                        type_kind = str(raw_type.get("kind") or "")[:32]
+                        if not type_name or type_name.startswith("__"):
+                            continue
+                        fields = []
+                        for field_collection in ("fields", "inputFields"):
+                            for raw_field in (raw_type.get(field_collection) or [])[:100]:
+                                if not isinstance(raw_field, dict):
+                                    continue
+                                field_name = str(raw_field.get("name") or "")[:100]
+                                if (
+                                    not field_name
+                                    or field_name.startswith("__")
+                                    or self.SENSITIVE_SCHEMA_NAME.search(field_name)
+                                ):
+                                    continue
+                                if field_name not in fields and field_count < self.MAX_SCHEMA_FIELDS:
+                                    fields.append(field_name)
+                                    field_count += 1
+                        type_records.append({
+                            "name": type_name,
+                            "kind": type_kind,
+                            "fields": fields[:80],
+                        })
+                    root_types = {
+                        key: str((schema.get(key) or {}).get("name") or "")[:120]
+                        for key in ("queryType", "mutationType", "subscriptionType")
+                        if isinstance(schema.get(key), dict)
+                    }
+                    inventory_item = {
+                        "url": endpoint,
+                        "root_types": root_types,
+                        "types": type_records,
+                        "type_count": len(type_records),
+                        "field_count": field_count,
+                    }
+                    schema_inventory.append(inventory_item)
+                    summary["schema_types_discovered"] += len(type_records)
+                    summary["schema_fields_discovered"] += field_count
                     self._report(
                         endpoint,
                         name="GraphQL Schema Introspection Enabled",
                         severity="Info",
                         description=(
                             "The endpoint returned schema metadata to a read-only introspection query. "
-                            "This exposes API structure; it does not demonstrate unauthorized data access."
+                            "Type and non-sensitive field names were added to the application map; "
+                            "query variables and returned business data were not retained."
                         ),
                         remediation="Restrict schema introspection to authenticated development contexts where appropriate.",
                         evidence={
                             "url": endpoint,
                             "query_kind": "read_only_schema_metadata",
-                            "types_returned": len(schema.get("types", [])),
+                            "types_returned": len(type_records),
+                            "non_sensitive_fields_recorded": field_count,
                             "mutation_attempted": False,
                         },
                     )
@@ -129,6 +192,16 @@ class GraphQLSecurityModule(ScannerModule):
                     },
                 )
 
+        summary["schema_inventory"] = [
+            {
+                "url": item["url"],
+                "type_count": item["type_count"],
+                "field_count": item["field_count"],
+                "root_types": item["root_types"],
+            }
+            for item in schema_inventory
+        ]
+        self.context.set_shared_data("graphql_schema_inventory", schema_inventory)
         self.context.set_shared_data("graphql_adaptive_summary", summary)
         self.logger.info("Adaptive GraphQL summary: %s", summary)
 
