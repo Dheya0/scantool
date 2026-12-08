@@ -78,8 +78,8 @@ def test_partial_module_outcome_is_not_misreported_as_completed(monkeypatch):
     engine = _engine(monkeypatch)
 
     assert engine._execute_module(_PartialModule) == "partial"
-    assert engine._module_states["PartialModule"] == "partial"
-    assert "Optional analysis backend unavailable" in engine._module_state_details["PartialModule"]
+    assert engine._module_states["_PartialModule"] == "partial"
+    assert "Optional analysis backend unavailable" in engine._module_state_details["_PartialModule"]
     assert engine._module_failures == []
 
 
@@ -87,15 +87,15 @@ def test_optional_module_skip_reason_is_preserved(monkeypatch):
     engine = _engine(monkeypatch)
 
     assert engine._execute_module(_SkippedModule) == "skipped"
-    assert engine._module_states["SkippedModule"] == "skipped"
-    assert "Provider credentials" in engine._module_state_details["SkippedModule"]
+    assert engine._module_states["_SkippedModule"] == "skipped"
+    assert "Provider credentials" in engine._module_state_details["_SkippedModule"]
 
 
 def test_explicit_failure_outcome_marks_module_failed(monkeypatch):
     engine = _engine(monkeypatch)
 
     assert engine._execute_module(_FailedModule) == "failed"
-    assert engine._module_states["FailedModule"] == "failed"
+    assert engine._module_states["_FailedModule"] == "failed"
     assert engine._module_failures[0]["module"] == "_FailedModule"
 
 
@@ -103,7 +103,7 @@ def test_legacy_modules_returning_none_remain_compatible(monkeypatch):
     engine = _engine(monkeypatch)
 
     assert engine._execute_module(_NormalModule) == "completed"
-    assert engine._module_states["NormalModule"] == "completed"
+    assert engine._module_states["_NormalModule"] == "completed"
 
 
 def test_coverage_report_separates_rejected_skipped_and_unstarted_modules(monkeypatch):
