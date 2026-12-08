@@ -7,7 +7,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait, TimeoutError as FuturesTimeoutError
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
@@ -1169,11 +1169,23 @@ class EthicalSecurityScannerV7:
                 if memory.get("target_fingerprint") != current_fingerprint:
                     due_modules.append(module_name)
                     continue
+                # Honor the TTL selected for this scan, measured from the last
+                # actual execution. A cache hit never refreshes last_tested_at.
+                tested_at_value = memory.get("last_tested_at")
                 review_at = memory.get("next_review_at")
                 try:
-                    review_time = datetime.fromisoformat(review_at) if review_at else None
-                    if review_time is not None and review_time.tzinfo is None:
-                        review_time = review_time.replace(tzinfo=timezone.utc)
+                    tested_at = (
+                        datetime.fromisoformat(tested_at_value)
+                        if tested_at_value else None
+                    )
+                    if tested_at is not None and tested_at.tzinfo is None:
+                        tested_at = tested_at.replace(tzinfo=timezone.utc)
+                    if tested_at is not None:
+                        review_time = tested_at + timedelta(hours=cache_hours)
+                    else:
+                        review_time = datetime.fromisoformat(review_at) if review_at else None
+                        if review_time is not None and review_time.tzinfo is None:
+                            review_time = review_time.replace(tzinfo=timezone.utc)
                 except (TypeError, ValueError):
                     review_time = None
                 if review_time is None or review_time <= now:
