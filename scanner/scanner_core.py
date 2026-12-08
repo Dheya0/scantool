@@ -220,6 +220,24 @@ class EthicalSecurityScannerV7:
 
         # سياق الفحص والمراقبين
         self.context = ScanContext(self)
+        if self.options.get("critical_route_test"):
+            critical_inputs = self.options.get("critical_route_inputs", [])
+            if isinstance(critical_inputs, list):
+                target = urlparse(self.target_url)
+                scoped_forms = []
+                for form in critical_inputs[:25]:
+                    if not isinstance(form, dict) or not form.get("url"):
+                        continue
+                    parsed_form = urlparse(str(form.get("url") or ""))
+                    if (
+                        parsed_form.scheme == target.scheme
+                        and parsed_form.hostname == target.hostname
+                        and parsed_form.port == target.port
+                        and parsed_form.path == target.path
+                    ):
+                        scoped_forms.append(form)
+                if scoped_forms:
+                    self.context.set_shared_data("forms_found", scoped_forms)
         self.passive_instances = []
 
         # Cooperative lifecycle state. Only the orchestration thread finalizes;

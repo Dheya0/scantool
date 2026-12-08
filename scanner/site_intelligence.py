@@ -506,12 +506,52 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             name = str(field.get("name", ""))[:100]
             if not name or _SENSITIVE_NAME.search(name):
                 continue
-            fields.append({
+            field_record = {
                 "name": name,
                 "type": str(field.get("type", "unknown"))[:40],
                 "location": str(field.get("in", "body"))[:20],
-            })
+            }
+            raw_json_path = field.get("json_path")
+            if isinstance(raw_json_path, (list, tuple)) and 0 < len(raw_json_path) <= 16:
+                safe_json_path = []
+                valid_json_path = True
+                for part in raw_json_path:
+                    if isinstance(part, bool) or not isinstance(part, (str, int)):
+                        valid_json_path = False
+                        break
+                    part_text = str(part)
+                    if not part_text or len(part_text) > 100 or _SENSITIVE_NAME.search(part_text):
+                        valid_json_path = False
+                        break
+                    safe_json_path.append(part)
+                if valid_json_path:
+                    field_record["json_path"] = safe_json_path
+            fields.append(field_record)
         method = str(form.get("method", "GET")).upper()[:12]
+        operation = form.get("operation", {})
+        operation = operation if isinstance(operation, dict) else {}
+        operation_type = str(
+            form.get("operation_type")
+            or form.get("graphql_operation")
+            or operation.get("operation_type")
+            or operation.get("type")
+            or ""
+        ).strip().casefold()[:32]
+        explicit_read_only = (
+            form.get("read_only") is True
+            or form.get("x-read-only") is True
+            or operation.get("read_only") is True
+            or operation.get("x-read-only") is True
+            or operation_type in {"query", "read", "read_only", "readonly"}
+        )
+        raw_content_type = str(form.get("content_type") or "").casefold()
+        raw_body_content_type = str(form.get("body_content_type") or "")[:100]
+        if "json" in raw_content_type or "json" in raw_body_content_type.casefold():
+            content_kind = "json"
+        elif "xml" in raw_content_type or "xml" in raw_body_content_type.casefold():
+            content_kind = "xml"
+        else:
+            content_kind = "form"
         risk = _classify_route_risk(safe["path"], method)
         endpoint_key = endpoint_nodes.get(safe["locator"])
         if not endpoint_key:
@@ -534,6 +574,11 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "method": method,
             "field_count": len(fields),
             "fields": fields,
+            "content_type": content_kind,
+            "body_content_type": raw_body_content_type,
+            "operation_type": operation_type,
+            "operation_id": str(form.get("operation_id") or operation.get("operationId") or "")[:120],
+            "read_only": bool(explicit_read_only),
             "source": str(form.get("source", ""))[:40],
             **risk,
         })

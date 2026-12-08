@@ -692,7 +692,7 @@ def critical_route_active_test_route(profile_id):
             "max_cpu_seconds": 180,
             "max_memory_mb": 256,
             "scope_domains": selected["host"],
-            "scope_paths": [selected["path"]],
+            "scope_paths": [selected["request_path"]],
             "site_intelligence_enabled": False,
             "modules": [
                 "UniversalCrawlerModule",
@@ -719,6 +719,7 @@ def critical_route_active_test_route(profile_id):
         options["require_explicit_read_only_post"] = True
         options["critical_route_parent_scan_id"] = source_scan.id
         options["critical_route_asset_key"] = route_key
+        options["critical_route_inputs"] = selected["observed_forms"]
 
         child_scan = Scan(
             id=scan_id,

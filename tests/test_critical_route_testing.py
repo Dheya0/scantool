@@ -60,6 +60,72 @@ def test_critical_route_validation_rejects_out_of_inventory_targets(candidate):
         )
 
 
+def test_critical_route_rejects_real_query_values_and_accepts_only_synthetic_values():
+    graph = graph_fixture()
+    with pytest.raises(CriticalRouteTestError, match="synthetic value"):
+        validate_critical_route_test_target(
+            graph,
+            "https://app.example.test/",
+            "critical-route-key",
+            "https://app.example.test/admin/users?search=alice",
+        )
+
+
+def test_critical_route_request_path_retains_exact_concrete_id_for_network_scope():
+    graph = graph_fixture()
+    graph["nodes"][1]["locator"] = "https://app.example.test/admin/users/{id}"
+    selected = validate_critical_route_test_target(
+        graph,
+        "https://app.example.test/",
+        "critical-route-key",
+        "https://app.example.test/admin/users/12345678?search=ESSCAN_TEST",
+    )
+    assert selected["path"] == "/admin/users/{id}"
+    assert selected["request_path"] == "/admin/users/12345678"
+
+
+def test_critical_route_exports_only_synthetic_observed_form_fields():
+    graph = graph_fixture()
+    form_locator = "https://app.example.test/admin/users|POST|formhash"
+    graph["nodes"].append({
+        "type": "form",
+        "key": "admin-users-form",
+        "locator": form_locator,
+        "attributes": {
+            "method": "POST",
+            "field_count": 3,
+            "fields": [
+                {"name": "search", "type": "string", "location": "body"},
+                {"name": "page", "type": "integer", "location": "body"},
+                {"name": "session_token", "type": "string", "location": "body"},
+            ],
+            "content_type": "json",
+            "body_content_type": "application/json",
+            "operation_type": "query",
+            "read_only": True,
+            "operation_id": "searchUsers",
+        },
+    })
+    selected = validate_critical_route_test_target(
+        graph,
+        "https://app.example.test/",
+        "critical-route-key",
+        "https://app.example.test/admin/users?search=ESSCAN_TEST",
+    )
+    assert len(selected["observed_forms"]) == 1
+    form = selected["observed_forms"][0]
+    assert form["method"] == "post"
+    assert form["read_only"] is True
+    assert form["source"] == "critical_route_inventory"
+    assert form["inputs"] == [
+        {"name": "search", "type": "string", "in": "body", "value": "ESSCAN_TEST"},
+        {"name": "page", "type": "integer", "in": "body", "value": 1},
+    ]
+    assert form["body_template"] == {"search": "ESSCAN_TEST", "page": 1}
+    assert "session_token" not in repr(form)
+    assert "alice" not in repr(form)
+
+
 def test_state_changing_routes_cannot_be_active_tested():
     graph = graph_fixture()
     graph["nodes"][1]["attributes"]["route_risk_categories"].append("state_changing_action")

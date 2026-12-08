@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .site_intelligence import sanitise_url
 
@@ -111,16 +111,39 @@ def validate_critical_route_test_target(
             "The entered URL does not match the selected inventoried route, host, scheme, and port."
         )
 
+    # Forms are looked up by their sanitized endpoint locator, not by raw request bodies.
+    form_nodes = [
+        item for item in graph.get("nodes", [])
+        if isinstance(item, dict)
+        and item.get("type") == "form"
+        and str(item.get("locator") or "").startswith(selected_locator + "|")
+    ][:25]
+    observed_query_names = set()
+    for form_node in form_nodes:
+        form_attributes = form_node.get("attributes", {})
+        if not isinstance(form_attributes, dict):
+            continue
+        for field in form_attributes.get("fields", []) or []:
+            if isinstance(field, dict) and str(field.get("location") or "").casefold() == "query":
+                name = str(field.get("name") or "")
+                if name:
+                    observed_query_names.add(name)
+
     allowed_query_names = {
         str(item) for item in attributes.get("query_parameter_names", [])
         if isinstance(item, str) and item
-    }
-    submitted_query_names = {
-        key for key, _value in parse_qsl(parsed.query, keep_blank_values=True)
-    }
+    } | observed_query_names
+    submitted_items = parse_qsl(parsed.query, keep_blank_values=True)
+    submitted_query_names = {key for key, _value in submitted_items}
     if submitted_query_names - allowed_query_names:
         raise CriticalRouteTestError(
-            "Only query parameter names already observed for this route may be tested."
+            "Only query parameter names already observed for this route or its forms may be tested."
+        )
+    if len(submitted_items) != len(submitted_query_names):
+        raise CriticalRouteTestError("Duplicate query parameter names are not accepted in active tests.")
+    if any(value != "ESSCAN_TEST" for _key, value in submitted_items):
+        raise CriticalRouteTestError(
+            "Use only the synthetic value ESSCAN_TEST in query parameters; real user or customer data is not accepted."
         )
     if any(
         token in key.casefold()
@@ -129,12 +152,119 @@ def validate_critical_route_test_target(
     ):
         raise CriticalRouteTestError("Sensitive query parameters cannot be included in active tests.")
 
+    def synthetic_value(field_type):
+        field_type = str(field_type or "").casefold()
+        if field_type in {"integer", "int", "number", "decimal", "float"}:
+            return 1
+        if field_type in {"boolean", "bool", "checkbox"}:
+            return False
+        if field_type in {"array", "list"}:
+            return []
+        if field_type in {"object", "dict", "json"}:
+            return {}
+        return "ESSCAN_TEST"
+
+    def set_nested(body, path, value):
+        current = body
+        for index, part in enumerate(path[:-1]):
+            next_part = path[index + 1]
+            if isinstance(current, list):
+                position = int(part)
+                while len(current) <= position:
+                    current.append(None)
+                if current[position] is None:
+                    current[position] = [] if isinstance(next_part, int) else {}
+                current = current[position]
+            else:
+                key = str(part)
+                if key not in current or not isinstance(current[key], (dict, list)):
+                    current[key] = [] if isinstance(next_part, int) else {}
+                current = current[key]
+        leaf = path[-1]
+        if isinstance(current, list):
+            position = int(leaf)
+            while len(current) <= position:
+                current.append(None)
+            current[position] = value
+        else:
+            current[str(leaf)] = value
+
+    observed_forms = []
+    for form_node in form_nodes:
+        form_attributes = form_node.get("attributes", {})
+        if not isinstance(form_attributes, dict):
+            continue
+        method = str(form_attributes.get("method") or "GET").upper()
+        if method not in {"GET", "POST"}:
+            continue
+        content_kind = str(form_attributes.get("content_type") or "form").casefold()
+        if content_kind not in {"form", "json"}:
+            continue
+        inputs = []
+        body_template = {}
+        query_pairs = list(submitted_items)
+        for field in (form_attributes.get("fields", []) or [])[:50]:
+            if not isinstance(field, dict):
+                continue
+            name = str(field.get("name") or "")
+            location = str(field.get("location") or "body").casefold()
+            field_type = str(field.get("type") or "string")[:40]
+            if not name or location not in {"query", "body"}:
+                continue
+            value = synthetic_value(field_type)
+            input_field = {
+                "name": name,
+                "type": field_type,
+                "in": location,
+                "value": value,
+            }
+            json_path = field.get("json_path")
+            if isinstance(json_path, list) and json_path:
+                input_field["json_path"] = json_path[:16]
+            inputs.append(input_field)
+            if location == "query":
+                if name not in {key for key, _value in query_pairs}:
+                    query_pairs.append((name, "ESSCAN_TEST"))
+            elif content_kind == "json":
+                path = json_path if isinstance(json_path, list) and json_path else [name]
+                set_nested(body_template, path, value)
+
+        if not inputs:
+            continue
+        form_query = urlencode(query_pairs, doseq=True)
+        form_url = urlunsplit((
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            form_query,
+            "",
+        ))
+        operation_type = str(form_attributes.get("operation_type") or "").casefold()
+        explicit_read_only = (
+            form_attributes.get("read_only") is True
+            or operation_type in {"query", "read", "read_only", "readonly"}
+        )
+        observed_forms.append({
+            "url": form_url,
+            "method": method.lower(),
+            "inputs": inputs,
+            "content_type": content_kind,
+            "body_content_type": str(form_attributes.get("body_content_type") or ""),
+            "body_template": body_template,
+            "operation_type": operation_type,
+            "read_only": explicit_read_only,
+            "operation_id": str(form_attributes.get("operation_id") or "")[:120],
+            "source": "critical_route_inventory",
+        })
+
     return {
         "node": node,
         "locator": selected_locator,
         "host": safe["host"],
         "path": safe["path"],
-        "query_parameter_names": sorted(submitted_query_names),
+        "request_path": parsed.path or "/",
+        "query_parameter_names": sorted(submitted_query_names | observed_query_names),
+        "observed_forms": observed_forms,
         "route_risk": attributes.get("route_risk"),
         "route_risk_categories": sorted(categories),
         "active_test_policy": attributes.get("active_test_policy"),
