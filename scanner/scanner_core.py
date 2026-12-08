@@ -1037,7 +1037,7 @@ class EthicalSecurityScannerV7:
             "changed_assets": 0,
             "cached_modules": [],
             "modules_due": [],
-            "cache_hours": int(self.options.get("site_scan_cache_hours", 24) or 24),
+            "cache_hours": self.options.get("site_scan_cache_hours", 24),
             "reason": "No prior completed site profile is available.",
         }
         if not self.options.get("site_intelligence_enabled", True):
