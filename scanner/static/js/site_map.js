@@ -24,11 +24,11 @@
     const status = document.getElementById("map-render-status");
 
     const columns = {
-        site: 0, host: 1,
-        route: 2, api_endpoint: 2, websocket_endpoint: 2, event_stream: 2,
-        form: 3, workflow: 3,
-        technology: 4, protocol: 4,
-        finding: 5
+        site: 0, host: 1, route_group: 2,
+        route: 3, api_endpoint: 3, websocket_endpoint: 3, event_stream: 3,
+        form: 4, workflow: 4,
+        technology: 5, protocol: 5,
+        finding: 6
     };
     const colors = {
         site: "#7887ff", host: "#7887ff",
@@ -39,8 +39,8 @@
         finding: "#f08a68"
     };
     const svgNS = "http://www.w3.org/2000/svg";
-    const width = 1500;
-    const columnX = [95, 345, 625, 900, 1170, 1400];
+    const width = 1700;
+    const columnX = [80, 300, 525, 770, 1020, 1300, 1590];
     let transform = { x: 0, y: 0, scale: 1 };
     let selectedId = "";
     let drag = null;
@@ -151,7 +151,7 @@
         viewport.appendChild(defs);
 
         const labels = [
-            "النطاق", "المضيفون", "المسارات والخدمات",
+            "النطاق", "المضيفون", "مجموعات المسارات", "المسارات والخدمات",
             "النماذج وسير العمل", "التقنيات والبروتوكولات", "النتائج"
         ];
         labels.forEach((label, index) => {
