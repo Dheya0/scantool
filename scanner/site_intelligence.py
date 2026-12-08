@@ -431,10 +431,23 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     node_list = sorted(nodes.values(), key=lambda item: (item["type"], item["label"].casefold()))
     edge_list = sorted(edges.values(), key=lambda item: (item["type"], item["source"], item["target"]))
+    # Finding nodes are observations produced by testing, not part of the
+    # application's structural surface. Excluding them keeps a stable target
+    # fingerprint across scans when the topology itself has not changed.
+    surface_nodes = [item for item in node_list if item["type"] != "finding"]
+    surface_keys = {item["key"] for item in surface_nodes}
+    surface_edges = [
+        item for item in edge_list
+        if item["source_key"] in surface_keys and item["target_key"] in surface_keys
+    ]
     graph_fingerprint = _hash({
         "version": _GRAPH_VERSION,
-        "nodes": [(item["key"], item["fingerprint"]) for item in node_list],
-        "edges": [item["key"] for item in edge_list],
+        "nodes": [(item["key"], item["fingerprint"]) for item in surface_nodes],
+        "edges": [item["key"] for item in surface_edges],
+    })
+    full_graph_fingerprint = _hash({
+        "surface": graph_fingerprint,
+        "finding_nodes": [(item["key"], item["fingerprint"]) for item in node_list if item["type"] == "finding"],
     })
     counts = {}
     for item in node_list:
@@ -443,6 +456,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         "version": _GRAPH_VERSION,
         "origin": origin,
         "fingerprint": graph_fingerprint,
+        "full_fingerprint": full_graph_fingerprint,
         "nodes": node_list,
         "edges": edge_list,
         "summary": {
@@ -508,6 +522,15 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
         "previous_graph_fingerprint": profile.graph_fingerprint,
         "previous_graph_summary": (graph.get("summary", {}) if isinstance(graph, dict) else {}),
         "due_modules": due_modules,
+        "module_memories": {
+            item.module_name: {
+                "result_state": item.result_state,
+                "target_fingerprint": item.target_fingerprint,
+                "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None,
+            }
+            for item in memories
+            if item.memory_type == "module_execution" and item.module_name
+        },
         "known_finding_count": len(finding_memories),
         "asset_fingerprints": {item.asset_key: item.fingerprint for item in assets},
         "strategy": "delta_discovery_and_due_revalidation",
@@ -652,6 +675,15 @@ def persist_site_intelligence(
         module_name = str(module_name)[:96]
         state = str(state)[:32]
         memory_key = _hash(f"module_execution|{module_name}")
+        # A cached module was not executed. Preserve its last real result and
+        # expiry rather than extending the cache window on every cache hit.
+        if state == "cached":
+            continue
+        try:
+            cache_hours = int((options or {}).get("site_scan_cache_hours", 24))
+        except (TypeError, ValueError):
+            cache_hours = 24
+        cache_hours = max(1, min(cache_hours, 168))
         _upsert_memory(profile.id, scan_id, memory_key, {
             "memory_type": "module_execution",
             "module_name": module_name,
@@ -659,7 +691,7 @@ def persist_site_intelligence(
             "result_state": state,
             "target_fingerprint": graph["fingerprint"],
             "evidence_fingerprint": "",
-            "next_review_at": now + timedelta(days=7),
+            "next_review_at": now + timedelta(hours=cache_hours),
             "metadata_json": _json({"scope": "site_level", "state": state}),
         })
 
