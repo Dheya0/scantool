@@ -95,6 +95,21 @@ def test_profile_identity_is_stable_but_tenant_and_scope_isolated():
     assert first["profile_key"] != broader_scope["profile_key"]
 
 
+def test_profile_identity_normalizes_comma_and_whitespace_separated_port_scopes():
+    list_scope = site_profile_identity(
+        12, "https://app.example.test/", {"scope_ports": [8443, 9443]}
+    )
+    string_scope = site_profile_identity(
+        12, "https://app.example.test/", {"scope_ports": "8443 9443"}
+    )
+    mixed_scope = site_profile_identity(
+        12, "https://app.example.test/", {"scope_ports": "8443, 9443"}
+    )
+
+    assert list_scope["profile_key"] == string_scope["profile_key"]
+    assert list_scope["profile_key"] == mixed_scope["profile_key"]
+
+
 def test_graph_builder_maps_routes_protocols_workflows_and_findings_without_secrets():
     graph = build_application_graph(
         "https://app.example.test/",
