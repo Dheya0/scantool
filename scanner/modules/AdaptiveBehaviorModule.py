@@ -264,29 +264,28 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _is_read_only_post(cls, point):
-        """Only treat POST as a probe channel when its route expresses read/query semantics."""
-        parsed = urlparse(str(point.get("url", "")))
-        tokens = {
-            token.casefold()
-            for token in re.split(r"[/_.\\-]+", parsed.path or "")
-            if token
-        }
-        if tokens.intersection(cls._STATEFUL_ROUTE_PARTS):
-            return False
+        """Allow POST probes only when the operation contract explicitly says read-only.
+
+        Route names such as /search or /preview are not proof that a POST is
+        side-effect free. Explicit mutating operation metadata always wins.
+        """
         context = point.get("context", {}) or {}
         operation_type = str(
             context.get("operation_type") or context.get("graphql_operation") or ""
         ).strip().casefold()
-        if operation_type in {"mutation", "subscription", "write", "stateful", "action"}:
+        operation_kind = operation_type.split(None, 1)[0].rstrip(":") if operation_type else ""
+
+        if operation_kind in {"mutation", "subscription", "write", "stateful", "action"}:
             return False
-        explicitly_read_only = (
+
+        explicit_read_only = (
             context.get("read_only") is True
-            or operation_type in {"query", "read", "read_only", "readonly"}
+            or context.get("x-read-only") is True
         )
-        return bool(tokens.intersection({
-            "graphql", "search", "query", "filter", "lookup", "preview",
-            "validate", "calculate", "autocomplete", "suggest",
-        }) or explicitly_read_only)
+        read_only_operation = operation_kind in {
+            "query", "read", "read_only", "readonly",
+        }
+        return bool(explicit_read_only or read_only_operation)
 
     @classmethod
     def _is_high_risk_route(cls, url, parameter):

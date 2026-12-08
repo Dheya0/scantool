@@ -146,6 +146,28 @@ def test_graph_builder_maps_routes_protocols_workflows_and_findings_without_secr
     assert graph["summary"]["node_count"] == len(graph["nodes"])
     assert graph["summary"]["edge_count"] == len(graph["edges"])
 
+def test_graph_builder_marks_node_and_edge_truncation(monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+
+    monkeypatch.setattr(site_intelligence, "_MAX_NODES", 2)
+    node_limited = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": _scan_context(), "vulnerabilities": []},
+    )
+    assert node_limited["completeness"]["complete"] is False
+    assert node_limited["completeness"]["omitted"]["nodes_omitted"] > 0
+
+    monkeypatch.setattr(site_intelligence, "_MAX_NODES", 1800)
+    monkeypatch.setattr(site_intelligence, "_MAX_EDGES", 0)
+    edge_limited = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": _scan_context(), "vulnerabilities": []},
+    )
+    assert edge_limited["completeness"]["complete"] is False
+    assert edge_limited["completeness"]["omitted"]["edges_omitted"] > 0
+
 
 def _database_app(tmp_path):
     app = Flask("site-intelligence-tests")
@@ -254,6 +276,76 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         assert historical[0]["attributes"]["historical"] is True
         assert historical[0]["attributes"]["revalidation_state"] == "not_retested"
         assert owned["memory_summary"]["historical_findings_not_retested"] == 1
+
+def test_incomplete_graph_does_not_replace_last_complete_site_profile(tmp_path, monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-truncation-owner",
+            email="site-truncation-owner@example.test",
+            password_hash="test-only",
+        )
+        db.session.add(user)
+        db.session.flush()
+
+        first_scan = Scan(
+            id="site-truncation-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(first_scan)
+        db.session.commit()
+        first = persist_site_intelligence(
+            first_scan.id,
+            first_scan.target_url,
+            {},
+            {
+                "context": _scan_context(),
+                "scan_coverage": {"module_states": {"SQLInjectionModuleV5": "completed"}},
+                "scan_stats": {"status": "completed"},
+                "vulnerabilities": [],
+            },
+        )
+        assert first["persisted"] is True
+        profile_before = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
+        original_fingerprint = profile_before.graph_fingerprint
+        original_graph_json = profile_before.graph_json
+        original_scan_id = profile_before.last_scan_id
+
+        second_scan = Scan(
+            id="site-truncation-scan-2",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(second_scan)
+        db.session.commit()
+
+        monkeypatch.setattr(site_intelligence, "_MAX_NODES", 2)
+        rejected = persist_site_intelligence(
+            second_scan.id,
+            second_scan.target_url,
+            {},
+            {
+                "context": _scan_context(),
+                "scan_coverage": {"module_states": {"SQLInjectionModuleV5": "completed"}},
+                "scan_stats": {"status": "completed"},
+                "vulnerabilities": [],
+            },
+        )
+
+        db.session.expire_all()
+        profile_after = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
+        assert rejected["persisted"] is False
+        assert rejected["reason"] == "graph_incomplete"
+        assert profile_after.scan_count == 1
+        assert profile_after.graph_fingerprint == original_fingerprint
+        assert profile_after.graph_json == original_graph_json
+        assert profile_after.last_scan_id == original_scan_id
 
 
 def test_structural_fingerprint_is_independent_of_finding_history():

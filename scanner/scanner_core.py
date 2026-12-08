@@ -1094,6 +1094,24 @@ class EthicalSecurityScannerV7:
             store_plan()
             return plan
 
+        graph_completeness = graph.get("completeness", {})
+        if (
+            isinstance(graph_completeness, dict)
+            and graph_completeness.get("complete") is False
+        ):
+            plan.update({
+                "mode": "graph_incomplete_full_scan",
+                "surface_changed": True,
+                "reason": (
+                    "The current application graph reached a node or edge limit; "
+                    "no prior module result may be reused from an incomplete surface."
+                ),
+                "graph_completeness": graph_completeness,
+            })
+            self.results.setdefault("site_intelligence", {})["delta_plan"] = plan
+            store_plan()
+            return plan
+
         current_fingerprint = graph.get("fingerprint", "")
         previous_fingerprint = str(baseline.get("previous_graph_fingerprint") or "")
         same_surface = bool(

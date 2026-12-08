@@ -20,7 +20,8 @@ This is response-behavior analysis, not a general-purpose proof engine. It can s
 
 - Automatic discovery is enabled by default when a scan has selected modules. Set adaptive_discovery to false to disable it.
 - GET, HEAD, and OPTIONS are the default method set.
-- POST, PUT, PATCH, and DELETE are not probed by this module unless behavioral_allow_stateful_methods is explicitly enabled. The optional behavioral_allowed_methods list narrows or expands that explicit set.
+- POST is considered only when API/operation metadata explicitly marks it read-only (`read_only`, `x-read-only`, or a read/query operation type). A route name such as `/search` or `/preview` is never sufficient evidence by itself.
+- Mutating operation types such as mutation, subscription, write, stateful, or action are rejected even when a conflicting read-only flag is present. PUT, PATCH, and DELETE are not automatically probed by this module.
 - Cookie inputs and parameter names that indicate credentials, secrets, tokens, or session state are skipped.
 - The module tests at most 30 input points and sends at most 120 requests per scan.
 - Every request uses the scanner's central scope, egress, rate, timeout, and network-operation controls.

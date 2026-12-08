@@ -18,7 +18,7 @@ from . import db
 from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
 
 
-_GRAPH_VERSION = 2
+_GRAPH_VERSION = 3
 _MAX_NODES = 1800
 _MAX_EDGES = 3600
 _SENSITIVE_NAME = re.compile(
@@ -268,24 +268,31 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     nodes = {}
     edges = {}
+    graph_limits = {
+        "nodes_omitted": 0,
+        "edges_omitted": 0,
+        "edges_missing_endpoint": 0,
+    }
 
     def add_node(asset_type, locator, label, attributes=None):
-        if len(nodes) >= _MAX_NODES:
-            return None
         safe_attributes = attributes if isinstance(attributes, dict) else {}
         identity = f"{asset_type}|{locator}"
         key = _hash(identity)
         fingerprint = _hash({"type": asset_type, "locator": locator, "attributes": safe_attributes})
         existing = nodes.get(key)
         if existing:
-            if isinstance(safe_attributes, dict):
-                existing["attributes"].update(safe_attributes)
-                existing["fingerprint"] = _hash({
-                    "type": existing["type"],
-                    "locator": existing["locator"],
-                    "attributes": existing["attributes"],
-                })
+            existing["attributes"].update(safe_attributes)
+            existing["fingerprint"] = _hash({
+                "type": existing["type"],
+                "locator": existing["locator"],
+                "attributes": existing["attributes"],
+            })
             return key
+
+        if len(nodes) >= _MAX_NODES:
+            graph_limits["nodes_omitted"] += 1
+            return None
+
         nodes[key] = {
             "id": key[:16],
             "key": key,
@@ -298,10 +305,18 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         return key
 
     def add_edge(source, target, relation_type, attributes=None):
-        if not source or not target or source == target or len(edges) >= _MAX_EDGES:
+        if source is None or target is None:
+            graph_limits["edges_missing_endpoint"] += 1
+            return
+        if not source or not target or source == target:
             return
         identity = f"{source}|{relation_type}|{target}"
         key = _hash(identity)
+        if key in edges:
+            return
+        if len(edges) >= _MAX_EDGES:
+            graph_limits["edges_omitted"] += 1
+            return
         edges[key] = {
             "id": key[:16],
             "key": key,
@@ -808,6 +823,14 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         "full_fingerprint": full_graph_fingerprint,
         "nodes": node_list,
         "edges": edge_list,
+        "completeness": {
+            "complete": not any(graph_limits.values()),
+            "limits": {
+                "max_nodes": int(_MAX_NODES),
+                "max_edges": int(_MAX_EDGES),
+            },
+            "omitted": dict(graph_limits),
+        },
         "summary": {
             "node_count": len(node_list),
             "edge_count": len(edge_list),
@@ -949,6 +972,15 @@ def persist_site_intelligence(
     owner_id = int(scan.user_id)
     identity = site_profile_identity(owner_id, target_url, options or {})
     graph = build_application_graph(target_url, options or {}, results)
+    graph_completeness = graph.get("completeness", {})
+    if isinstance(graph_completeness, dict) and graph_completeness.get("complete") is False:
+        return {
+            "persisted": False,
+            "reason": "graph_incomplete",
+            "graph_summary": graph.get("summary", {}),
+            "graph_fingerprint": graph.get("fingerprint", ""),
+            "completeness": graph_completeness,
+        }
     profile_query = select(SiteProfile).where(
         SiteProfile.owner_id == owner_id,
         SiteProfile.profile_key == identity["profile_key"],
