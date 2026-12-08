@@ -85,3 +85,87 @@ def test_graphql_candidates_are_deduplicated_across_browser_and_js_discovery():
     candidates = module._collect_candidate_endpoints()
 
     assert candidates.count("https://app.example.test/api/execute") == 1
+
+
+def test_read_only_introspection_records_bounded_non_sensitive_schema_metadata():
+    import json
+
+    class Response:
+        status_code = 200
+        headers = {"Content-Type": "application/json"}
+
+        def __init__(self, body):
+            self.text = json.dumps(body)
+
+    class Context:
+        remaining_scan_seconds = 60
+        options = {"assessment_mode": "adaptive"}
+
+        def __init__(self):
+            self.shared = {}
+            self.findings = []
+
+        def get_shared_data(self, key, default=None):
+            return self.shared.get(key, default)
+
+        def set_shared_data(self, key, value):
+            self.shared[key] = value
+
+        def add_vulnerability(self, **finding):
+            self.findings.append(finding)
+
+    context = Context()
+    module = GraphQLSecurityModule.__new__(GraphQLSecurityModule)
+    module.context = context
+    module.logger = logging.getLogger("graphql-schema-inventory-test")
+    module._collect_candidate_endpoints = lambda: ["https://app.example.test/api/execute"]
+
+    schema_body = {
+        "data": {
+            "__schema": {
+                "queryType": {"name": "Query"},
+                "mutationType": {"name": "Mutation"},
+                "subscriptionType": {"name": "Subscription"},
+                "types": [
+                    {
+                        "name": "Query", "kind": "OBJECT",
+                        "fields": [{"name": "getAccount"}, {"name": "searchAccounts"}],
+                    },
+                    {
+                        "name": "Account", "kind": "OBJECT",
+                        "fields": [
+                            {"name": "id"},
+                            {"name": "displayName"},
+                            {"name": "passwordHash"},
+                        ],
+                    },
+                    {"name": "String", "kind": "SCALAR", "fields": None},
+                ],
+            }
+        }
+    }
+
+    def fake_post(endpoint, query):
+        if "__typename" in query:
+            return Response({"data": {"__typename": "Query"}})
+        if "__schema" in query:
+            return Response(schema_body)
+        return Response({"errors": [{"message": "Unknown field"}]})
+
+    module._post_query = fake_post
+    module._run_adaptive_read_only_checks()
+
+    inventory = context.shared["graphql_schema_inventory"]
+    assert len(inventory) == 1
+    record = inventory[0]
+    assert record["root_types"] == {
+        "queryType": "Query",
+        "mutationType": "Mutation",
+        "subscriptionType": "Subscription",
+    }
+    account = next(item for item in record["types"] if item["name"] == "Account")
+    assert account["fields"] == ["id", "displayName"]
+    serialized = json.dumps(inventory, ensure_ascii=False)
+    assert "passwordHash" not in serialized
+    assert "schema_query" not in serialized
+    assert context.shared["graphql_adaptive_summary"]["schema_fields_discovered"] >= 4
