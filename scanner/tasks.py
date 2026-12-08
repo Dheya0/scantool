@@ -165,8 +165,6 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
     options = options if isinstance(options, dict) else {}
     parent_scan_id = str(options.get("critical_route_parent_scan_id") or "")
     route_asset_key = str(options.get("critical_route_asset_key") or "")
-    if not parent_scan_id or not route_asset_key:
-        return False
 
     terminal_status = str(status or "").casefold()
     if terminal_status not in {"completed", "error", "aborted"}:
@@ -178,12 +176,23 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
     try:
         with app.app_context():
             child = scanner.db.session.get(Scan, str(child_scan_id))
+            if child is None:
+                return False
+            try:
+                child_results = json.loads(child.results or "{}")
+            except (json.JSONDecodeError, TypeError):
+                child_results = {}
+            if not isinstance(child_results, dict):
+                child_results = {}
+            consent_metadata = child_results.get("critical_route_test", {})
+            if not isinstance(consent_metadata, dict):
+                consent_metadata = {}
+            parent_scan_id = parent_scan_id or str(consent_metadata.get("parent_scan_id") or "")
+            route_asset_key = route_asset_key or str(consent_metadata.get("route_asset_key") or "")
+            if not parent_scan_id or not route_asset_key:
+                return False
             parent = scanner.db.session.get(Scan, parent_scan_id)
-            if (
-                child is None
-                or parent is None
-                or int(child.user_id) != int(parent.user_id)
-            ):
+            if parent is None or int(child.user_id) != int(parent.user_id):
                 return False
 
             try:
@@ -208,12 +217,6 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
             if entry is None:
                 return False
 
-            try:
-                child_results = json.loads(child.results or "{}")
-            except (json.JSONDecodeError, TypeError):
-                child_results = {}
-            if not isinstance(child_results, dict):
-                child_results = {}
             stats = child_results.get("scan_stats", {})
             if not isinstance(stats, dict):
                 stats = {}

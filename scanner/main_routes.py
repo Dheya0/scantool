@@ -500,16 +500,38 @@ def abort_scan_route(scan_id):
     try:
         cancelled_before_start = cancel_queued_scan(scan_id)
         if cancelled_before_start:
+            try:
+                previous_results = json.loads(scan.results or "{}")
+            except (json.JSONDecodeError, TypeError):
+                previous_results = {}
+            consent_metadata = (
+                previous_results.get("critical_route_test")
+                if isinstance(previous_results, dict) else None
+            )
             scan.status = 'aborted'
-            scan.results = json.dumps({
+            aborted_results = {
                 'scan_id': scan_id,
                 'target': scan.target_url,
                 'scan_time': datetime.now(timezone.utc).isoformat(),
                 'vulnerabilities': [],
                 'risk_score': 0,
                 'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
-            })
+            }
+            if isinstance(consent_metadata, dict):
+                aborted_results["critical_route_test"] = consent_metadata
+            scan.results = json.dumps(aborted_results, ensure_ascii=False)
             db.session.commit()
+            if isinstance(consent_metadata, dict):
+                from .tasks import _update_critical_route_audit
+                _update_critical_route_audit(
+                    current_app._get_current_object(),
+                    scan_id,
+                    {
+                        "critical_route_parent_scan_id": consent_metadata.get("parent_scan_id"),
+                        "critical_route_asset_key": consent_metadata.get("route_asset_key"),
+                    },
+                    "aborted",
+                )
             redis_client.hset(f"scan:{scan_id}", "status", "aborted")
             redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Cancelled before worker start.")
             redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
@@ -726,6 +748,14 @@ def critical_route_active_test_route(profile_id):
             target_url=target_url,
             user_id=current_user.id,
             status="queued",
+            results=json.dumps({
+                "scan_id": scan_id,
+                "target": target_url,
+                "critical_route_test": {
+                    "parent_scan_id": source_scan.id,
+                    "route_asset_key": route_key,
+                },
+            }, ensure_ascii=False),
         )
         audit_entry = {
             "scan_id": scan_id,
@@ -763,6 +793,8 @@ def critical_route_active_test_route(profile_id):
         except ScanQueueError:
             child_scan.status = "error"
             audit_entry["status"] = "queue_failed"
+            audit_entry["completed_at"] = datetime.now(timezone.utc).isoformat()
+            source_scan.results = json.dumps(source_results, ensure_ascii=False)
             db.session.commit()
             flash("تم تسجيل الموافقة، لكن تعذر إدراج الاختبار في الطابور. لم تُرسل طلبات إلى الموقع.", "danger")
             return redirect(url_for("main.site_map_route", profile_id=profile_id))
