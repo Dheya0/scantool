@@ -1325,6 +1325,7 @@ class EthicalSecurityScannerV7:
             states = dict(getattr(self, "_module_states", {}) or {})
             details = dict(getattr(self, "_module_state_details", {}) or {})
         scheduled = list(dict.fromkeys(plan.get("scheduled_modules", []) or []))
+        scheduled_set = set(scheduled)
         unstarted = [name for name in scheduled if name not in states]
         counts = {
             "scheduled": len(scheduled),
@@ -1342,26 +1343,68 @@ class EthicalSecurityScannerV7:
         for name, state in states.items():
             if state in {"partial", "skipped", "failed", "timed_out"}:
                 gaps.append({
+                    "category": "module_execution",
                     "name": name,
                     "reason": f"module_{state}",
                     "detail": details.get(name, ""),
                 })
         for name in unstarted:
             gaps.append({
+                "category": "module_execution",
                 "name": name,
                 "reason": "not_started_before_scan_termination",
             })
+
+        routing = {}
+        context = getattr(self, "context", None)
+        get_shared_data = getattr(context, "get_shared_data", None)
+        if callable(get_shared_data):
+            candidate = get_shared_data("surface_routing_plan", {})
+            routing = candidate if isinstance(candidate, dict) else {}
+        protocol_gaps = []
+        for item in routing.get("coverage_gaps", []) or []:
+            if isinstance(item, dict):
+                gap = dict(item)
+                gap["category"] = "protocol_coverage"
+                protocol_gaps.append(gap)
+                gaps.append(gap)
+
+        surface_route_gaps = []
+        for route in routing.get("routes", []) or []:
+            if not isinstance(route, dict):
+                continue
+            recommended = [
+                str(name) for name in route.get("recommended_modules", []) or []
+                if str(name)
+            ]
+            missing = [name for name in recommended if name not in scheduled_set]
+            if missing:
+                gap = {
+                    "category": "surface_route",
+                    "surface": str(route.get("surface", "unknown")),
+                    "reason": "recommended_modules_not_scheduled",
+                    "missing_modules": missing,
+                    "execution_policy": str(route.get("execution_policy", "")),
+                }
+                surface_route_gaps.append(gap)
+                gaps.append(gap)
+
+        counts["protocol_coverage_gaps"] = len(protocol_gaps)
+        counts["surface_route_gaps"] = len(surface_route_gaps)
         return {
             "version": 1,
-            "scope": "scheduled_modules_only",
+            "scope": "scheduled_modules_plus_detected_surface",
             "selected_modules": list(plan.get("selected_modules", []) or []),
             "scheduled_modules": scheduled,
             "auto_enabled_modules": list(plan.get("auto_enabled_modules", []) or []),
             "passive_observers": list(plan.get("passive_observers", []) or []),
+            "detected_protocols": list(routing.get("detected_protocols", []) or []),
             "module_states": states,
             "module_state_details": details,
             "counts": counts,
             "unstarted_modules": unstarted,
+            "protocol_coverage_gaps": protocol_gaps,
+            "surface_route_gaps": surface_route_gaps,
             "coverage_gaps": gaps,
             "execution_completeness": "complete" if not gaps and not unstarted else "partial",
         }
