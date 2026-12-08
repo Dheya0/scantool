@@ -103,8 +103,23 @@ def _scope_hosts(target_url: str, options: dict):
 
 def site_profile_identity(owner_id: int, target_url: str, options: dict | None = None):
     """Build a tenant- and scope-specific, stable profile identity."""
-    origin, _target_host, hosts = _scope_hosts(target_url, options or {})
-    scope_fingerprint = _hash(sorted(hosts))
+    options = options or {}
+    origin, _target_host, hosts = _scope_hosts(target_url, options)
+    raw_ports = options.get("scope_ports", [])
+    if isinstance(raw_ports, str):
+        raw_ports = re.split(r"[,;\\s]+", raw_ports)
+    if not isinstance(raw_ports, (list, tuple, set)):
+        raw_ports = []
+    ports = sorted({
+        int(port) for port in raw_ports
+        if str(port).strip().isdigit() and 1 <= int(port) <= 65535
+    })
+    scope_signature = {
+        "hosts": sorted(hosts),
+        "ports": ports,
+        "port_scan_authorized": bool(options.get("port_scan_authorized", False)),
+    }
+    scope_fingerprint = _hash(scope_signature)
     profile_key = _hash(f"{int(owner_id)}|{origin}|{scope_fingerprint}")
     return {
         "profile_key": profile_key,
