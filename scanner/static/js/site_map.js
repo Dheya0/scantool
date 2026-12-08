@@ -59,7 +59,8 @@
         const query = (search.value || "").trim().toLocaleLowerCase();
         const type = typeFilter.value;
         return allNodes.filter(node => {
-            if (type && node.type !== type) return false;
+            if (type === "critical" && !["critical", "high"].includes(node.attributes?.route_risk)) return false;
+            if (type && type !== "critical" && node.type !== type) return false;
             if (!query) return true;
             const searchable = [
                 node.label, node.locator, node.type,
@@ -234,7 +235,11 @@
             if (!point) return;
             const isCluster = node.type === "cluster";
             const group = el("g", {
-                class: "site-map-node" + (isCluster ? " cluster" : "") + (node.id === selectedId ? " selected" : ""),
+                class: "site-map-node"
+                    + (isCluster ? " cluster" : "")
+                    + (node.attributes?.route_risk === "critical" ? " critical-route" : "")
+                    + (node.attributes?.route_risk === "high" ? " high-risk-route" : "")
+                    + (node.id === selectedId ? " selected" : ""),
                 transform: `translate(${point.x} ${point.y})`,
                 role: "button",
                 tabindex: 0,
@@ -253,9 +258,13 @@
             group.appendChild(el("text", {
                 x: 0, y: 43, "text-anchor": "middle", class: "node-subtitle"
             }, isCluster ? `${node.attributes.cluster_count} عنصر مجمّع` : node.type.replaceAll("_", " ")));
+            const risk = node.attributes?.route_risk;
+            const riskText = risk
+                ? ` · مستوى المسار: ${risk} · فئات: ${(node.attributes.route_risk_categories || []).join(", ")} · سياسة الاختبار: ${node.attributes.active_test_policy || "review"}`
+                : "";
             group.appendChild(el("title", {}, isCluster
                 ? `تم تجميع ${node.attributes.cluster_count} عنصر؛ استخدم البحث أو التصفية لإظهارها`
-                : `${node.type} · ${node.locator || node.label}`));
+                : `${node.type} · ${node.locator || node.label}${riskText}`));
             group.addEventListener("click", () => {
                 selectedId = node.id;
                 renderDetails(node);

@@ -16,6 +16,8 @@
 .site-map-node text { fill: #eef1f8; font-size: 12px; pointer-events: none; }
 .site-map-node .node-subtitle { fill: #9ba4bd; font-size: 10px; }
 .site-map-node.selected circle { stroke: #fff; stroke-width: 3; }
+.site-map-node.critical-route circle { stroke: #ff6464; stroke-width: 3; }
+.site-map-node.high-risk-route circle { stroke: #f4b45e; stroke-width: 2.5; }
 .site-map-node.dimmed { opacity: .12; }
 .site-map-detail { min-height: 160px; background: #0c1020; border: 1px solid rgba(150,160,190,.13); border-radius: 12px; }
 .site-map-detail pre { white-space: pre-wrap; word-break: break-word; color: #aeb9d3; font-size: .78rem; }
@@ -52,6 +54,8 @@
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر</small><strong>{{ summary.get('node_count', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العلاقات</small><strong>{{ summary.get('edge_count', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط النهاية</small><strong>{{ summary.get('endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>مسارات حرجة</small><strong>{{ summary.get('critical_routes', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>مسارات عالية الحساسية</small><strong>{{ summary.get('high_risk_routes', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>التقنيات</small><strong>{{ summary.get('technologies', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>البروتوكولات</small><strong>{{ summary.get('protocols', [])|length }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>المنافذ المصرح بها</small><strong>{{ summary.get('network_ports', 0) }}</strong></div></div>
@@ -106,6 +110,7 @@
                     <option value="network_port">المنافذ</option>
                     <option value="route_group">مجموعات المسارات</option>
                     <option value="route">المسارات</option>
+                    <option value="critical">المسارات الحرجة</option>
                     <option value="api_endpoint">واجهات API</option>
                     <option value="form">النماذج</option>
                     <option value="technology">التقنيات</option>
@@ -133,6 +138,8 @@
             <span><i style="background:#35b6d4"></i> مجموعات المسارات وواجهات API</span>
             <span><i style="background:#a78bfa"></i> النماذج والأصول وسير العمل</span>
             <span><i style="background:#40c98b"></i> التقنيات والبروتوكولات والهوية</span>
+            <span><i style="background:#ff6464"></i> مسار حرج — يتطلب مراجعة</span>
+            <span><i style="background:#f4b45e"></i> مسار عالي الحساسية</span>
             <span><i style="background:#f08a68"></i> النتائج الأمنية</span>
         </div>
         <div class="site-map-canvas" id="map-canvas">

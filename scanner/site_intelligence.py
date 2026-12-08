@@ -33,6 +33,73 @@ _HEX_SECRET_SEGMENT = re.compile(r"(?i)^[0-9a-f]{32,}$")
 _LONG_NUMERIC_SEGMENT = re.compile(r"^\d{7,}$")
 
 
+_CRITICAL_ROUTE_MARKERS = {
+    "identity_and_access": {
+        "login", "signin", "logout", "signout", "oauth", "authorize",
+        "authorization", "token", "session", "password", "reset", "forgot",
+        "register", "signup", "mfa", "otp", "2fa", "sso", "saml", "oidc",
+        "admin", "administrator", "user", "users", "role", "roles",
+        "permission", "permissions", "privilege", "privileges", "acl",
+        "access-control", "staff",
+    },
+    "financial_and_payment": {
+        "payment", "payments", "checkout", "purchase", "cart", "refund",
+        "transfer", "withdraw", "deposit", "payout", "wallet", "billing",
+        "invoice", "invoices", "bank", "funds", "subscription",
+    },
+    "sensitive_data": {
+        "export", "download", "backup", "report", "reports", "document",
+        "documents", "file", "files", "record", "records", "customer",
+        "customers", "client", "clients", "profile", "profiles", "account",
+        "accounts",
+    },
+    "state_changing_action": {
+        "delete", "remove", "destroy", "create", "update", "submit",
+        "confirm", "approve", "revoke", "disable", "enable", "upload",
+        "import", "invite", "cancel", "archive", "publish", "restore",
+    },
+}
+
+
+def _classify_route_risk(path: str, method: str | None = None) -> dict:
+    """Classify sensitive route semantics without treating a route name as proof of a bug."""
+    decoded = unquote(str(path or "")).casefold()
+    tokens = {
+        token for token in re.split(r"[/_.\\-]+", decoded)
+        if token and token not in {"api", "v1", "v2", "v3"}
+    }
+    matched = {
+        category: sorted(tokens.intersection(markers))
+        for category, markers in _CRITICAL_ROUTE_MARKERS.items()
+        if tokens.intersection(markers)
+    }
+    if not matched:
+        return {
+            "route_risk": "standard",
+            "route_risk_categories": [],
+            "route_risk_signals": [],
+            "operator_review_required": False,
+            "active_test_policy": "standard_non_destructive_profile",
+        }
+
+    critical_categories = {"identity_and_access", "financial_and_payment", "sensitive_data"}
+    critical = bool(critical_categories.intersection(matched))
+    method = str(method or "").upper()
+    # No route name or HTTP verb alone is treated as evidence that an operation is safe.
+    # Critical flows are inventoried and queued for a suitable authorized test profile.
+    return {
+        "route_risk": "critical" if critical else "high",
+        "route_risk_categories": sorted(matched),
+        "route_risk_signals": sorted({token for values in matched.values() for token in values})[:24],
+        "operator_review_required": True,
+        "active_test_policy": (
+            "manual_approval_and_non_destructive_profile"
+            if critical else "read_only_metadata_required"
+        ),
+        "observed_method": method or None,
+    }
+
+
 def _now():
     return datetime.now(timezone.utc)
 
@@ -390,6 +457,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "host": safe["host"],
             "source": source,
             "query_parameter_names": safe["query_parameter_names"],
+            **_classify_route_risk(safe["path"]),
         }
         key = add_node(asset_type, safe["locator"], safe["path"], attributes)
         if key:
@@ -409,13 +477,15 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         asset_type = "websocket_endpoint" if protocol == "websocket" else (
             "event_stream" if protocol in {"server_sent_events", "sse"} else "api_endpoint"
         )
+        observed_method = str(item.get("method", "GET")).upper()[:12]
         attributes = {
             "protocol": protocol,
             "resource_type": resource_type,
-            "method": str(item.get("method", "GET")).upper()[:12],
+            "method": observed_method,
             "response_status": int(item.get("response_status") or 0),
             "response_mime_type": str(item.get("response_mime_type", ""))[:100],
             "request_content_type": str(item.get("request_content_type", ""))[:100],
+            **_classify_route_risk(safe["path"], observed_method),
         }
         key = add_node(asset_type, safe["locator"], safe["path"], attributes)
         if key:
@@ -442,14 +512,31 @@ def build_application_graph(target_url: str, options: dict, results: dict):
                 "location": str(field.get("in", "body"))[:20],
             })
         method = str(form.get("method", "GET")).upper()[:12]
+        risk = _classify_route_risk(safe["path"], method)
+        endpoint_key = endpoint_nodes.get(safe["locator"])
+        if not endpoint_key:
+            endpoint_key = add_node(
+                "api_endpoint",
+                safe["locator"],
+                safe["path"],
+                {
+                    "host": safe["host"],
+                    "source": "form_or_operation_inventory",
+                    "query_parameter_names": safe["query_parameter_names"],
+                    **risk,
+                },
+            )
+            if endpoint_key:
+                endpoint_nodes[safe["locator"]] = endpoint_key
+                attach_endpoint(safe["host"], safe["path"], endpoint_key, "exposes")
         form_locator = f"{safe['locator']}|{method}|{_hash(fields)}"
         form_key = add_node("form", form_locator, f"{method} {safe['path']}", {
             "method": method,
             "field_count": len(fields),
             "fields": fields,
             "source": str(form.get("source", ""))[:40],
+            **risk,
         })
-        endpoint_key = endpoint_nodes.get(safe["locator"])
         if endpoint_key:
             add_edge(endpoint_key, form_key, "accepts_input", {"method": method})
 
@@ -825,6 +912,29 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     counts = {}
     for item in node_list:
         counts[item["type"]] = counts.get(item["type"], 0) + 1
+    risk_nodes = [
+        item for item in node_list
+        if item.get("attributes", {}).get("route_risk") in {"critical", "high"}
+    ]
+    critical_route_count = sum(
+        1 for item in risk_nodes if item.get("attributes", {}).get("route_risk") == "critical"
+    )
+    high_risk_route_count = sum(
+        1 for item in risk_nodes if item.get("attributes", {}).get("route_risk") == "high"
+    )
+    critical_route_inventory = [
+        {
+            "type": item["type"],
+            "label": item["label"],
+            "locator": item["locator"],
+            "risk": item.get("attributes", {}).get("route_risk"),
+            "categories": item.get("attributes", {}).get("route_risk_categories", []),
+            "signals": item.get("attributes", {}).get("route_risk_signals", []),
+            "method": item.get("attributes", {}).get("method") or item.get("attributes", {}).get("observed_method"),
+            "active_test_policy": item.get("attributes", {}).get("active_test_policy"),
+        }
+        for item in risk_nodes[:250]
+    ]
     return {
         "version": _GRAPH_VERSION,
         "origin": origin,
@@ -837,7 +947,10 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "limits": {"max_nodes": _MAX_NODES, "max_edges": _MAX_EDGES},
             "omitted": dict(graph_limits),
         },
+        "critical_route_inventory": critical_route_inventory,
         "summary": {
+            "critical_routes": critical_route_count,
+            "high_risk_routes": high_risk_route_count,
             "node_count": len(node_list),
             "edge_count": len(edge_list),
             "counts_by_type": counts,

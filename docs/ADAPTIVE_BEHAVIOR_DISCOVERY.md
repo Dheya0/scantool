@@ -27,6 +27,12 @@ This is response-behavior analysis, not a general-purpose proof engine. It can s
 - Every request uses the scanner's central scope, egress, rate, timeout, and network-operation controls.
 - Response bodies are not copied into findings. Findings store bounded metadata and response digests.
 
+## Critical-route inventory and test policy
+
+Routes are not discarded because they look sensitive. The site graph keeps them and marks categories such as identity/access control, financial/payment operations, and sensitive-data export or download. The inventory also records the observed HTTP method where available, the reason signals, and the active-test policy.
+
+Critical routes are highlighted in the application map and can be filtered independently. Their presence is an assessment priority, not proof of a vulnerability. By default, sensitive business operations require operator review and a deliberately selected non-destructive assessment profile. Route names alone never authorize POST replay. Endpoints that can create, delete, transfer, purchase, approve, or change permissions are not automatically mutated. Safe checks may still use read-only operation metadata, passive response headers, authentication-state comparisons, and explicitly authorized role test accounts.
+
 ## Evidence interpretation
 
 Each candidate contains the baseline and probe status, body lengths and digests, changed response features, the measured baseline noise, the anomaly score, and the minimum threshold used. Findings have informational severity and low confidence because the scanner has not demonstrated a security impact. They must not be counted as confirmed vulnerabilities without manual or higher-order validation.

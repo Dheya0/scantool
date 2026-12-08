@@ -333,6 +333,57 @@ def test_incomplete_graph_does_not_replace_last_complete_profile(tmp_path, monke
         assert profile.scan_count == original_count
 
 
+def test_critical_routes_are_kept_in_inventory_with_safe_test_policy():
+    context = {
+        "urls_found": {
+            "https://app.example.test/admin/users",
+            "https://app.example.test/api/payments/transfer?account=123456789&token=do-not-store",
+        },
+        "apis_found": set(),
+        "js_endpoints": set(),
+        "interesting_paths": set(),
+        "forms_found": [{
+            "url": "https://app.example.test/api/admin/roles",
+            "method": "POST",
+            "inputs": [{"name": "role_name", "type": "string", "in": "body"}],
+        }],
+        "browser_network_observations": [{
+            "url": "https://app.example.test/account/password/reset",
+            "method": "POST",
+            "protocol": "http_api",
+            "resource_type": "Fetch",
+            "response_status": 200,
+        }],
+    }
+    graph = build_application_graph(
+        "https://app.example.test/", {},
+        {"context": context, "vulnerabilities": []},
+    )
+
+    risk_nodes = [
+        node for node in graph["nodes"]
+        if node.get("attributes", {}).get("route_risk") in {"critical", "high"}
+    ]
+    assert risk_nodes
+    assert graph["summary"]["critical_routes"] >= 3
+    assert any(
+        node["attributes"]["active_test_policy"] == "manual_approval_and_non_destructive_profile"
+        for node in risk_nodes
+    )
+    assert any(
+        node["attributes"]["route_risk"] == "critical"
+        and "financial_and_payment" in node["attributes"]["route_risk_categories"]
+        for node in risk_nodes
+    )
+    assert any(
+        node["type"] == "api_endpoint"
+        and "identity_and_access" in node["attributes"].get("route_risk_categories", [])
+        for node in risk_nodes
+    )
+    assert "do-not-store" not in json.dumps(graph, ensure_ascii=False)
+    assert "123456789" not in json.dumps(graph, ensure_ascii=False)
+
+
 def test_structural_fingerprint_is_independent_of_finding_history():
     context = _scan_context()
     first = build_application_graph(
