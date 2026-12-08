@@ -115,6 +115,7 @@ def get_scan_status(user, scan_id):
             'errors_encountered': int(info.get('errors_encountered', 0) or 0),
             'modules_total': int(info.get('modules_total', 0) or 0),
             'modules_completed': int(info.get('modules_completed', 0) or 0),
+            'modules_cached': int(info.get('modules_cached', 0) or 0),
             'modules_failed': int(info.get('modules_failed', 0) or 0),
             'modules_active': int(info.get('modules_active', 0) or 0),
             'network_operations': int(info.get('network_operations', 0) or 0),
