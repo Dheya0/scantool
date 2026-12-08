@@ -102,6 +102,31 @@ def _scope_hosts(target_url: str, options: dict):
     return origin, target_host, hosts
 
 
+def _scope_ports(target_url: str, options: dict) -> set[int]:
+    parsed = urlsplit(str(target_url or ""))
+    default_port = 443 if parsed.scheme.lower() in {"https", "wss"} else 80
+    try:
+        target_port = parsed.port or default_port
+    except ValueError:
+        target_port = default_port
+    allowed = {80, 443, int(target_port)}
+    raw = options.get("scope_ports", []) if isinstance(options, dict) else []
+    if isinstance(raw, str):
+        values = re.split(r"[,;\s]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        values = list(raw)
+    else:
+        values = []
+    for value in values:
+        try:
+            port = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            allowed.add(port)
+    return allowed
+
+
 def site_profile_identity(owner_id: int, target_url: str, options: dict | None = None):
     """Build a tenant- and scope-specific, stable profile identity."""
     options = options or {}
@@ -165,7 +190,12 @@ def _safe_path(path: str) -> str:
     return result or "/"
 
 
-def sanitise_url(url: str, target_url: str, allowed_hosts: set[str]):
+def sanitise_url(
+    url: str,
+    target_url: str,
+    allowed_hosts: set[str],
+    allowed_ports: set[int] | None = None,
+):
     """Return a scope-checked URL with query values, credentials and fragments removed."""
     if not isinstance(url, str) or not url or len(url) > 4096:
         return None
@@ -185,7 +215,10 @@ def sanitise_url(url: str, target_url: str, allowed_hosts: set[str]):
         return None
     scheme = parsed.scheme.lower()
     default_port = 443 if scheme in {"https", "wss"} else 80
-    netloc = host if not port or port == default_port else f"{host}:{port}"
+    effective_port = port or default_port
+    if allowed_ports is not None and effective_port not in allowed_ports:
+        return None
+    netloc = host if effective_port == default_port else f"{host}:{effective_port}"
     path = _safe_path(parsed.path)
     locator = urlunsplit((scheme, netloc, path, "", ""))
     query_names = sorted({
@@ -228,6 +261,10 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     context = results.get("context", {})
     context = context if isinstance(context, dict) else {}
     origin, _target_host, allowed_hosts = _scope_hosts(target_url, options or {})
+    allowed_ports = _scope_ports(target_url, options or {})
+
+    def safe_url(url):
+        return safe_url(url, target_url, allowed_hosts, allowed_ports)
 
     nodes = {}
     edges = {}
@@ -322,7 +359,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         discovered_urls.extend((value, asset_type, source) for value in _items(raw_values))
 
     for raw_url, asset_type, source in discovered_urls:
-        safe = sanitise_url(str(raw_url), target_url, allowed_hosts)
+        safe = safe_url(str(raw_url), target_url, allowed_hosts)
         if not safe:
             continue
         attributes = {
@@ -340,7 +377,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for item in observations[:1000]:
         if not isinstance(item, dict):
             continue
-        safe = sanitise_url(str(item.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(item.get("url", "")), target_url, allowed_hosts)
         if not safe:
             continue
         protocol = str(item.get("protocol", "http_api")).lower()[:40]
@@ -365,7 +402,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for form in _items(context.get("forms_found", []))[:500]:
         if not isinstance(form, dict):
             continue
-        safe = sanitise_url(str(form.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(form.get("url", "")), target_url, allowed_hosts)
         if not safe:
             continue
         fields = []
@@ -445,7 +482,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for contract in _items(modern.get("api_documentation", []))[:100]:
         if not isinstance(contract, dict):
             continue
-        safe = sanitise_url(str(contract.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(contract.get("url", "")), target_url, allowed_hosts)
         if not safe:
             continue
         kind = str(contract.get("kind", "api_contract"))[:40]
@@ -458,7 +495,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for source_map in _items(modern.get("source_maps", []))[:100]:
         if not isinstance(source_map, dict):
             continue
-        safe = sanitise_url(str(source_map.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(source_map.get("url", "")), target_url, allowed_hosts)
         if not safe:
             continue
         map_key = add_node("static_asset", safe["locator"], safe["path"], {
@@ -473,7 +510,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     for schema_record in _items(context.get("graphql_schema_inventory", []))[:8]:
         if not isinstance(schema_record, dict):
             continue
-        safe = sanitise_url(str(schema_record.get("url", "")), target_url, allowed_hosts)
+        safe = safe_url(str(schema_record.get("url", "")), target_url, allowed_hosts)
         if not safe:
             continue
         endpoint_key = endpoint_nodes.get(safe["locator"])
@@ -526,7 +563,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             for operation in _items(contract.get("operations", []))[:250]:
                 if not isinstance(operation, dict):
                     continue
-                safe = sanitise_url(
+                safe = safe_url(
                     str(operation.get("endpoint", "")), target_url, allowed_hosts
                 )
                 if not safe:
@@ -601,7 +638,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             continue
         protocol = str(observation.get("protocol", "unknown")).lower()[:40]
         endpoint_path = str(observation.get("endpoint_path", ""))[:2048]
-        safe = sanitise_url(endpoint_path, target_url, allowed_hosts)
+        safe = safe_url(endpoint_path, target_url, allowed_hosts)
         if not safe:
             continue
         endpoint_key = endpoint_nodes.get(safe["locator"])
@@ -714,7 +751,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         for step in _items(workflow.get("endpoint_steps", []))[:30]:
             if not isinstance(step, dict):
                 continue
-            safe = sanitise_url(
+            safe = safe_url(
                 str(step.get("url") or step.get("path") or ""),
                 target_url,
                 allowed_hosts,
@@ -728,7 +765,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             continue
         evidence = finding.get("evidence", {})
         evidence = evidence if isinstance(evidence, dict) else {}
-        safe = sanitise_url(
+        safe = safe_url(
             str(evidence.get("url") or evidence.get("vulnerable_url") or ""),
             target_url,
             allowed_hosts,
@@ -1074,6 +1111,7 @@ def persist_site_intelligence(
             str(evidence.get("url") or evidence.get("vulnerable_url") or ""),
             target_url,
             identity["scope_hosts"],
+            _scope_ports(target_url, options or {}),
         )
         asset = node_by_locator.get(safe["locator"]) if safe else None
         asset_key = asset["key"] if asset else ""
