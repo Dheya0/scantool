@@ -257,6 +257,23 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
 
     options['scope_domains'] = form_data.get('scope_domains', '').strip()
 
+    # Persistent site intelligence is enabled by default. The cache never
+    # substitutes for a changed-surface scan and has a bounded revalidation TTL.
+    raw_site_intelligence = form_data.get("site_intelligence_enabled", True)
+    options["site_intelligence_enabled"] = str(raw_site_intelligence).strip().lower() not in {
+        "0", "false", "off", "no", "none"
+    }
+    raw_force_full = form_data.get("site_force_full_scan", False)
+    options["site_force_full_scan"] = str(raw_force_full).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    try:
+        options["site_scan_cache_hours"] = max(
+            1, min(int(form_data.get("site_scan_cache_hours", 24)), 168)
+        )
+    except (TypeError, ValueError):
+        raise ValueError("site_scan_cache_hours must be an integer between 1 and 168.")
+
     # Port scanning is a separate, explicit authorization. Merely selecting the
     # module must never expand the network scope to a default port list.
     raw_scope_ports = form_data.get('scope_ports', '')
