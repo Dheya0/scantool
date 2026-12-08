@@ -614,9 +614,20 @@ def persist_site_intelligence(
     if scan is None:
         return {"persisted": False, "reason": "scan_record_not_found"}
 
+    results = results if isinstance(results, dict) else {}
+    scan_stats = results.get("scan_stats", {})
+    scan_stats = scan_stats if isinstance(scan_stats, dict) else {}
+    final_status = str(scan_stats.get("status") or scan.status or "").lower()
+    if final_status != "completed":
+        return {
+            "persisted": False,
+            "reason": "scan_not_completed",
+            "scan_status": final_status or "unknown",
+        }
+
     owner_id = int(scan.user_id)
     identity = site_profile_identity(owner_id, target_url, options or {})
-    graph = build_application_graph(target_url, options or {}, results or {})
+    graph = build_application_graph(target_url, options or {}, results)
     profile = db.session.execute(
         select(SiteProfile).where(
             SiteProfile.owner_id == owner_id,
