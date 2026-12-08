@@ -12,6 +12,7 @@ from scanner.scanner_core import EthicalSecurityScannerV7
 def _engine(monkeypatch):
     monkeypatch.setattr(core, "redis_client", None)
     engine = object.__new__(EthicalSecurityScannerV7)
+    engine.results = {"vulnerabilities": [], "risk_score": 0, "scan_stats": {}}
     engine.context = object()
     engine.target_url = "https://app.example.test/"
     engine.logger = logging.getLogger("module-coverage-tests")
