@@ -353,3 +353,42 @@ def test_cache_report_counts_reused_modules_as_completed_coverage_not_gaps(monke
     assert report["module_execution_completeness"] == "complete"
     assert report["delta_plan"]["mode"] == "unchanged_surface_incremental"
     assert report["coverage_gaps"] == []
+
+
+def test_authentication_context_and_business_state_modules_bypass_cache(monkeypatch):
+    import scanner.site_intelligence as site_intelligence
+    from datetime import datetime, timedelta, timezone
+
+    engine = _engine(monkeypatch)
+    engine.options = {
+        "assessment_mode": "adaptive",
+        "site_intelligence_enabled": True,
+        "cookies": {"session": "ephemeral-secret"},
+    }
+    engine.context = _RoutingContext(["rest"])
+    fresh_memory = {
+        "result_state": "completed",
+        "target_fingerprint": "same-surface",
+        "next_review_at": (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat(),
+    }
+    engine._site_baseline = {
+        "exists": True,
+        "previous_graph_fingerprint": "same-surface",
+        "module_memories": {
+            "CachedModule": fresh_memory,
+            "BusinessLogicModule": fresh_memory,
+        },
+        "asset_fingerprints": {},
+    }
+    monkeypatch.setattr(site_intelligence, "build_application_graph", lambda *_args: {
+        "fingerprint": "same-surface", "nodes": [],
+    })
+    cached_class = type("CachedModule", (), {"PHASE": 4})
+    business_class = type("BusinessLogicModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [cached_class, business_class], 5: []}
+
+    plan = engine._plan_site_delta_scan(phases)
+
+    assert plan["mode"] == "authenticated_full_scan"
+    assert phases[4] == [cached_class, business_class]
+    assert engine._module_states == {}
