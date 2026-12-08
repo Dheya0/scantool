@@ -449,3 +449,44 @@ def test_graph_maps_authorized_ports_websockets_contracts_and_identity_metadata(
     serialized = json.dumps(graph, ensure_ascii=False)
     assert "access_token" not in serialized
     assert "private" not in serialized
+
+
+def test_graph_maps_graphql_types_and_fields_from_sanitized_schema_inventory():
+    context = _scan_context()
+    context["graphql_schema_inventory"] = [{
+        "url": "https://app.example.test/api/execute?auth_token=private",
+        "root_types": {
+            "queryType": "Query",
+            "mutationType": "Mutation",
+        },
+        "types": [
+            {
+                "name": "Query",
+                "kind": "OBJECT",
+                "fields": ["getAccount", "searchAccounts"],
+            },
+            {
+                "name": "Account",
+                "kind": "OBJECT",
+                "fields": ["id", "displayName"],
+            },
+        ],
+    }]
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+    types = [node for node in graph["nodes"] if node["type"] == "api_type"]
+    fields = [node for node in graph["nodes"] if node["type"] == "api_field"]
+
+    assert {node["label"] for node in types} == {"Query", "Account"}
+    assert {node["label"] for node in fields} == {
+        "getAccount", "searchAccounts", "id", "displayName"
+    }
+    assert graph["summary"]["api_types"] == 2
+    assert graph["summary"]["api_fields"] == 4
+    serialized = json.dumps(graph, ensure_ascii=False)
+    assert "private" not in serialized
+    assert "auth_token" not in serialized
