@@ -231,6 +231,14 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         denied = get_site_profile_for_owner(user.id + 999, profile.id)
         assert owned is not None
         assert denied is None
+        historical = [
+            node for node in owned["graph"]["nodes"]
+            if node.get("type") == "finding"
+        ]
+        assert len(historical) == 1
+        assert historical[0]["attributes"]["historical"] is True
+        assert historical[0]["attributes"]["revalidation_state"] == "not_retested"
+        assert owned["memory_summary"]["historical_findings_not_retested"] == 1
 
 
 def test_structural_fingerprint_is_independent_of_finding_history():
