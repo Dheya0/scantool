@@ -707,7 +707,7 @@ def critical_route_active_test_route(profile_id):
         # This workflow never selects destructive/state-transition modules.
         # The central safe-request policy remains enabled for every target request.
         options["assessment_mode"] = "adaptive"
-        options["scope_paths"] = [selected["path"]]
+        options["scope_paths"] = [selected["request_path"]]
         options["scope_hosts_exact"] = True
         # Disable aiohttp and browser crawling: the shared URL-aware policy
         # enforces exact path scope for each Requests-based target operation.

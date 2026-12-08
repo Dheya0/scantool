@@ -165,6 +165,34 @@ def test_critical_route_filters_sensitive_or_malformed_form_fields():
     assert "profile.secret" not in repr(form)
 
 
+def test_critical_route_drops_json_fields_with_sensitive_nested_paths():
+    graph = graph_fixture()
+    graph["nodes"].append({
+        "type": "form",
+        "key": "nested-json-form",
+        "locator": "https://app.example.test/admin/users|POST|nested",
+        "attributes": {
+            "method": "POST",
+            "content_type": "json",
+            "read_only": True,
+            "fields": [
+                {"name": "safeName", "type": "string", "location": "body", "json_path": ["profile", "displayName"]},
+                {"name": "secretValue", "type": "string", "location": "body", "json_path": ["profile", "secret"]},
+            ],
+        },
+    })
+    selected = validate_critical_route_test_target(
+        graph,
+        "https://app.example.test/",
+        "critical-route-key",
+        "https://app.example.test/admin/users?search=ESSCAN_TEST",
+    )
+    form = selected["observed_forms"][0]
+    assert [item["name"] for item in form["inputs"]] == ["safeName"]
+    assert form["body_template"] == {"profile": {"displayName": "ESSCAN_TEST"}}
+    assert "secret" not in repr(form)
+
+
 def test_state_changing_routes_cannot_be_active_tested():
     graph = graph_fixture()
     graph["nodes"][1]["attributes"]["route_risk_categories"].append("state_changing_action")

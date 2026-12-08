@@ -224,8 +224,29 @@ def validate_critical_route_test_target(
                 not name
                 or _SENSITIVE_FIELD_NAME.search(name)
                 or location not in {"query", "body"}
+                or (method == "GET" and location != "query")
             ):
                 continue
+            safe_json_path = None
+            raw_json_path = field.get("json_path")
+            if raw_json_path is not None:
+                if not isinstance(raw_json_path, list) or not raw_json_path or len(raw_json_path) > 16:
+                    continue
+                safe_json_path = []
+                for part in raw_json_path:
+                    part_text = str(part)
+                    if (
+                        isinstance(part, bool)
+                        or not isinstance(part, (str, int))
+                        or not part_text
+                        or len(part_text) > 100
+                        or _SENSITIVE_FIELD_NAME.search(part_text)
+                    ):
+                        safe_json_path = None
+                        break
+                    safe_json_path.append(part)
+                if not safe_json_path:
+                    continue
             value = synthetic_value(field_type)
             input_field = {
                 "name": name,
@@ -233,28 +254,14 @@ def validate_critical_route_test_target(
                 "in": location,
                 "value": value,
             }
-            json_path = field.get("json_path")
-            if isinstance(json_path, list) and json_path:
-                safe_json_path = []
-                for part in json_path[:16]:
-                    part_text = str(part)
-                    if (
-                        isinstance(part, bool)
-                        or not isinstance(part, (str, int))
-                        or not part_text
-                        or _SENSITIVE_FIELD_NAME.search(part_text)
-                    ):
-                        safe_json_path = []
-                        break
-                    safe_json_path.append(part)
-                if safe_json_path:
-                    input_field["json_path"] = safe_json_path
+            if safe_json_path:
+                input_field["json_path"] = safe_json_path
             inputs.append(input_field)
             if location == "query":
                 if name not in {key for key, _value in query_pairs}:
                     query_pairs.append((name, "ESSCAN_TEST"))
             elif content_kind == "json":
-                path = json_path if isinstance(json_path, list) and json_path else [name]
+                path = safe_json_path or [name]
                 set_nested(body_template, path, value)
 
         if not inputs:
