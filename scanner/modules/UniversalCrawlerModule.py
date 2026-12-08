@@ -325,6 +325,48 @@ class UniversalCrawlerModule(ScannerModule):
                 })
         return output
 
+    @staticmethod
+    def _is_graphql_browser_request(request, content_type="") -> bool:
+        """Classify GraphQL traffic from protocol metadata without retaining query text."""
+        media_type = str(content_type or "").split(";", 1)[0].strip().lower()
+        if media_type in {
+            "application/graphql",
+            "application/graphql+json",
+            "application/graphql-response+json",
+        }:
+            return True
+
+        post_data = request.get("postData")
+        if not isinstance(post_data, str) or not post_data or len(post_data) > 262_144:
+            return False
+        if "json" not in media_type:
+            return False
+        try:
+            body = json.loads(post_data)
+        except (TypeError, ValueError):
+            return False
+
+        def has_graphql_operation(item):
+            if isinstance(item, list):
+                return any(has_graphql_operation(child) for child in item[:20])
+            if not isinstance(item, dict):
+                return False
+            query = item.get("query")
+            if isinstance(query, str):
+                normalized = query.lstrip()
+                if normalized.startswith("{") or re.match(
+                    r"^(?:query|mutation|subscription|fragment)\b", normalized, re.I
+                ):
+                    return True
+            extensions = item.get("extensions")
+            if isinstance(extensions, dict) and isinstance(
+                extensions.get("persistedQuery"), dict
+            ):
+                return True
+            return False
+
+        return has_graphql_operation(body)
+
     def _store_browser_request_form(self, url, method, request, source_page=""):
         """Split public field metadata from transient values used only during this scan."""
         method = str(method or "").upper()
@@ -620,6 +662,9 @@ class UniversalCrawlerModule(ScannerModule):
                             if str(key).lower() == "content-type":
                                 request_content_type = str(value)[:120]
                                 break
+                        is_graphql = self._is_graphql_browser_request(
+                            request, request_content_type
+                        )
 
                         initiator = params.get("initiator") or {}
                         record = {
@@ -630,7 +675,12 @@ class UniversalCrawlerModule(ScannerModule):
                             "url": safe_url,
                             "method": str(request.get("method", "GET")).upper()[:12],
                             "resource_type": resource_type,
-                            "protocol": "server_sent_events" if resource_type == "EventSource" else "http_api",
+                            "protocol": (
+                                "server_sent_events" if resource_type == "EventSource"
+                                else "graphql" if is_graphql
+                                else "http_api"
+                            ),
+                            "graphql_operation_present": bool(is_graphql),
                             "eventsource_messages_seen": 0,
                             "initiator_type": str(initiator.get("type", ""))[:40],
                             "frame_id": str(params.get("frameId", ""))[:160],
@@ -720,6 +770,9 @@ class UniversalCrawlerModule(ScannerModule):
                             record = observations[index]
                             record["response_status"] = int(response.get("status", 0) or 0)
                             record["response_mime_type"] = str(response.get("mimeType", ""))[:120]
+                            response_mime = record["response_mime_type"].lower()
+                            if "graphql" in response_mime:
+                                record["protocol"] = "graphql"
                             record["from_service_worker"] = bool(response.get("fromServiceWorker", False))
 
                     elif method == "Network.loadingFinished":
