@@ -899,6 +899,7 @@ class EthicalSecurityScannerV7:
                         for post_module in post_crawl_modules:
                             self._execute_module(post_module)
                         self._auto_route_surface_modules(all_classes, phases)
+                        self._plan_site_delta_scan(phases)
                     # Snapshot only after every module in this phase has reached a terminal state.
                     self._snapshot_results()
                     if self._cancel_event.is_set():
@@ -941,7 +942,7 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to update Redis error counter.")
 
     def _record_module_state(self, name: str, state: str, detail: str = ""):
-        terminal = {"completed", "partial", "failed", "skipped", "timed_out"}
+        terminal = {"completed", "partial", "cached", "failed", "skipped", "timed_out"}
         with self._module_lock:
             self._module_states[name] = state
             details = getattr(self, "_module_state_details", None)
@@ -956,6 +957,7 @@ class EthicalSecurityScannerV7:
             completed = sum(1 for value in states.values() if value == "completed")
             failed = sum(1 for value in states.values() if value in {"failed", "timed_out"})
             partial = sum(1 for value in states.values() if value == "partial")
+            cached = sum(1 for value in states.values() if value == "cached")
             active = sum(1 for value in states.values() if value == "running")
             progress = min(95, 5 + int(90 * finished / max(total, 1)))
 
@@ -967,6 +969,7 @@ class EthicalSecurityScannerV7:
                     "modules_completed": completed,
                     "modules_failed": failed,
                     "modules_partial": partial,
+                    "modules_cached": cached,
                     "modules_active": active,
                     "module_states": json.dumps(states, ensure_ascii=False),
                 })
@@ -1017,7 +1020,164 @@ class EthicalSecurityScannerV7:
             self.logger.exception("Module %s failed.", name)
             return "failed"
 
-    def _auto_route_surface_modules(self, all_classes: dict, phases: dict) -> list:
+    def _plan_site_delta_scan(self, phases: dict) -> dict:
+        """Cache completed phase-4 modules only when the sanitized site surface is identical.
+
+        A changed surface always falls back to active assessment. Unchanged surfaces
+        receive a short, expiring module cache; failed/partial/unknown prior runs are
+        never cacheable. Operators can force a full scan or disable site intelligence.
+        """
+        from .site_intelligence import build_application_graph
+
+        baseline = getattr(self, "_site_baseline", None) or {"exists": False}
+        plan = {
+            "mode": "baseline_full",
+            "surface_changed": True,
+            "new_assets": 0,
+            "changed_assets": 0,
+            "cached_modules": [],
+            "modules_due": [],
+            "cache_hours": int(self.options.get("site_scan_cache_hours", 24) or 24),
+            "reason": "No prior completed site profile is available.",
+        }
+        if not self.options.get("site_intelligence_enabled", True):
+            plan.update({
+                "mode": "full_scan",
+                "reason": "Persistent site intelligence is disabled for this scan.",
+            })
+            self.context.set_shared_data("site_delta_plan", plan)
+            return plan
+
+        try:
+            graph = build_application_graph(self.target_url, self.options, self.results)
+        except Exception:
+            self.logger.exception("Unable to compare the current surface with the site memory.")
+            plan.update({
+                "mode": "full_scan",
+                "reason": "Surface comparison failed; all selected modules will run.",
+            })
+            self.context.set_shared_data("site_delta_plan", plan)
+            return plan
+
+        current_fingerprint = graph.get("fingerprint", "")
+        previous_fingerprint = str(baseline.get("previous_graph_fingerprint") or "")
+        same_surface = bool(
+            baseline.get("exists")
+            and previous_fingerprint
+            and current_fingerprint == previous_fingerprint
+        )
+        previous_assets = baseline.get("asset_fingerprints", {})
+        previous_assets = previous_assets if isinstance(previous_assets, dict) else {}
+        current_assets = {
+            item.get("key"): item.get("fingerprint")
+            for item in graph.get("nodes", [])
+            if isinstance(item, dict) and item.get("key")
+        }
+        new_keys = [key for key in current_assets if key not in previous_assets]
+        changed_keys = [
+            key for key, fingerprint in current_assets.items()
+            if key in previous_assets and previous_assets[key] != fingerprint
+        ]
+        plan.update({
+            "surface_changed": not same_surface,
+            "surface_fingerprint": current_fingerprint,
+            "previous_surface_fingerprint": previous_fingerprint,
+            "new_assets": len(new_keys),
+            "changed_assets": len(changed_keys),
+            "new_asset_keys": new_keys[:100],
+            "changed_asset_keys": changed_keys[:100],
+        })
+
+        force_full = bool(self.options.get("site_force_full_scan", False))
+        safe_mode = is_safe_assessment(self.options)
+        try:
+            cache_hours = max(1, min(int(plan["cache_hours"]), 168))
+        except (TypeError, ValueError):
+            cache_hours = 24
+        plan["cache_hours"] = cache_hours
+
+        if force_full:
+            plan.update({
+                "mode": "forced_full_scan",
+                "reason": "The operator requested a full revalidation.",
+            })
+        elif not safe_mode:
+            plan.update({
+                "mode": "full_scan",
+                "reason": "Adaptive module caching is only applied in the non-destructive assessment profile.",
+            })
+        elif not baseline.get("exists"):
+            plan.update({
+                "mode": "baseline_full",
+                "reason": "First scan for this authorized site scope.",
+            })
+        elif not same_surface:
+            plan.update({
+                "mode": "surface_changed_full_assessment",
+                "reason": "The discovered application topology or structural fingerprints changed.",
+            })
+        else:
+            memories = baseline.get("module_memories", {})
+            memories = memories if isinstance(memories, dict) else {}
+            due_modules = []
+            cached_modules = []
+            now = datetime.now(timezone.utc)
+            for module_class in list(phases.get(4, [])):
+                module_name = module_class.__name__
+                memory = memories.get(module_name)
+                if not isinstance(memory, dict):
+                    due_modules.append(module_name)
+                    continue
+                if memory.get("result_state") != "completed":
+                    due_modules.append(module_name)
+                    continue
+                if memory.get("target_fingerprint") != current_fingerprint:
+                    due_modules.append(module_name)
+                    continue
+                review_at = memory.get("next_review_at")
+                try:
+                    review_time = datetime.fromisoformat(review_at) if review_at else None
+                    if review_time is not None and review_time.tzinfo is None:
+                        review_time = review_time.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    review_time = None
+                if review_time is None or review_time <= now:
+                    due_modules.append(module_name)
+                    continue
+
+                cached_modules.append(module_name)
+                self._record_module_state(
+                    module_name,
+                    "cached",
+                    f"Module {module_name} reused recent site-level test memory; unchanged surface and cache not expired.",
+                )
+
+            if cached_modules:
+                cached_set = set(cached_modules)
+                phases[4] = [
+                    module_class for module_class in phases.get(4, [])
+                    if module_class.__name__ not in cached_set
+                ]
+            plan.update({
+                "mode": "unchanged_surface_incremental",
+                "cached_modules": cached_modules,
+                "modules_due": due_modules,
+                "reason": (
+                    "Unchanged topology: recently completed modules were reused from site memory; "
+                    "expired, incomplete, or previously failing modules remain scheduled."
+                ),
+            })
+
+        self.results.setdefault("site_intelligence", {})["delta_plan"] = plan
+        self.context.set_shared_data("site_delta_plan", plan)
+        self.logger.info(
+            "Site delta plan: mode=%s cached=%s due=%s new_assets=%s changed_assets=%s",
+            plan["mode"], len(plan["cached_modules"]), len(plan["modules_due"]),
+            plan["new_assets"], plan["changed_assets"],
+        )
+        return plan
+
+    def _auto_route_surface_modules(self, all_classes: dict, phases: dict):
         """Schedule narrowly scoped protocol modules from the discovered application surface.
 
         Automatic routing is restricted to the adaptive, non-destructive profile.
@@ -1348,6 +1508,7 @@ class EthicalSecurityScannerV7:
             "scheduled": len(scheduled),
             "completed": sum(1 for state in states.values() if state == "completed"),
             "partial": sum(1 for state in states.values() if state == "partial"),
+            "cached": sum(1 for state in states.values() if state == "cached"),
             "skipped": sum(1 for state in states.values() if state == "skipped"),
             "failed": sum(1 for state in states.values() if state == "failed"),
             "timed_out": sum(1 for state in states.values() if state == "timed_out"),
@@ -1427,6 +1588,7 @@ class EthicalSecurityScannerV7:
             and surface_coverage_completeness == "complete"
             else "partial"
         )
+        delta_plan = self.context.get_shared_data("site_delta_plan", {}) or {}
         return {
             "version": 1,
             "scope": "scheduled_modules_plus_detected_surface",
@@ -1435,6 +1597,7 @@ class EthicalSecurityScannerV7:
             "auto_enabled_modules": list(plan.get("auto_enabled_modules", []) or []),
             "passive_observers": list(plan.get("passive_observers", []) or []),
             "detected_protocols": list(routing.get("detected_protocols", []) or []),
+            "delta_plan": delta_plan if isinstance(delta_plan, dict) else {},
             "module_states": states,
             "module_state_details": details,
             "counts": counts,
@@ -1482,6 +1645,7 @@ class EthicalSecurityScannerV7:
                 stats["overall_coverage_completeness"] = coverage_report["overall_coverage_completeness"]
                 stats["modules_scheduled"] = coverage_report["counts"]["scheduled"]
                 stats["modules_partial"] = coverage_report["counts"]["partial"]
+                stats["modules_cached"] = coverage_report["counts"]["cached"]
                 stats["modules_skipped"] = coverage_report["counts"]["skipped"]
                 stats["modules_unstarted"] = coverage_report["counts"]["unstarted"]
         except Exception:
