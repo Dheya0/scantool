@@ -28,7 +28,8 @@ class GraphQLSecurityModule(ScannerModule):
     MAX_SCHEMA_RESPONSE_BYTES = 220_000
     SENSITIVE_SCHEMA_NAME = re.compile(
         r"(?i)(?:password|passwd|secret|token|authorization|credential|cookie|session|"
-        r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf)"
+        r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf|"
+        r"email|phone|address|ssn|dob)"
     )
     SQL_ERROR_SIGNS = re.compile(
         r'SQL syntax|syntax error|unterminated string|extractvalue|SQLSTATE|ORA-\d{5}|'
