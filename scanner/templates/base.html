@@ -61,6 +61,11 @@
                                 <i class="bi bi-grid-1x2-fill me-1"></i> لوحة التحكم
                             </a>
                         </li>
+                        <li class="nav-item">
+                            <a class="nav-link {{ 'active' if request.endpoint in ('main.site_profiles_route', 'main.site_map_route') }}" href="{{ url_for('main.site_profiles_route') }}">
+                                <i class="bi bi-diagram-3 me-1"></i> خرائط المواقع
+                            </a>
+                        </li>
                     {% endif %}
                 </ul>
 
