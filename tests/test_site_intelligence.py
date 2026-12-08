@@ -498,3 +498,58 @@ def test_graph_maps_graphql_types_and_fields_from_sanitized_schema_inventory():
     serialized = json.dumps(graph, ensure_ascii=False)
     assert "private" not in serialized
     assert "auth_token" not in serialized
+
+
+def test_graph_maps_json_rpc_xml_rpc_and_grpc_metadata_without_message_values():
+    context = _scan_context()
+    context["protocol_message_inventory"] = {
+        "observation_count": 2,
+        "observations": [
+            {
+                "protocol": "json-rpc",
+                "endpoint_path": "/rpc/12345678",
+                "direction": "request",
+                "http_method": "POST",
+                "http_status": 200,
+                "messages": [{
+                    "message_kind": "request",
+                    "method": "orders.lookup",
+                    "parameter_names": ["orderId", "profile.displayName", "access_token"],
+                }],
+            },
+            {
+                "protocol": "grpc-web",
+                "endpoint_path": "/grpc-web/Inventory/Get",
+                "direction": "response",
+                "http_method": "POST",
+                "http_status": 200,
+                "transport": "grpc_web_binary",
+                "frame_count": 2,
+                "data_frame_count": 1,
+                "trailer_field_names": ["grpc-status", "content-type"],
+                "message_kind": "success_response",
+                "parameter_types": ["string", "int"],
+            },
+        ],
+        "raw_messages_persisted": False,
+        "message_values_persisted": False,
+    }
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+    endpoints = [node for node in graph["nodes"] if node["type"] == "rpc_endpoint"]
+    methods = [node for node in graph["nodes"] if node["type"] == "rpc_method"]
+    fields = [node for node in graph["nodes"] if node["type"] == "rpc_field"]
+    types = [node for node in graph["nodes"] if node["type"] == "rpc_type"]
+
+    assert {node["attributes"]["protocol"] for node in endpoints} == {"json-rpc", "grpc-web"}
+    assert "orders.lookup" in {node["label"] for node in methods}
+    assert "orderId" in {node["label"] for node in fields}
+    assert "profile.displayName" in {node["label"] for node in fields}
+    assert {node["label"] for node in types} == {"string", "int"}
+    assert "access_token" not in json.dumps(graph, ensure_ascii=False)
+    assert graph["summary"]["rpc_endpoints"] == 2
+    assert graph["summary"]["rpc_methods"] == 2
