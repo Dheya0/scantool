@@ -342,3 +342,62 @@ def test_graph_creates_separate_scoped_subdomain_and_route_prefix_nodes():
     assert "/v1" in route_groups
     assert "/v1/accounts" in route_groups
     assert not any("outside.example.net" in node["locator"] for node in graph["nodes"])
+
+
+def test_failed_scan_does_not_replace_a_completed_site_profile(tmp_path):
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-failure-owner",
+            email="site-failure-owner@example.test",
+            password_hash="test-only",
+        )
+        db.session.add(user)
+        db.session.flush()
+        first_scan = Scan(
+            id="site-failure-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+        )
+        db.session.add(first_scan)
+        db.session.commit()
+        completed = persist_site_intelligence(
+            first_scan.id,
+            first_scan.target_url,
+            {},
+            {
+                "context": _scan_context(),
+                "scan_coverage": {"module_states": {"SQLInjectionModuleV5": "completed"}},
+                "scan_stats": {"status": "completed"},
+                "vulnerabilities": [],
+            },
+        )
+        assert completed["persisted"] is True
+        stored_fingerprint = db.session.query(SiteProfile).filter_by(owner_id=user.id).one().graph_fingerprint
+
+        failed_scan = Scan(
+            id="site-failure-scan-2",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="error",
+        )
+        db.session.add(failed_scan)
+        db.session.commit()
+        failed = persist_site_intelligence(
+            failed_scan.id,
+            failed_scan.target_url,
+            {},
+            {
+                "context": {},
+                "scan_stats": {"status": "error"},
+                "vulnerabilities": [],
+            },
+        )
+
+        profile = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
+        assert failed["persisted"] is False
+        assert failed["reason"] == "scan_not_completed"
+        assert profile.scan_count == 1
+        assert profile.graph_fingerprint == stored_fingerprint
