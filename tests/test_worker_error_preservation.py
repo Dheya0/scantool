@@ -4,7 +4,11 @@ import json
 
 import scanner
 from scanner.models import Scan, User
-from scanner.tasks import _redact_worker_error, _set_scan_error
+from scanner.tasks import (
+    _redact_worker_error,
+    _set_scan_error,
+    _update_critical_route_audit,
+)
 
 
 def test_worker_error_preserves_partial_findings_and_redacts_secrets(monkeypatch, tmp_path):
@@ -74,7 +78,89 @@ def test_worker_error_preserves_partial_findings_and_redacts_secrets(monkeypatch
         scanner.db.session.commit()
 
 
-def test_worker_error_redaction_masks_key_value_and_url_credentials():
+def test_critical_route_audit_updates_parent_with_safe_terminal_summary(monkeypatch, tmp_path):
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "critical-audit.sqlite"))
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+
+    app = scanner.create_app()
+    with app.app_context():
+        owner = User(
+            username="critical-audit-owner",
+            email="critical-audit-owner@example.test",
+            password_hash="not-used",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.flush()
+        parent = Scan(
+            id="critical-audit-parent",
+            target_url="https://app.example.test/",
+            user_id=owner.id,
+            status="completed",
+            results=json.dumps({
+                "critical_route_active_tests": [{
+                    "scan_id": "critical-audit-child",
+                    "route_asset_key": "route-asset-1",
+                    "status": "queued",
+                }],
+            }),
+        )
+        child = Scan(
+            id="critical-audit-child",
+            target_url="https://app.example.test/admin/users",
+            user_id=owner.id,
+            status="completed",
+            results=json.dumps({
+                "vulnerabilities": [{"name": "Synthetic Finding", "evidence": {"payload": "never-copy"}}],
+                "scan_stats": {
+                    "status": "completed",
+                    "requests_made": 17,
+                    "requests_blocked": 2,
+                    "duration": "14.2 seconds",
+                    "module_execution_completeness": "complete",
+                    "overall_coverage_completeness": "partial",
+                },
+            }),
+        )
+        scanner.db.session.add_all([parent, child])
+        scanner.db.session.commit()
+
+    updated = _update_critical_route_audit(
+        app,
+        "critical-audit-child",
+        {
+            "critical_route_parent_scan_id": "critical-audit-parent",
+            "critical_route_asset_key": "route-asset-1",
+        },
+        "completed",
+    )
+    assert updated is True
+
+    with app.app_context():
+        parent = scanner.db.session.get(Scan, "critical-audit-parent")
+        results = json.loads(parent.results)
+        entry = results["critical_route_active_tests"][0]
+        assert entry["status"] == "completed"
+        assert entry["completed_at"]
+        assert entry["result_summary"] == {
+            "scan_status": "completed",
+            "finding_count": 1,
+            "requests_made": 17,
+            "requests_blocked": 2,
+            "duration": "14.2 seconds",
+            "module_execution_completeness": "complete",
+            "overall_coverage_completeness": "partial",
+        }
+        assert "never-copy" not in json.dumps(entry, ensure_ascii=False)
+
+        scanner.db.session.delete(scanner.db.session.get(Scan, "critical-audit-child"))
+        scanner.db.session.delete(scanner.db.session.get(Scan, "critical-audit-parent"))
+        owner = scanner.db.session.query(User).filter_by(username="critical-audit-owner").one()
+        scanner.db.session.delete(owner)
+        scanner.db.session.commit()
+
+
+def test_worker_error_redaction_masks_key_value_and_url_credentials():def test_worker_error_redaction_masks_key_value_and_url_credentials():
     safe = _redact_worker_error(
         "password=pass123 api_key:abc123 https://user:pass@example.test/"
     )

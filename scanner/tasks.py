@@ -158,7 +158,112 @@ def _redact_worker_error(message: str) -> str:
         value,
     )
     return value[:500]
-def _set_scan_error(app, scan_id: str, message: str):
+def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, status: str) -> bool:
+    """Update the parent consent record with a bounded, evidence-free completion summary."""
+    if app is None:
+        return False
+    options = options if isinstance(options, dict) else {}
+    parent_scan_id = str(options.get("critical_route_parent_scan_id") or "")
+    route_asset_key = str(options.get("critical_route_asset_key") or "")
+    if not parent_scan_id or not route_asset_key:
+        return False
+
+    terminal_status = str(status or "").casefold()
+    if terminal_status not in {"completed", "error", "aborted"}:
+        return False
+
+    import scanner
+    from .models import Scan
+
+    try:
+        with app.app_context():
+            child = scanner.db.session.get(Scan, str(child_scan_id))
+            parent = scanner.db.session.get(Scan, parent_scan_id)
+            if (
+                child is None
+                or parent is None
+                or int(child.user_id) != int(parent.user_id)
+            ):
+                return False
+
+            try:
+                parent_results = json.loads(parent.results or "{}")
+            except (json.JSONDecodeError, TypeError):
+                parent_results = {}
+            if not isinstance(parent_results, dict):
+                parent_results = {}
+            entries = parent_results.get("critical_route_active_tests", [])
+            if not isinstance(entries, list):
+                return False
+
+            entry = next(
+                (
+                    item for item in reversed(entries)
+                    if isinstance(item, dict)
+                    and str(item.get("scan_id") or "") == str(child_scan_id)
+                    and str(item.get("route_asset_key") or "") == route_asset_key
+                ),
+                None,
+            )
+            if entry is None:
+                return False
+
+            try:
+                child_results = json.loads(child.results or "{}")
+            except (json.JSONDecodeError, TypeError):
+                child_results = {}
+            if not isinstance(child_results, dict):
+                child_results = {}
+            stats = child_results.get("scan_stats", {})
+            if not isinstance(stats, dict):
+                stats = {}
+
+            try:
+                finding_count = len(child_results.get("vulnerabilities", []) or [])
+            except TypeError:
+                finding_count = 0
+
+            def safe_counter(value):
+                try:
+                    return max(0, min(int(value or 0), 10_000_000))
+                except (TypeError, ValueError, OverflowError):
+                    return 0
+
+            entry["status"] = terminal_status
+            entry["completed_at"] = datetime.now(timezone.utc).isoformat()
+            entry["result_summary"] = {
+                "scan_status": terminal_status,
+                "finding_count": safe_counter(finding_count),
+                "requests_made": safe_counter(stats.get("requests_made")),
+                "requests_blocked": safe_counter(stats.get("requests_blocked")),
+                "duration": str(stats.get("duration") or "")[:80],
+                "module_execution_completeness": str(
+                    stats.get("module_execution_completeness") or ""
+                )[:24],
+                "overall_coverage_completeness": str(
+                    stats.get("overall_coverage_completeness") or ""
+                )[:24],
+            }
+            if terminal_status == "error":
+                worker_error = str(stats.get("worker_error") or "")
+                entry["error_type"] = worker_error.split(":", 1)[0][:80] if worker_error else "WorkerError"
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
+            scanner.db.session.commit()
+            return True
+    except Exception:
+        try:
+            with app.app_context():
+                scanner.db.session.rollback()
+        except Exception:
+            pass
+        logger.exception(
+            "Unable to update critical-route authorization audit for child scan %s",
+            child_scan_id,
+        )
+        return False
+
+
+def _set_scan_error(app, scan_id: str, message: str):def _set_scan_error(app, scan_id: str, message: str):
     """Mark a failed worker without overwriting any snapshots/findings already saved."""
     import scanner
     from .models import Scan
@@ -231,6 +336,7 @@ def run_scan_job(scan_id: str):
     resource_monitor = None
     scan_started = False
     preserve_encrypted_payload = False
+    options = {}
 
     try:
         app = create_app()
@@ -244,8 +350,15 @@ def run_scan_job(scan_id: str):
             with app.app_context():
                 scan = scanner.db.session.get(Scan, scan_id)
                 if scan:
+                    try:
+                        previous = json.loads(scan.results or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        previous = {}
+                    if not isinstance(previous, dict):
+                        previous = {}
+                    consent_metadata = previous.get("critical_route_test")
                     scan.status = "aborted"
-                    scan.results = json.dumps({
+                    aborted_results = {
                         "scan_id": scan_id,
                         "target": scan.target_url,
                         "scan_time": datetime.now(timezone.utc).isoformat(),
@@ -255,8 +368,16 @@ def run_scan_job(scan_id: str):
                             "status": "aborted",
                             "reason": "Cancelled before worker start",
                         },
-                    })
+                    }
+                    if isinstance(consent_metadata, dict):
+                        aborted_results["critical_route_test"] = consent_metadata
+                        options = {
+                            "critical_route_parent_scan_id": consent_metadata.get("parent_scan_id"),
+                            "critical_route_asset_key": consent_metadata.get("route_asset_key"),
+                        }
+                    scan.results = json.dumps(aborted_results, ensure_ascii=False)
                     scanner.db.session.commit()
+            _update_critical_route_audit(app, scan_id, options, "aborted")
             return {"scan_id": scan_id, "status": "aborted"}
 
         with app.app_context():
@@ -291,6 +412,7 @@ def run_scan_job(scan_id: str):
             scan = scanner.db.session.get(Scan, scan_id)
             final_status = scan.status if scan else "error"
 
+        _update_critical_route_audit(app, scan_id, options, final_status)
         return {"scan_id": scan_id, "status": final_status}
 
     except Exception as exc:
@@ -308,6 +430,7 @@ def run_scan_job(scan_id: str):
 
         logger.exception("Scan worker failed for %s", scan_id)
         _set_scan_error(app, scan_id, f"{type(exc).__name__}: {exc}")
+        _update_critical_route_audit(app, scan_id, options, "error")
         raise
 
     finally:
