@@ -217,3 +217,31 @@ def test_soap_auto_route_requires_operator_owned_oast_configuration(monkeypatch)
     engine.oob_manager = type("OAST", (), {"enabled": True})()
     assert engine._auto_route_surface_modules({"XXEModule": xxe_module}, phases) == ["XXEModule"]
     assert phases[4] == [xxe_module]
+
+
+def test_coverage_report_includes_protocol_and_unrouted_surface_gaps(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._module_plan["scheduled_modules"] = ["AdaptiveBehaviorModule"]
+    engine._module_states = {"AdaptiveBehaviorModule": "completed"}
+    engine.context = _RoutingContext(["rest", "grpc", "websocket"])
+    engine.context.shared["surface_routing_plan"].update({
+        "coverage_gaps": [{
+            "surface": "grpc",
+            "status": "metadata_parser_available_active_testing_not_implemented",
+            "reason": "No active gRPC test adapter is enabled.",
+        }],
+        "routes": [{
+            "surface": "http_api",
+            "recommended_modules": ["SQLInjectionModuleV5", "AdaptiveBehaviorModule"],
+            "execution_policy": "only_if_selected_in_scan_configuration",
+        }],
+    })
+
+    report = engine._build_module_coverage_report()
+
+    assert report["detected_protocols"] == ["rest", "grpc", "websocket"]
+    assert report["counts"]["protocol_coverage_gaps"] == 1
+    assert report["counts"]["surface_route_gaps"] == 1
+    assert report["protocol_coverage_gaps"][0]["surface"] == "grpc"
+    assert report["surface_route_gaps"][0]["missing_modules"] == ["SQLInjectionModuleV5"]
+    assert report["execution_completeness"] == "partial"
