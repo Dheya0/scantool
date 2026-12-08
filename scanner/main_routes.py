@@ -34,6 +34,7 @@ from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
                     LoginForm, RegistrationForm, RequestResetForm,
                     ResetPasswordForm, TwoFaForm)
 from .models import Scan, User
+from .site_intelligence import get_site_profile_for_owner
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
 from .queueing import enqueue_scan, cancel_queued_scan, reconcile_scan_state, ScanQueueError
@@ -568,6 +569,16 @@ def results_route(scan_id):
     lang = request.args.get('lang', 'ar')
     context = _prepare_report_context(results, lang)
     return render_template('results.html', **context)
+
+
+@main_bp.route('/site-map/<int:profile_id>')
+@login_required
+def site_map_route(profile_id):
+    """Render an interactive map only for a site profile owned by this account."""
+    site_profile = get_site_profile_for_owner(current_user.id, profile_id)
+    if site_profile is None:
+        abort(404)
+    return render_template("site_map.html", site_profile=site_profile)
 
 
 @main_bp.route('/ai-recon', methods=['POST'])
