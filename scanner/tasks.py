@@ -266,7 +266,7 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
         return False
 
 
-def _set_scan_error(app, scan_id: str, message: str):def _set_scan_error(app, scan_id: str, message: str):
+def _set_scan_error(app, scan_id: str, message: str):
     """Mark a failed worker without overwriting any snapshots/findings already saved."""
     import scanner
     from .models import Scan
