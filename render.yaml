@@ -30,8 +30,8 @@ services:
           property: connectionString
       - key: SCANNER_PREVIEW_AUTO_CONFIRM
         value: "1"
-      - key: SCANNER_FORCE_HTTPS
-        value: "1"
+      # Render terminates TLS at its edge and redirects HTTP there. Do not\n      # force a second HTTPS redirect inside the app (Talisman) or browsers loop.\n      - key: SCANNER_FORCE_HTTPS
+        value: "0"
       - key: SCANNER_TRUST_PROXY
         value: "1"
       - key: SCANNER_ALLOW_INTERNAL_TARGETS

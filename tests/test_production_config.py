@@ -162,6 +162,7 @@ def test_untrusted_forwarded_https_header_does_not_disable_redirect(monkeypatch,
 def test_render_health_check_uses_dedicated_endpoint():
     config = (ROOT / "render.yaml").read_text(encoding="utf-8")
     assert "healthCheckPath: /healthz" in config
+    assert 'key: SCANNER_FORCE_HTTPS\n        value: "0"' in config
 
 
 def test_health_endpoint_is_exempt_from_global_rate_limit(monkeypatch, tmp_path):
