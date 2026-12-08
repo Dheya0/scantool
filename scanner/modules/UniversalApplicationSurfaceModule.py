@@ -791,9 +791,19 @@ class UniversalApplicationSurfaceModule(ScannerModule):
             if not isinstance(item, dict):
                 continue
             resource_type = str(item.get("resource_type", "")).lower()
-            if resource_type == "websocket" or str(item.get("protocol", "")).lower() == "websocket":
+            observed_protocol = str(item.get("protocol", "")).lower()
+            request_type = str(item.get("request_content_type", "")).lower()
+            response_type = str(item.get("response_mime_type", "")).lower()
+            if (
+                observed_protocol == "graphql"
+                or bool(item.get("graphql_operation_present"))
+                or "application/graphql" in request_type
+                or "graphql" in response_type
+            ):
+                protocols.add("graphql")
+            elif resource_type == "websocket" or observed_protocol == "websocket":
                 protocols.add("websocket")
-            elif resource_type == "eventsource" or str(item.get("protocol", "")).lower() == "server_sent_events":
+            elif resource_type == "eventsource" or observed_protocol == "server_sent_events":
                 protocols.add("sse")
 
         routes = []
