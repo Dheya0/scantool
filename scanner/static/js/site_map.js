@@ -24,23 +24,23 @@
     const status = document.getElementById("map-render-status");
 
     const columns = {
-        site: 0, host: 1, route_group: 2,
-        route: 3, api_endpoint: 3, websocket_endpoint: 3, event_stream: 3,
-        form: 4, workflow: 4,
-        technology: 5, protocol: 5,
-        finding: 6
+        site: 0, host: 1, network_port: 2, route_group: 3,
+        route: 4, api_endpoint: 4, websocket_endpoint: 4, event_stream: 4,
+        form: 5, workflow: 5, static_asset: 5,
+        technology: 6, protocol: 6, api_contract: 6, identity_provider: 6,
+        finding: 7
     };
     const colors = {
-        site: "#7887ff", host: "#7887ff",
-        route: "#35b6d4", api_endpoint: "#35b6d4",
+        site: "#7887ff", host: "#7887ff", network_port: "#e6a23c",
+        route_group: "#35b6d4", route: "#35b6d4", api_endpoint: "#35b6d4",
         websocket_endpoint: "#35b6d4", event_stream: "#35b6d4",
-        form: "#a78bfa", workflow: "#a78bfa",
-        technology: "#40c98b", protocol: "#40c98b",
-        finding: "#f08a68"
+        form: "#a78bfa", workflow: "#a78bfa", static_asset: "#a78bfa",
+        technology: "#40c98b", protocol: "#40c98b", api_contract: "#40c98b",
+        identity_provider: "#54c4a4", finding: "#f08a68"
     };
     const svgNS = "http://www.w3.org/2000/svg";
-    const width = 1700;
-    const columnX = [80, 300, 525, 770, 1020, 1300, 1590];
+    const width = 1800;
+    const columnX = [70, 290, 510, 730, 950, 1170, 1400, 1670];
     let transform = { x: 0, y: 0, scale: 1 };
     let selectedId = "";
     let drag = null;
@@ -151,8 +151,8 @@
         viewport.appendChild(defs);
 
         const labels = [
-            "النطاق", "المضيفون", "مجموعات المسارات", "المسارات والخدمات",
-            "النماذج وسير العمل", "التقنيات والبروتوكولات", "النتائج"
+            "النطاق", "المضيفون", "المنافذ", "مجموعات المسارات",
+            "المسارات والخدمات", "النماذج والأصول", "التقنيات والهوية", "النتائج"
         ];
         labels.forEach((label, index) => {
             const x = columnX[index];
