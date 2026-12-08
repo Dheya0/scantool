@@ -708,6 +708,10 @@ def critical_route_active_test_route(profile_id):
         # The central safe-request policy remains enabled for every target request.
         options["assessment_mode"] = "adaptive"
         options["scope_paths"] = [selected["path"]]
+        # Disable aiohttp and browser crawling: the shared URL-aware policy
+        # enforces exact path scope for each Requests-based target operation.
+        options["async_crawl"] = False
+        options["dynamic_analysis"] = "off"
         options["site_intelligence_enabled"] = False
         options["adaptive_discovery"] = True
         options["critical_route_test"] = True
