@@ -194,6 +194,11 @@ def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
     return False
 
 
+def has_stateful_operation_parameters(value: Any) -> bool:
+    """Public request-policy predicate for mutation-bearing structured inputs."""
+    return _contains_mutating_action_field(value)
+
+
 def _is_read_only_route(url: str, explicit: bool = False) -> bool:
     if _is_mutating_route(url):
         return False
