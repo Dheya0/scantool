@@ -423,3 +423,39 @@ def test_sensitive_openapi_parameter_examples_are_not_persisted():
     assert "private-array-token" not in serialized
     assert "private-item-token" not in serialized
     assert "private-user" not in serialized
+
+
+def test_nested_json_input_path_rejects_unbounded_array_growth():
+    import pytest
+
+    body = {"items": []}
+    with pytest.raises(ValueError, match="array index"):
+        ScannerModule._set_nested_value(
+            body, ["items", 10**9, "name"], "synthetic"
+        )
+    assert body == {"items": []}
+
+
+@pytest.mark.parametrize("bad_index", [-1, 33, "999999999", True])
+def test_nested_json_input_path_rejects_invalid_array_indexes(bad_index):
+    import pytest
+
+    body = {"items": []}
+    with pytest.raises(ValueError):
+        ScannerModule._set_nested_value(
+            body, ["items", bad_index, "name"], "synthetic"
+        )
+    assert body == {"items": []}
+
+
+def test_nested_json_input_path_bounds_depth_and_preserves_valid_arrays():
+    import pytest
+
+    body = {}
+    ScannerModule._set_nested_value(
+        body, ["items", 0, "details", "name"], "synthetic"
+    )
+    assert body == {"items": [{"details": {"name": "synthetic"}}]}
+
+    with pytest.raises(ValueError, match="between 1 and 16"):
+        ScannerModule._set_nested_value(body, ["a"] * 17, "blocked")
