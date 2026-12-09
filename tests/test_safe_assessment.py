@@ -442,3 +442,20 @@ def test_safe_graphql_policy_allows_read_query_with_write_word_in_string_or_comm
     )
     assert allowed is True
     assert reason == "adaptive_read_only_probe"
+
+
+@pytest.mark.parametrize("request_kwargs", [
+    {"params": [("action", "delete")]},
+    {"data": "operation=transfer"},
+    {"data": '{"workflow":{"operation":{"type":"mutation"}}}'},
+    {"json": {"query": "mutation RemoveRecord { removeRecord { id } }"}},
+])
+def test_safe_policy_rejects_mutations_in_all_requests_parameter_shapes(request_kwargs):
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        request_kwargs,
+        assessment_read_only=True,
+    )
+    assert allowed is False
+    assert reason == "stateful_operation_parameter_not_probeable"
