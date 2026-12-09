@@ -535,3 +535,87 @@ def test_plan_priority_never_promotes_sensitive_stateful_or_critical_points():
     assert not any(item.get("_adaptive_test_plan") for item in ordered if item["param"] == "access_token")
     assert metrics["planned_points_matched"] == 1
 
+def test_asset_task_ledger_tracks_real_assessment_and_hashed_input_identity():
+    task = {
+        "id": "task-clean",
+        "family": "api_input_contract_review",
+        "target_asset_key": "asset-1",
+        "target_fingerprint": "asset-fingerprint",
+        "target_locator": "https://app.example.test/catalog",
+        "decision": "read_only_candidate",
+        "execution_performed": False,
+        "priority_score": 78,
+        "candidate_modules": ["AdaptiveBehaviorModule"],
+    }
+    point = {
+        "url": "https://app.example.test/catalog?q=private-value",
+        "method": "GET",
+        "param": "q",
+        "input_location": "query",
+        "_adaptive_test_plan": {
+            "task_ids": ["task-clean"],
+            "families": ["api_input_contract_review"],
+            "priority_score": 78,
+        },
+    }
+    ledger = AdaptiveBehaviorModule._build_task_execution_ledger(
+        {"status": "ready", "tasks": [task]}, [point], [point]
+    )
+    fingerprint = AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+    assert ledger["task-clean"]["result_state"] == "queued"
+    assert ledger["task-clean"]["matched_points"] == 1
+
+    AdaptiveBehaviorModule._record_task_execution(
+        ledger,
+        ["task-clean"],
+        "assessed_no_anomaly",
+        requests_sent=7,
+        tested=True,
+        point_fingerprint=fingerprint,
+    )
+    result = AdaptiveBehaviorModule._finalize_task_execution_ledger(ledger)[0]
+
+    assert result["result_state"] == "assessed_no_anomaly"
+    assert result["tested_points"] == 1
+    assert result["selected_points"] == 1
+    assert result["requests_sent"] == 7
+    assert result["evidence_fingerprint"]
+    assert "private-value" not in repr(result)
+    assert "'q'" not in repr(result)
+
+
+def test_asset_task_ledger_does_not_call_unmatched_or_inconclusive_assets_clean():
+    task = {
+        "id": "task-no-input",
+        "family": "endpoint_surface_review",
+        "target_asset_key": "asset-2",
+        "target_fingerprint": "asset-fingerprint-2",
+        "target_locator": "https://app.example.test/catalog",
+        "decision": "read_only_candidate",
+        "execution_performed": False,
+        "priority_score": 30,
+        "candidate_modules": ["AdaptiveBehaviorModule"],
+    }
+    ledger = AdaptiveBehaviorModule._build_task_execution_ledger(
+        {"status": "ready", "tasks": [task]}, [], []
+    )
+    unmatched = AdaptiveBehaviorModule._finalize_task_execution_ledger(ledger)[0]
+    assert unmatched["result_state"] == "no_matching_input"
+    assert unmatched["tested_points"] == 0
+
+    point = {
+        "url": "https://app.example.test/catalog?q=x",
+        "method": "GET",
+        "param": "q",
+        "_adaptive_test_plan": {"task_ids": ["task-no-input"]},
+    }
+    ledger = AdaptiveBehaviorModule._build_task_execution_ledger(
+        {"status": "ready", "tasks": [task]}, [point], [point]
+    )
+    AdaptiveBehaviorModule._record_task_execution(
+        ledger, ["task-no-input"], "baseline_unstable", requests_sent=2, tested=False
+    )
+    inconclusive = AdaptiveBehaviorModule._finalize_task_execution_ledger(ledger)[0]
+    assert inconclusive["result_state"] == "inconclusive"
+    assert inconclusive["tested_points"] == 0
+
