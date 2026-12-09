@@ -343,3 +343,8 @@ body.scan-progress-page { background:var(--chat-canvas) !important; color:var(--
   .scan-progress-page .status-sidebar { min-height:0; }
   .scan-progress-page .log-terminal { height:45vh; }
 }
+
+.scan-progress-page > .footer { display:none !important; }
+.scan-progress-page .status-sidebar label { color:#949494 !important; font-size:10px; letter-spacing:.04em; }
+.scan-progress-page .stat-box .value { color:#ededed; }
+.scan-progress-page #scan-status { font-size:13px; }
