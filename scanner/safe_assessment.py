@@ -150,6 +150,21 @@ def _contains_mutating_action_content(value: Any, *, depth: int = 0) -> bool:
     return bool(tokens.intersection(_MUTATING_ROUTE_HINTS))
 
 
+def _graphql_document_has_stateful_operation(document: Any) -> bool:
+    """Reject GraphQL write/stream operation definitions before any POST is sent."""
+    if not isinstance(document, str) or len(document) > 64_000:
+        return False
+    # Remove comments and quoted values so keywords are operation definitions,
+    # not ordinary user text, field names, or string contents.
+    cleaned = re.sub(r'(?m)#.*$', '', document)
+    cleaned = re.sub(r'(?s)""".*?"""', ' ', cleaned)
+    cleaned = re.sub(r'"(?:\\.|[^"\\])*"', ' ', cleaned)
+    return bool(re.search(
+        r'(?i)\b(?:mutation|subscription)\s*(?:[_A-Za-z][_0-9A-Za-z]*\s*)?\{',
+        cleaned,
+    ))
+
+
 def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
     """Find state-changing operation fields inside structured request parameters."""
     if depth > 12:
@@ -160,6 +175,8 @@ def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
             key_tokens = re.findall(r"[a-z0-9]+", key)
             normalized_key = "_".join(key_tokens)
             if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
+                return True
+            if normalized_key in {"query", "graphql_query"} and _graphql_document_has_stateful_operation(child):
                 return True
             if (
                 normalized_key in _MUTATING_QUERY_KEYS
@@ -201,7 +218,7 @@ _CRITICAL_ROUTE_MARKERS = frozenset({
     "disable", "enable", "upload", "import", "invite", "cancel",
     "archive", "publish", "restore", "tenant", "owner", "member",
     "employee", "group", "execute", "invoke", "run", "save", "start", "stop",
-    "activate", "deactivate", "grant", "mutation", "write", "stateful",
+    "activate", "deactivate", "grant", "mutation", "subscription", "write", "stateful",
 })
 
 
