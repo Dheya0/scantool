@@ -4,7 +4,7 @@
 
 The adaptive test planner converts the sanitized application graph and the tenant's prior assessment memory into a deterministic, ranked review plan. It is a recommendation engine, not an exploit runner.
 
-The planner is invoked after crawler and application-surface discovery, before phase-four active modules are scheduled. It records its output under `results.site_intelligence.adaptive_test_plan`, and the site-map page displays the bounded, sanitized plan from the latest completed scan owned by the requesting user.
+The planner is invoked after crawler and application-surface discovery, before phase-four active modules are scheduled. It records its output under `results.site_intelligence.adaptive_test_plan`, and the site-map page displays the bounded, sanitized plan from the latest completed scan owned by the requesting user. The plan is also consumed by the adaptive behavior module as an asset-level ordering signal; this is a separate execution boundary from planning itself.
 
 ## Evidence inputs
 
@@ -40,7 +40,11 @@ The planner itself:
 - Attempts no state changes.
 - Does not auto-enable modules.
 
-Only tasks classified as `read_only_candidate` contribute to phase-four module ordering, and the planner can reorder only modules already selected or enabled by existing orchestration policy. Approval-required tasks remain visible in the plan but cannot promote an active module.
+Only tasks classified as `read_only_candidate` contribute to phase-four module ordering, and the planner can reorder only modules already selected or enabled by existing orchestration policy. In addition, `AdaptiveBehaviorModule` matches eligible tasks against discovered input points by exact scheme, host, effective port, HTTP method, and route path. Stable path-template segments such as `/records/{id}` match one concrete path segment. Matching points are moved earlier in the module's existing bounded queue according to the plan score. Query strings do not participate in route identity.
+
+This integration is deliberately an ordering mechanism, not arbitrary task execution. It does not synthesize a new module call for every recommendation, widen the discovered input set, execute GraphQL mutations, or bypass the module's own read-only POST contract, sensitive-input filter, critical-route policy, scan budget, or network scope. Tasks that require approval, passive review, have no matching input point, or target another module remain recommendations only. The module summary records eligible task counts, matching/selected/tested point counts, and whether plan-based ordering occurred; reasoning traces retain only bounded task IDs, review families, and the score—not input values.
+
+Approval-required tasks remain visible in the plan but cannot promote an active module.
 
 The existing critical-route authorization workflow remains authoritative. It requires an explicit operator acknowledgement and a separate child scan bounded to the exact inventoried route, source scan, and asset. The shared critical-route policy is applied to adaptive probes in SQL injection, XSS, SSRF, SSTI, command injection, NoSQL, LFI, open redirect, access-control comparison, GraphQL, and forged JWT replay. Local-only JWT signature verification is not blocked because it sends no request.
 
@@ -52,6 +56,6 @@ The planner accepts only a complete graph. Incomplete graph construction yields 
 
 ## Persistence and presentation
 
-The plan is stored with the completed scan result, not merged into the stable structural graph. The site-map route retrieves it through the profile's latest completed scan only after confirming that the scan belongs to the same owner as the profile. The UI displays recommendation metadata and explicitly states that no task was executed.
+The plan is stored with the completed scan result, not merged into the stable structural graph. The site-map route retrieves it through the profile's latest completed scan only after confirming that the scan belongs to the same owner as the profile. The UI provides live search and decision/priority filters over the bounded task list, and explains the discovery → evidence matching → guarded execution lifecycle. The plan itself continues to state that task records are recommendations and are not individually executed; actual adaptive point ordering is reported separately by the module's scan summary.
 
 Raw request bodies, payload values, cookies, credentials, and response bodies are not added to the plan.
