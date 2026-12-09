@@ -480,7 +480,7 @@ def test_evidence_plan_matches_parameterized_route_template_by_one_segment():
 
     ordered, metrics = module._prioritize_points_with_plan(points, plan)
 
-    assert ordered[0]["url"].startswith("https://app.example.test/records/123?")
+    assert ordered[0]["url"].startswith("https://app.example.test/catalog/123?")
     assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["record-detail"]
     assert "AdaptiveBehaviorModule" in plan["tasks"][0]["candidate_modules"]
     assert metrics["planned_points_matched"] == 1
