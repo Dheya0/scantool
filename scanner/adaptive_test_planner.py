@@ -396,6 +396,11 @@ def build_adaptive_test_plan(
         key=lambda item: (-item["priority_score"], item["target_locator"], item["family"], item["id"]),
     )[:_MAX_TASKS]
     for task in tasks:
+        # Only tasks already classified as read-only candidates may influence
+        # active-module ordering. Approval-required and passive-review tasks stay
+        # visible in the plan but cannot pull an active module forward.
+        if task["decision"] != "read_only_candidate":
+            continue
         for module_name in task["candidate_modules"]:
             module_scores[module_name] = max(module_scores[module_name], task["priority_score"])
 
