@@ -1550,7 +1550,7 @@ class EthicalSecurityScannerV7:
         # profile. General target authorization is not consent to alter records.
         if any(
             has_stateful_operation_parameters(kwargs.get(field))
-            for field in ("params", "data", "json")
+            for field in ("params", "data", "json", "headers")
         ):
             reason = "stateful_operation_parameter_not_probeable"
             with self.vulnerability_lock:
