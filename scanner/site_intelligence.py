@@ -1195,6 +1195,18 @@ def build_application_graph(target_url: str, options: dict, results: dict):
                         "field_name_only": True,
                     })
 
+        # Also connect workflow-declared fields to relevant invariants after the
+        # test-case layer has introduced any fields absent from discovered forms.
+        for invariant_name, invariant_key in invariant_keys.items():
+            for field_name, field_keys in input_field_nodes_by_name.items():
+                if associate_field_with_invariant(field_name, invariant_name):
+                    for field_key in field_keys:
+                        add_edge(field_key, invariant_key, "associated_with_invariant", {
+                            "association_basis": "field_name_semantics",
+                            "automated_confidence": "heuristic",
+                            "security_finding": False,
+                        })
+
     # Merge passive browser flow, page, and loader correlations into the durable graph.
     # Session IDs and loader IDs are deliberately discarded; observed ordering never
     # becomes a claim of causality, and this phase itself sends no requests.
@@ -1215,7 +1227,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     def ensure_browser_endpoint(raw_endpoint, fallback_method="GET"):
         text_value = str(raw_endpoint or "").strip()
-        match = re.match(r"^([A-Z]{1,12})\\s+(.+)$", text_value)
+        match = re.match(r"^([A-Z]{1,12})\s+(.+)$", text_value)
         if match:
             method = match.group(1).upper()
             raw_url = match.group(2)
@@ -1341,12 +1353,16 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         )
         if not endpoint_key or not safe:
             continue
+        try:
+            observation_count = min(10000, max(0, int(endpoint.get("observations") or 0)))
+        except (TypeError, ValueError):
+            observation_count = 0
         for source_page in _items(endpoint.get("source_pages", []))[:80]:
             page_key, page_safe = ensure_browser_page(source_page)
             if page_key:
                 add_edge(page_key, endpoint_key, "loads_endpoint", {
                     "method": method,
-                    "observations": min(10000, max(0, int(endpoint.get("observations") or 0))),
+                    "observations": observation_count,
                     "correlation": "browser_source_page_observation",
                     "causality_proven": False,
                 })
@@ -1473,6 +1489,10 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         )
         if not endpoint_key:
             continue
+        try:
+            variation_observations = min(10000, max(0, int(variation.get("observations") or 0)))
+        except (TypeError, ValueError):
+            variation_observations = 0
         variation_key = add_node(
             "response_variation",
             f"{safe['locator'] if safe else 'unknown'}|statuses:{_hash(sorted(_items(variation.get('statuses', []))))}",
@@ -1482,7 +1502,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
                     int(item) for item in _items(variation.get("statuses", []))
                     if str(item).isdigit()
                 })[:20],
-                "observations": min(10000, max(0, int(variation.get("observations") or 0))),
+                "observations": variation_observations,
                 "interpretation": str(variation.get("interpretation") or "state_or_input_dependent_response")[:80],
                 "confirmed_vulnerability": False,
             },
