@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-chat1">
 <style>
     /* تحسينات بصرية إضافية لصفحة التقدم */
     .scan-progress-page { background-color: #0b0e14; overflow-x: hidden; }
@@ -63,7 +64,7 @@
             <header class="mb-5">
                 <div class="d-flex justify-content-between align-items-start mb-4">
                     <div>
-                        <h2 class="fw-bold text-white mb-1">Scanning System...</h2>
+                        <h2 class="fw-bold text-white mb-1">المساعد ينفّذ التقييم الأمني</h2>
                         <div class="d-flex align-items-center gap-2">
                             <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25">ID: {{ scan_id[:8] }}</span>
                             <code class="text-muted">{{ target_url }}</code>
@@ -90,7 +91,7 @@
                     <div class="terminal-dot dot-red"></div>
                     <div class="terminal-dot dot-yellow"></div>
                     <div class="terminal-dot dot-green"></div>
-                    <small class="ms-2 text-muted fw-bold">SCANNER_LOGS</small>
+                    <small class="ms-2 text-muted fw-bold">رسائل تنفيذ المحرك</small>
                 </div>
                 <div id="log-terminal" class="log-terminal" aria-live="polite">
                     <div class="log-line text-info">Waiting for the scan worker to claim this job...</div>
@@ -103,7 +104,7 @@
     <div class="col-lg-3">
         <div class="status-sidebar shadow-lg">
             <h5 class="text-white fw-bold mb-4 border-bottom border-secondary pb-3">
-                <i class="bi bi-cpu-fill me-2 text-primary"></i>Live Engine
+                <i class="bi bi-cpu-fill me-2 text-primary"></i>حالة المحرك الحية
             </h5>
 
             <div class="vstack gap-4">
