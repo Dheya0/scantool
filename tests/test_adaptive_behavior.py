@@ -343,3 +343,118 @@ def test_graphql_mutations_are_never_classified_as_read_only_post():
         "method": "post",
         "context": {"operation_type": "query"},
     }) is True
+
+def test_evidence_plan_prioritizes_matching_read_only_assets_only():
+    context = FakeContext()
+    module = make_module(context)
+    points = [
+        {
+            "url": "https://app.example.test/catalog?q=base",
+            "method": "GET",
+            "param": "q",
+            "input_location": "query",
+        },
+        {
+            "url": "https://app.example.test/api/search/",
+            "method": "GET",
+            "param": "term",
+            "input_location": "query",
+        },
+    ]
+    plan = {
+        "status": "ready",
+        "tasks": [
+            {
+                "id": "catalog-low",
+                "target_locator": "https://app.example.test/catalog",
+                "method": "GET",
+                "decision": "read_only_candidate",
+                "execution_performed": False,
+                "priority_score": 42,
+                "family": "endpoint_surface_review",
+                "candidate_modules": ["AdaptiveBehaviorModule"],
+            },
+            {
+                "id": "search-high",
+                "target_locator": "https://app.example.test/api/search",
+                "method": "GET",
+                "decision": "read_only_candidate",
+                "execution_performed": False,
+                "priority_score": 91,
+                "family": "api_input_contract_review",
+                "candidate_modules": ["AdaptiveBehaviorModule"],
+            },
+            {
+                "id": "search-sensitive",
+                "target_locator": "https://app.example.test/api/search",
+                "method": "GET",
+                "decision": "requires_operator_approval",
+                "execution_performed": False,
+                "priority_score": 100,
+                "family": "authorization_boundary_review",
+                "candidate_modules": ["AdaptiveBehaviorModule"],
+            },
+        ],
+    }
+
+    ordered, metrics = module._prioritize_points_with_plan(points, plan)
+
+    assert ordered[0]["url"].startswith("https://app.example.test/api/search")
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["search-high"]
+    assert ordered[0]["_adaptive_test_plan"]["priority_score"] == 91
+    assert ordered[1]["_adaptive_test_plan"]["priority_score"] == 42
+    assert metrics["planned_points_matched"] == 2
+    assert metrics["planned_points_selected"] == 2
+    assert metrics["plan_driven_point_ordering"] is True
+    assert metrics["adaptive_plan_read_only_tasks"] == 2
+
+
+def test_evidence_plan_route_matching_is_strict_about_origin_and_method():
+    module = make_module(FakeContext())
+    points = [
+        {"url": "https://app.example.test/api/search", "method": "GET", "param": "q"},
+        {"url": "https://other.example.test/api/search", "method": "GET", "param": "q"},
+        {"url": "https://app.example.test/api/search", "method": "POST", "param": "q"},
+    ]
+    plan = {
+        "status": "ready",
+        "tasks": [{
+            "id": "safe-search",
+            "target_locator": "https://app.example.test/api/search",
+            "method": "GET",
+            "decision": "read_only_candidate",
+            "execution_performed": False,
+            "priority_score": 88,
+            "family": "api_input_contract_review",
+            "candidate_modules": ["AdaptiveBehaviorModule"],
+        }],
+    }
+
+    ordered, metrics = module._prioritize_points_with_plan(points, plan)
+
+    assert ordered[0]["url"] == "https://app.example.test/api/search"
+    assert sum(bool(item.get("_adaptive_test_plan")) for item in ordered) == 1
+    assert metrics["planned_points_matched"] == 1
+
+
+def test_incomplete_or_executed_plan_never_changes_adaptive_point_order():
+    module = make_module(FakeContext())
+    points = [
+        {"url": "https://app.example.test/z", "method": "GET", "param": "q"},
+        {"url": "https://app.example.test/a", "method": "GET", "param": "q"},
+    ]
+    ordered, metrics = module._prioritize_points_with_plan(
+        points,
+        {"status": "incomplete_graph", "tasks": [{
+            "id": "not-ready", "target_locator": "https://app.example.test/z",
+            "method": "GET", "decision": "read_only_candidate",
+            "execution_performed": False, "priority_score": 99,
+            "candidate_modules": ["AdaptiveBehaviorModule"],
+        }]},
+    )
+    assert [item["url"] for item in ordered] == [
+        "https://app.example.test/a", "https://app.example.test/z"
+    ]
+    assert metrics["planned_points_matched"] == 0
+    assert metrics["plan_driven_point_ordering"] is False
+
