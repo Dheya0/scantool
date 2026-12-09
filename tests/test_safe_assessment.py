@@ -378,3 +378,35 @@ def test_non_mutating_query_action_does_not_block_read_only_assessment():
     )
     assert allowed is True
     assert reason == "adaptive_read_only_probe"
+
+
+@pytest.mark.parametrize("body", [
+    {"action": "delete"},
+    {"operation": "transfer"},
+    {"workflow": {"operation": {"type": "mutation"}}},
+    {"filters": [{"_method": "DELETE"}]},
+])
+def test_read_only_metadata_cannot_override_stateful_json_body_fields(body):
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": body},
+        assessment_read_only=True,
+        assessment_read_only_explicit=True,
+        require_explicit_read_only=True,
+    )
+    assert allowed is False
+    assert reason == "stateful_operation_parameter_not_probeable"
+
+
+def test_safe_query_operation_body_remains_permitted():
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": {"operation": "query", "filters": {"status": "active"}}},
+        assessment_read_only=True,
+        assessment_read_only_explicit=True,
+        require_explicit_read_only=True,
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
