@@ -118,13 +118,14 @@ def _is_mutating_route(url: str) -> bool:
     for raw_key, raw_value in query_pairs:
         key = _decode_policy_token(raw_key)
         value = _decode_policy_token(raw_value)
-        key_tokens = set(re.findall(r"[a-z0-9]+", key))
+        key_tokens = re.findall(r"[a-z0-9]+", key)
         value_tokens = set(re.findall(r"[a-z0-9]+", value))
-        if key_tokens.intersection(_MUTATING_ROUTE_HINTS):
+        normalized_key = "_".join(key_tokens)
+        if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
             return True
-        if key in _MUTATING_QUERY_KEYS and value_tokens.intersection(_MUTATING_ROUTE_HINTS):
+        if normalized_key in _MUTATING_QUERY_KEYS and value_tokens.intersection(_MUTATING_ROUTE_HINTS):
             return True
-        if key in {"method", "_method"} and value in {"put", "patch", "delete", "trace", "connect"}:
+        if normalized_key in {"method", "_method"} and value in {"put", "patch", "delete", "trace", "connect"}:
             return True
     return False
 
@@ -156,16 +157,25 @@ _CRITICAL_ROUTE_MARKERS = frozenset({
 
 
 def is_critical_route(url: str) -> bool:
-    """Conservatively identify routes that need a separate human-approved test."""
+    """Classify sensitive path and object-reference query routes for separate approval."""
     try:
-        path = unquote(urlparse(str(url or "")).path or "").casefold()
-    except (TypeError, ValueError):
+        parsed = urlparse(str(url or ""))
+        path = _decode_policy_token(parsed.path or "")
+        if re.search(r"%[0-9a-f]{2}", path, re.IGNORECASE):
+            return True
+        path_tokens = {
+            token for token in re.split(r"[/_.\\-]+", path)
+            if token and token not in {"api", "v1", "v2", "v3"}
+        }
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=100)
+        query_tokens = {
+            token
+            for raw_key, _value in query_pairs
+            for token in re.findall(r"[a-z0-9]+", _decode_policy_token(raw_key))
+        }
+    except (TypeError, ValueError, UnicodeError):
         return True
-    tokens = {
-        token for token in re.split(r"[/_.\\-]+", path)
-        if token and token not in {"api", "v1", "v2", "v3"}
-    }
-    return bool(tokens.intersection(_CRITICAL_ROUTE_MARKERS))
+    return bool((path_tokens | query_tokens).intersection(_CRITICAL_ROUTE_MARKERS))
 
 
 def is_critical_route_test_authorized(url: str, options: dict | None = None) -> bool:
