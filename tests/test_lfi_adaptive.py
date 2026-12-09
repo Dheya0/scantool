@@ -35,7 +35,7 @@ def _module(context):
     module.context = context
     module.logger = logging.getLogger("lfi-adaptive-test")
     module._collect_injection_points = lambda: [{
-        "url": "https://app.example.test/document/preview",
+        "url": "https://app.example.test/render/preview",
         "method": "get",
         "param": "file_path",
         "input_location": "query",
@@ -70,8 +70,8 @@ def test_lfi_confirms_only_the_operator_canary_marker():
 
     def fake_send(_point, value):
         if value == "home":
-            return FakeResponse("ordinary page"), "https://app.example.test/document/preview"
-        return FakeResponse("canary content ESSCAN_MARKER_91A7"), "https://app.example.test/document/preview"
+            return FakeResponse("ordinary page"), "https://app.example.test/render/preview"
+        return FakeResponse("canary content ESSCAN_MARKER_91A7"), "https://app.example.test/render/preview"
 
     module._send_payload = fake_send
     module._run_operator_canary_assessment()
