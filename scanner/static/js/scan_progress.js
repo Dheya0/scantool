@@ -54,14 +54,14 @@ class ScanProgressManager {
 
     _statusLabel(status) {
         const labels = {
-            queued: 'QUEUED',
-            started: 'RUNNING',
-            running: 'RUNNING',
-            deferred: 'WAITING',
-            scheduled: 'SCHEDULED',
-            completed: 'COMPLETED',
-            error: 'ERROR',
-            aborted: 'STOPPED'
+            queued: 'بانتظار التنفيذ',
+            started: 'قيد التنفيذ',
+            running: 'قيد التنفيذ',
+            deferred: 'بانتظار الموارد',
+            scheduled: 'مجدول',
+            completed: 'اكتمل',
+            error: 'تعذر الإكمال',
+            aborted: 'تم الإيقاف'
         };
         return labels[status] || status.toUpperCase();
     }
@@ -197,8 +197,8 @@ class ScanProgressManager {
                 const waiting = document.createElement('div');
                 waiting.className = 'log-line text-info';
                 waiting.textContent = this.scanStatus === 'queued'
-                    ? 'Waiting for the scan worker to claim this job...'
-                    : 'Worker connected. Waiting for scan events...';
+                    ? 'تم استلام طلبك. ننتظر بدء عامل الفحص.'
+                    : 'اتصل عامل الفحص بنجاح. ستظهر تحديثات التنفيذ هنا.';
                 this.elements.logTerminal.appendChild(waiting);
             }
             this.lastLogSnapshot = logSnapshot;
