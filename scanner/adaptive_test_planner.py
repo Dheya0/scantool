@@ -135,7 +135,9 @@ def build_adaptive_test_plan(
         approval = list(approval_reasons or [])
         if risk in {"critical", "high"} or attrs.get("operator_review_required"):
             approval.append("The endpoint is classified as high-risk or critical.")
-        if method and method not in _READ_METHODS:
+        if not method:
+            approval.append("The HTTP method is unknown; read-only semantics cannot be verified.")
+        elif method not in _READ_METHODS:
             operation_kind = str(operation_attrs.get("operation_kind") or "").casefold()
             explicitly_read_only = (
                 operation_kind == "query"
@@ -165,6 +167,7 @@ def build_adaptive_test_plan(
             "security_boundary": 10 if family in {
                 "authorization_boundary_review", "sensitive_data_boundary_review"
             } else 0,
+            "input_surface": 8 if family == "api_input_contract_review" else 0,
             "prior_finding": 14 if "A prior finding is due for revalidation." in reasons else 0,
             "response_anomaly": 8 if family == "response_variation_review" else 0,
             "graphql_operation": 8 if family in {
