@@ -265,6 +265,22 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
 
         changed_context = _scan_context()
         changed_context["urls_found"].add("https://app.example.test/new-area")
+        no_match_ledger = [{
+            "task_id": "task-memory-1",
+            "family": "api_input_contract_review",
+            "target_asset_key": "asset-memory-1",
+            "target_locator": "https://app.example.test/catalog",
+            "target_fingerprint": "f" * 64,
+            "evidence_fingerprint": "0" * 64,
+            "result_state": "no_matching_input",
+            "priority_score": 82,
+            "matched_points": 0,
+            "selected_points": 0,
+            "tested_points": 0,
+            "requests_sent": 0,
+            "point_fingerprints": [],
+        }]
+        changed_context["adaptive_task_execution_ledger"] = no_match_ledger
         second_results = {
             "context": changed_context,
             "scan_coverage": {"module_states": {
@@ -282,6 +298,9 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         assert second["scan_count"] == 2
         assert second["delta"]["new_assets"] >= 1
         assert second["delta"]["removed_assets_inferred"] == 0
+        after_unmatched_scan = load_site_baseline(user.id, second_scan.target_url, {})
+        assert after_unmatched_scan["adaptive_task_memories"]["task-memory-1"]["result_state"] == "assessed_no_anomaly"
+        assert after_unmatched_scan["adaptive_task_memories"]["task-memory-1"]["due"] is False
         profile = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
         assert db.session.query(SiteAsset).filter_by(profile_id=profile.id).count() >= 1
         assert db.session.query(SiteRelation).filter_by(profile_id=profile.id).count() >= 1
