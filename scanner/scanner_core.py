@@ -27,6 +27,7 @@ from .scoped_browser_proxy import ScopedBrowserProxy
 from .safe_assessment import (
     check_safe_request,
     is_critical_route_active_test_allowed,
+    has_stateful_operation_parameters,
     is_safe_assessment,
 )
 
@@ -1541,6 +1542,32 @@ class EthicalSecurityScannerV7:
                     self.logger.debug("Unable to publish critical-route block counter.", exc_info=True)
             self.logger.warning(
                 "Blocked %s request to a critical route without exact-path consent.",
+                str(method).upper(),
+            )
+            return False
+
+        # Mutation-bearing structured inputs are forbidden in every scan
+        # profile. General target authorization is not consent to alter records.
+        if any(
+            has_stateful_operation_parameters(kwargs.get(field))
+            for field in ("params", "data", "json")
+        ):
+            reason = "stateful_operation_parameter_not_probeable"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                stats["stateful_operation_parameter_blocks"] = (
+                    stats.get("stateful_operation_parameter_blocks", 0) + 1
+                )
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish stateful-input block counter.", exc_info=True)
+            self.logger.warning(
+                "Blocked %s request containing a state-changing operation field.",
                 str(method).upper(),
             )
             return False
