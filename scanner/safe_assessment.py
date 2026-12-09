@@ -132,12 +132,15 @@ def _is_mutating_route(url: str) -> bool:
     for raw_key, raw_value in query_pairs:
         key = _decode_policy_token(raw_key)
         value = _decode_policy_token(raw_value)
-        key_tokens = re.findall(r"[a-z0-9]+", key)
-        value_tokens = set(re.findall(r"[a-z0-9]+", value))
+        key_tokens = _policy_tokens(raw_key)
+        value_tokens = _policy_tokens(raw_value)
         normalized_key = "_".join(key_tokens)
+        compact_value = "".join(value_tokens)
         if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
             return True
-        if normalized_key in _MUTATING_QUERY_KEYS and value_tokens.intersection(_MUTATING_ROUTE_HINTS):
+        if normalized_key in _MUTATING_QUERY_KEYS and any(
+            compact_value.startswith(action) for action in _MUTATING_ROUTE_HINTS
+        ):
             return True
         if normalized_key in {"method", "_method"} and value in {"put", "patch", "delete", "trace", "connect"}:
             return True
@@ -157,11 +160,11 @@ def _contains_mutating_action_content(value: Any, *, depth: int = 0) -> bool:
             _contains_mutating_action_content(item, depth=depth + 1)
             for item in value
         )
-    tokens = set(_policy_tokens(value))
+    tokens = _policy_tokens(value)
     compact = "".join(tokens)
     if any(compact.startswith(action) for action in _MUTATING_ROUTE_HINTS):
         return True
-    return bool(tokens.intersection(_MUTATING_ROUTE_HINTS))
+    return bool(set(tokens).intersection(_MUTATING_ROUTE_HINTS))
 
 
 def _graphql_document_has_stateful_operation(document: Any) -> bool:
@@ -297,10 +300,7 @@ def is_critical_route(url: str) -> bool:
         path = _decode_policy_token(parsed.path or "")
         if re.search(r"%[0-9a-f]{2}", path, re.IGNORECASE):
             return True
-        path_tokens = {
-            token for token in re.split(r"[/_.\\-]+", path)
-            if token and token not in {"api", "v1", "v2", "v3"}
-        }
+        path_tokens = set(_policy_tokens(path))
         query_pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=100)
         query_tokens = {
             token
