@@ -74,16 +74,10 @@ class AdaptiveBehaviorModule(ScannerModule):
         }
 
         points = self._collect_injection_points()
-        points = sorted(
-            points,
-            key=lambda item: (
-                str(item.get("url", "")),
-                str(item.get("method", "")).lower(),
-                str(item.get("param", "")),
-                str(item.get("input_location", "")),
-            ),
-        )
         summary["input_points_found"] = len(points)
+        plan = self.context.get_shared_data("adaptive_test_plan", {}) or {}
+        points, plan_metrics = self._prioritize_points_with_plan(points, plan)
+        summary.update(plan_metrics)
         request_count = 0
         reasoning_traces = []
 
@@ -142,6 +136,8 @@ class AdaptiveBehaviorModule(ScannerModule):
                 continue
 
             summary["input_points_tested"] += 1
+            if point.get("_adaptive_test_plan"):
+                summary["planned_points_tested"] += 1
             threshold = max(self.MIN_ANOMALY_SCORE, baseline_noise + 0.15)
             evaluated = []
 
@@ -322,6 +318,117 @@ class AdaptiveBehaviorModule(ScannerModule):
         )
 
     @staticmethod
+    def _normalized_route_identity(value):
+        """Create a strict origin/path identity; query values never affect route matching."""
+        try:
+            parsed = urlparse(str(value or ""))
+            host = (parsed.hostname or "").casefold().rstrip(".")
+            scheme = (parsed.scheme or "").casefold()
+            if not host or scheme not in {"http", "https"}:
+                return None
+            port = parsed.port
+        except (TypeError, ValueError):
+            return None
+        if port == (443 if scheme == "https" else 80):
+            port = None
+        path = re.sub(r"/{2,}", "/", parsed.path or "/")
+        path = path.rstrip("/") or "/"
+        return scheme, host, port, path
+
+    @classmethod
+    def _planned_route_matches(cls, point_url, target_locator):
+        point_identity = cls._normalized_route_identity(point_url)
+        target_identity = cls._normalized_route_identity(target_locator)
+        if not point_identity or not target_identity:
+            return False
+        if point_identity[:3] != target_identity[:3]:
+            return False
+        point_path, target_path = point_identity[3], target_identity[3]
+        if point_path == target_path:
+            return True
+        # Graph routes may contain stable path templates such as /records/{id}.
+        pattern = re.escape(target_path)
+        pattern = re.sub(r"\\\\\{[^/{}]+\\\\\}", r"[^/]+", pattern)
+        return bool(re.fullmatch(pattern, point_path))
+
+    @classmethod
+    def _prioritize_points_with_plan(cls, points, plan):
+        """Order real input points using only matching, read-only eligible plan tasks.
+
+        This does not broaden scope, enable modules, or relax the module's own
+        read-only, sensitive-input, critical-route, and request-budget checks.
+        """
+        plan = plan if isinstance(plan, dict) else {}
+        tasks = plan.get("tasks", [])
+        if not isinstance(tasks, list) or plan.get("status") != "ready":
+            tasks = []
+        eligible = [
+            task for task in tasks
+            if isinstance(task, dict)
+            and task.get("decision") == "read_only_candidate"
+            and task.get("execution_performed") is False
+            and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
+            and str(task.get("method") or "").upper() in cls._SAFE_METHODS
+        ]
+
+        decorated = []
+        matched_count = 0
+        for raw_point in points or []:
+            if not isinstance(raw_point, dict):
+                continue
+            point = dict(raw_point)
+            point_method = str(point.get("method") or "GET").upper()
+            matches = []
+            if point_method in cls._SAFE_METHODS:
+                for task in eligible:
+                    task_method = str(task.get("method") or "").upper()
+                    if task_method != point_method:
+                        continue
+                    if cls._planned_route_matches(
+                        point.get("url"), task.get("target_locator")
+                    ):
+                        matches.append(task)
+            matches.sort(
+                key=lambda task: (
+                    -int(task.get("priority_score", 0) or 0),
+                    str(task.get("id") or ""),
+                )
+            )
+            if matches:
+                winner = matches[0]
+                point["_adaptive_test_plan"] = {
+                    "task_ids": [str(item.get("id") or "")[:32] for item in matches[:5]],
+                    "families": list(dict.fromkeys(
+                        str(item.get("family") or "")[:64] for item in matches[:5]
+                    )),
+                    "priority_score": max(0, min(100, int(winner.get("priority_score", 0) or 0))),
+                }
+                matched_count += 1
+            decorated.append(point)
+
+        decorated.sort(
+            key=lambda point: (
+                0 if point.get("_adaptive_test_plan") else 1,
+                -int(point.get("_adaptive_test_plan", {}).get("priority_score", 0) or 0),
+                str(point.get("url", "")),
+                str(point.get("method", "")).lower(),
+                str(point.get("param", "")),
+                str(point.get("input_location", "")),
+            )
+        )
+        selected = decorated[:cls.MAX_POINTS]
+        return decorated, {
+            "adaptive_plan_status": str(plan.get("status") or "unavailable")[:32],
+            "adaptive_plan_read_only_tasks": len(eligible),
+            "planned_points_matched": matched_count,
+            "planned_points_selected": sum(
+                1 for point in selected if point.get("_adaptive_test_plan")
+            ),
+            "planned_points_tested": 0,
+            "plan_driven_point_ordering": bool(matched_count),
+        }
+
+    @staticmethod
     def _prioritize_probes(probes, point, baseline):
         """Prioritize contract-breaking probes before low-information formatting changes."""
         field = point.get("context", {}).get("field", {})
@@ -413,6 +520,14 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "independent_corroboration": bool(anomaly.get("independent_corroboration")),
             },
             "verification": verification or {},
+            "adaptive_plan": (
+                {
+                    "task_ids": point["_adaptive_test_plan"].get("task_ids", [])[:5],
+                    "families": point["_adaptive_test_plan"].get("families", [])[:5],
+                    "priority_score": point["_adaptive_test_plan"].get("priority_score", 0),
+                }
+                if isinstance(point.get("_adaptive_test_plan"), dict) else {}
+            ),
             "outcome": outcome,
             "confirmed_behavioral_anomaly": bool(confirmed),
             "security_vulnerability_confirmed": False,
