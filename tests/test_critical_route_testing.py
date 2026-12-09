@@ -272,3 +272,27 @@ def test_critical_route_rejects_malformed_url_without_leaking_parser_exception()
             "critical-route-key",
             "https://[invalid]/admin/users",
         )
+
+
+def test_critical_route_port_allowlist_comes_only_from_selected_endpoint():
+    from scanner.critical_route_testing import _candidate_ports
+
+    graph = graph_fixture()
+    graph["nodes"].append(
+        {"type": "api_endpoint", "locator": "https://other.example.test:9443/private"}
+    )
+    selected = graph["nodes"][1]
+    assert _candidate_ports(graph, selected) == {80, 443}
+
+    selected["locator"] = "https://app.example.test:8443/admin/users"
+    assert _candidate_ports(graph, selected) == {80, 443, 8443}
+
+
+def test_critical_route_rejects_control_characters_before_queueing():
+    with pytest.raises(CriticalRouteTestError, match="Control characters"):
+        validate_critical_route_test_target(
+            graph_fixture(),
+            "https://app.example.test/",
+            "critical-route-key",
+            "https://app.example.test/admin/users\n?search=ESSCAN_TEST",
+        )
