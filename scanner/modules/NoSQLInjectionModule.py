@@ -10,7 +10,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class NoSQLInjectionModule(ScannerModule):
@@ -121,6 +121,8 @@ class NoSQLInjectionModule(ScannerModule):
         """Compare scalar and structured input handling without changing query semantics."""
         candidates = []
         for point in self._collect_injection_points():
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+                continue
             method = str(point.get("method", "get")).lower()
             location = str(point.get("input_location", "query")).lower()
             if method not in {"get", "post"} or location not in {"query", "body"}:
