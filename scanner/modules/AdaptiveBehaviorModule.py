@@ -43,7 +43,7 @@ class AdaptiveBehaviorModule(ScannerModule):
     )
 
     def run(self):
-        options = self.context.options
+        options = getattr(self.context, "options", {})
         if options.get("adaptive_discovery", True) is False:
             self.logger.info("Adaptive behavior discovery disabled by scan options.")
             return
