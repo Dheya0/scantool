@@ -1,12 +1,12 @@
-# Temporary evaluation deployment; all compute remains on the Free plan.
-# The Postgres and Key Value resources are existing Free resources in the same workspace.
+# Single preview deployment sourced from the canonical main branch.
+# This is a preview stack, not a production deployment; it requires the existing Postgres and Key Value resources in the same workspace.
 services:
   - type: web
     name: ethical-security-scanner-preview
     runtime: docker
     plan: free
     region: frankfurt
-    branch: release/hardening-v1
+    branch: main
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python preview_supervisor.py
