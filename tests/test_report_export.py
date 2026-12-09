@@ -1,0 +1,63 @@
+"""Regression tests for safe structured report export."""
+
+import json
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+from scanner.main_routes import _build_safe_export_bundle, _csv_safe_cell
+
+
+def test_safe_export_redacts_target_credentials_queries_and_raw_evidence():
+    scan = SimpleNamespace(
+        id="scan-123",
+        target_url="https://operator:top-secret@example.test/account/77?access_token=private#section",
+        created_at=datetime(2026, 12, 9, tzinfo=timezone.utc),
+    )
+    results = {
+        "risk_score": 42,
+        "scan_stats": {
+            "total_requests": 17,
+            "requests_blocked": 2,
+            "api_token": "must-not-export",
+            "status": "running",
+        },
+        "vulnerabilities": [{
+            "name": "Reflected Input Candidate",
+            "severity": "Medium",
+            "cwe": "CWE-79",
+            "confidence": 0.55,
+            "description": "A bounded test detected an input-dependent response.",
+            "remediation": "Encode output according to its context.",
+            "evidence": {
+                "url": "https://operator:top-secret@example.test/search?q=private&session=secret",
+                "method": "GET",
+                "parameter": "q",
+                "status_code": 200,
+                "response_hash": "a" * 64,
+                "payload_sent": "never-export-this-probe",
+                "response_excerpt": "never-export-this-response-body",
+                "cookie": "session=secret",
+            },
+        }],
+    }
+
+    exported = _build_safe_export_bundle(scan, results, "completed")
+    serialized = json.dumps(exported, ensure_ascii=False)
+
+    assert exported["scan"]["target_origin"] == "https://example.test"
+    assert exported["findings"][0]["evidence"]["url"] == "https://example.test"
+    assert exported["findings"][0]["evidence"]["parameter"] == "q"
+    assert exported["scan_stats"]["total_requests"] == 17
+    assert exported["scan_stats"]["status"] == "completed"
+    for secret in (
+        "operator", "top-secret", "access_token", "private", "must-not-export",
+        "never-export-this-probe", "never-export-this-response-body", "session=secret",
+        "/account/77", "/search?q=",
+    ):
+        assert secret not in serialized
+
+
+def test_csv_cells_are_safe_from_spreadsheet_formula_injection():
+    assert _csv_safe_cell("=HYPERLINK(\"https://attacker.test\")").startswith("'=")
+    assert _csv_safe_cell("@SUM(1,2)").startswith("'@")
+    assert _csv_safe_cell("normal text") == "normal text"
