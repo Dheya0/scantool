@@ -211,6 +211,24 @@
                             {% else %}
                             <span class="text-secondary">مراجعة سلبية</span>
                             {% endif %}
+                            {% if task.get('memory', {}).get('previous_state') %}
+                            <div class="small text-secondary mt-1">
+                                الذاكرة السابقة:
+                                {% if task.get('memory', {}).get('previous_state') == 'assessed_no_anomaly' %}
+                                تقييم سابق بلا شذوذ متكرر
+                                {% elif task.get('memory', {}).get('previous_state') == 'behavioral_anomaly' %}
+                                شذوذ سلوكي سابق
+                                {% else %}
+                                {{ task.get('memory', {}).get('previous_state') }}
+                                {% endif %}
+                                · مرات الرصد: {{ task.get('memory', {}).get('observation_count', 0) }}
+                            </div>
+                            {% if task.get('memory', {}).get('same_target_fingerprint') and task.get('memory', {}).get('same_evidence_fingerprint') %}
+                            <div class="small text-success">بصمة الأصل والأدلة لم تتغير منذ آخر تقييم.</div>
+                            {% elif task.get('memory', {}).get('same_target_fingerprint') %}
+                            <div class="small text-warning">الأصل ثابت لكن أدلة المهمة تغيرت؛ لذلك أُعيدت إلى قائمة الفحص.</div>
+                            {% endif %}
+                            {% endif %}
                             {% if task.get('approval_reasons') %}
                             <ul class="adaptive-plan-reasons mt-1">
                                 {% for reason in task.get('approval_reasons', [])[:3] %}<li>{{ reason }}</li>{% endfor %}
