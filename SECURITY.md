@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the current `main` branch is the supported release line. Development fixes are tested on the integration branch and merged to `main` only after CI succeeds. Historical feature and hardening branches are not maintained releases.
+`main` is the only long-lived, supported, and maintained release branch. Work should use short-lived topic branches only when a pull request is needed; merge them into `main` after required CI checks pass, then remove the topic branch. Do not create or maintain parallel `release/*`, `integration`, or permanent feature branches. Historical branches are archival snapshots, not supported release lines.
 
 ## Reporting a vulnerability
 
