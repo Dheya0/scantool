@@ -104,7 +104,7 @@ def _is_mutating_route(url: str) -> bool:
         if re.search(r"%[0-9a-f]{2}", decoded_path, re.IGNORECASE):
             return True
         segments = {
-            re.sub(r"\\.(?:json|xml|html?)$", "", part)
+            re.sub(r"\.(?:json|xml|html?)$", "", part)
             for part in decoded_path.split("/")
             if part
         }
