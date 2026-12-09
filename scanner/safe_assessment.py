@@ -255,6 +255,11 @@ def has_stateful_operation_parameters(value: Any) -> bool:
     return _contains_mutating_action_field(value)
 
 
+def is_stateful_request_target(url: str) -> bool:
+    """Public predicate for state-changing route and query-parameter semantics."""
+    return _is_mutating_route(url)
+
+
 def _is_read_only_route(url: str, explicit: bool = False) -> bool:
     if _is_mutating_route(url):
         return False
