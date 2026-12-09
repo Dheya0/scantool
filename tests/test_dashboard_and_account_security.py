@@ -178,3 +178,50 @@ def test_scan_progress_page_reconciles_finished_worker_before_rendering():
     assert "reconcile_scan_state(scan)" in route
     assert "db.session.refresh(scan)" in route
     assert route.index("reconcile_scan_state(scan)") < route.index("if scan.status in ['completed', 'error', 'aborted']")
+
+
+def test_dashboard_recent_scan_history_is_tenant_scoped_and_bounded():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+    template = (ROOT / "scanner" / "templates" / "index.html").read_text(encoding="utf-8")
+
+    start = routes.index("def index_route():")
+    end = routes.index("@main_bp.route('/contact'", start)
+    route = routes[start:end]
+    assert ".filter_by(user_id=current_user.id)" in route
+    assert ".order_by(Scan.created_at.desc())" in route
+    assert ".limit(8)" in route
+    assert 'context["recent_scans"] = history' in route
+    assert "chat-history-panel" in template
+    assert "main.results_route" in template
+    assert "main.scan_progress_route" in template
+
+
+def test_results_route_does_not_sleep_waiting_for_empty_reports():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+    start = routes.index("def results_route(scan_id):")
+    end = routes.index("@main_bp.route('/sites')", start)
+    route = routes[start:end]
+
+    assert "reconcile_scan_state(scan)" in route
+    assert "_resolve_scan_status(scan.status, redis_status)" in route
+    assert "time.sleep" not in route
+    assert "max_wait" not in route
+    assert 'context["scan_status"] = status' in route
+
+
+def test_report_distinguishes_completed_empty_findings_from_partial_or_failed_scans():
+    template = (ROOT / "scanner" / "templates" / "results.html").read_text(encoding="utf-8")
+
+    assert "report-state-banner" in template
+    assert "scan_status" in template
+    assert "أُوقف الفحص قبل اكتماله" in template
+    assert "تعذر إكمال التقييم الأمني" in template
+    assert "هذا لا يثبت خلو التطبيق بالكامل" in template
+
+
+def test_progress_page_never_claims_oast_is_connected_without_verification():
+    template = (ROOT / "scanner" / "templates" / "scan_progress.html").read_text(encoding="utf-8")
+
+    assert "لا تُعرض هنا حالة اتصال غير متحقق منها" in template
+    assert "OOB Service" not in template
+    assert "Connected" not in template

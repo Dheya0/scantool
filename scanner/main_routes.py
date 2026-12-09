@@ -62,6 +62,47 @@ def index_route():
         session['scan_verification_token'] = scan_verification_token
         context['scan_verification_token'] = scan_verification_token
         context['csrf_token_for_form'] = generate_csrf()
+
+        # The dashboard history is strictly tenant-scoped and intentionally
+        # bounded; report JSON is read only to build safe summary metadata.
+        recent_scans = (
+            Scan.query
+            .filter_by(user_id=current_user.id)
+            .order_by(Scan.created_at.desc())
+            .limit(8)
+            .all()
+        )
+        history = []
+        for item in recent_scans:
+            try:
+                report = json.loads(item.results or "{}")
+                if not isinstance(report, dict):
+                    report = {}
+            except (TypeError, ValueError, json.JSONDecodeError):
+                report = {}
+            findings = report.get("vulnerabilities")
+            if not isinstance(findings, list):
+                findings = []
+            stats = report.get("scan_stats")
+            if not isinstance(stats, dict):
+                stats = {}
+            status = str(item.status or "queued").strip().lower()
+            status = {
+                "finished": "completed",
+                "failed": "error",
+                "cancelled": "aborted",
+                "canceled": "aborted",
+            }.get(status, status)
+            history.append({
+                "scan_id": item.id,
+                "target_url": item.target_url,
+                "status": status,
+                "created_at": item.created_at.strftime("%Y-%m-%d %H:%M") if item.created_at else "—",
+                "finding_count": len(findings),
+                "risk_score": report.get("risk_score", 0) or 0,
+                "duration": stats.get("duration"),
+            })
+        context["recent_scans"] = history
     return render_template('index.html', title="Home", **context)
 
 
@@ -726,50 +767,75 @@ def abort_scan_route(scan_id):
 @main_bp.route('/results/<scan_id>')
 @login_required
 def results_route(scan_id):
-    """يعرض صفحة النتائج مع حل مشكلة التزامن."""
+    """Render the persisted report without blocking a web worker while waiting for data."""
     scan = db.session.get(Scan, scan_id)
     if not scan or scan.user_id != current_user.id:
         abort(404)
 
-    # 1. جلب الحالة "الحقيقية" من Redis
-    live_status = scan.status
-    if redis_client:
-        redis_status = redis_client.hget(f"scan:{scan_id}", 'status')
-        if redis_status: live_status = redis_status
-
-    # 2. إذا كان الفحص يعمل، أعده لصفحة التقدم
-    if live_status not in ['completed', 'error', 'aborted']:
-        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
-
-    # 3. [حل مشكلة اختفاء النتائج] الانتظار الذكي للحفظ
-    # إذا كانت الحالة منتهية ولكن الحقل فارغ، ننتظر المحرك قليلاً ليقوم بـ Commit
-    results = {}
-    max_wait = 5  # انتظر حتى 5 ثانية للتجريب
-    waited = 0
-    while waited < max_wait:
-        if scan.results and scan.results != '{}' and scan.results != 'null':
-            try:
-                results = json.loads(scan.results)
-                # إذا فعلاً فيه ثغرات، اخرج فورًا
-                if results.get('vulnerabilities'):
-                    break
-            except Exception:
-                pass
-        time.sleep(1)
-        waited += 1
-        db.session.refresh(scan)
-
+    # Reconcile the durable job first. A committed terminal database state wins
+    # over stale Redis state, matching the live-status endpoint.
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+    redis_status = ""
     try:
-        results = json.loads(scan.results or '{}')
-        if results.get('vulnerabilities'):
-            results['vulnerabilities'].sort(key=lambda v: SEVERITY_SCORES.get(v.get('severity'), 0), reverse=True)
-    except Exception as e:
-        logger.error(f"Results Parse Error: {e}")
+        if redis_client is not None:
+            redis_status = redis_client.hget(f"scan:{scan_id}", "status") or ""
+    except Exception:
+        logger.debug("Unable to read cached status for report %s; using PostgreSQL.", scan_id, exc_info=True)
 
-    # [إصلاح 2] تنظيف الكود المتكرر - استدعاء واحد فقط للقالب
-    lang = request.args.get('lang', 'ar')
+    status = _resolve_scan_status(scan.status, redis_status)
+    if status not in {"completed", "error", "aborted"}:
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
+
+    report_warning = None
+    try:
+        results = json.loads(scan.results or "{}")
+        if not isinstance(results, dict):
+            raise ValueError("Persisted report is not a JSON object.")
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.error("Results Parse Error for scan %s: %s", scan_id, exc)
+        results = {}
+
+    if not results:
+        report_warning = "تعذر تحميل التقرير المحفوظ بالكامل. البيانات المعروضة أدناه قد تكون غير مكتملة."
+        results = {
+            "scan_id": scan.id,
+            "target": scan.target_url,
+            "scan_time": scan.created_at.isoformat() if scan.created_at else datetime.now(timezone.utc).isoformat(),
+            "risk_score": 0,
+            "vulnerabilities": [],
+            "scan_stats": {},
+        }
+
+    vulnerabilities = results.get("vulnerabilities")
+    if not isinstance(vulnerabilities, list):
+        vulnerabilities = []
+        report_warning = report_warning or "قائمة النتائج الفنية غير صالحة في التقرير المحفوظ."
+    results["vulnerabilities"] = [item for item in vulnerabilities if isinstance(item, dict)]
+    results["scan_id"] = results.get("scan_id") or scan.id
+    results["target"] = results.get("target") or scan.target_url
+    scan_stats = results.get("scan_stats")
+    if not isinstance(scan_stats, dict):
+        scan_stats = {}
+    scan_stats["status"] = status
+    results["scan_stats"] = scan_stats
+    results["vulnerabilities"].sort(
+        key=lambda item: SEVERITY_SCORES.get(str(item.get("severity") or "").title(), 0),
+        reverse=True,
+    )
+
+    if status == "error":
+        report_warning = report_warning or "توقف الفحص بسبب خطأ؛ النتائج المتاحة جزئية ولا تمثل تغطية كاملة."
+    elif status == "aborted":
+        report_warning = report_warning or "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
+    elif not results["vulnerabilities"]:
+        report_warning = report_warning or "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة. هذا لا يثبت خلو التطبيق بالكامل."
+
+    lang = request.args.get("lang", "ar")
     context = _prepare_report_context(results, lang)
-    return render_template('results.html', **context)
+    context["scan_status"] = status
+    context["report_warning"] = report_warning
+    return render_template("results.html", **context)
 
 
 @main_bp.route('/sites')

@@ -83,6 +83,56 @@
                 </div>
             </section>
 
+            <section class="chat-history-panel" aria-labelledby="recent-scans-title">
+                <div class="chat-history-heading">
+                    <div>
+                        <span class="chat-history-eyebrow">SCAN WORKSPACE</span>
+                        <h2 id="recent-scans-title">آخر الفحوصات</h2>
+                        <p>تابع التقارير السابقة أو ارجع إلى فحص ما زال قيد التنفيذ.</p>
+                    </div>
+                    <span class="chat-history-count">{{ recent_scans|length }} / 8</span>
+                </div>
+                {% if recent_scans %}
+                    <div class="chat-history-list">
+                        {% for item in recent_scans %}
+                            {% set terminal = item.status in ('completed', 'error', 'aborted') %}
+                            <article class="chat-history-item">
+                                <div class="chat-history-status status-{{ item.status }}"></div>
+                                <div class="chat-history-main">
+                                    <div class="chat-history-target" title="{{ item.target_url }}">{{ item.target_url }}</div>
+                                    <div class="chat-history-meta">
+                                        <span>{{ item.created_at }}</span>
+                                        <span class="chat-history-separator">•</span>
+                                        <span>{{ item.finding_count }} نتيجة مرصودة</span>
+                                        {% if item.duration %}<span class="chat-history-separator">•</span><span>{{ item.duration }}</span>{% endif %}
+                                    </div>
+                                </div>
+                                <div class="chat-history-right">
+                                    <span class="chat-history-status-label status-label-{{ item.status }}">
+                                        {% if item.status == 'completed' %}اكتمل
+                                        {% elif item.status == 'error' %}تعذر الإكمال
+                                        {% elif item.status == 'aborted' %}أُوقف
+                                        {% elif item.status == 'running' or item.status == 'started' %}قيد التنفيذ
+                                        {% elif item.status == 'queued' or item.status == 'deferred' %}في الانتظار
+                                        {% else %}{{ item.status }}{% endif %}
+                                    </span>
+                                    <a class="chat-history-open" href="{% if terminal %}{{ url_for('main.results_route', scan_id=item.scan_id) }}{% else %}{{ url_for('main.scan_progress_route', scan_id=item.scan_id) }}{% endif %}">
+                                        {% if terminal %}عرض التقرير{% else %}متابعة{% endif %}
+                                        <i class="bi bi-arrow-up-left"></i>
+                                    </a>
+                                </div>
+                            </article>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <div class="chat-history-empty">
+                        <i class="bi bi-clock-history"></i>
+                        <strong>لا توجد فحوصات محفوظة بعد</strong>
+                        <span>ستظهر هنا الجلسات التي تبدأها، مع حالة التنفيذ وملخص النتائج.</span>
+                    </div>
+                {% endif %}
+            </section>
+
             <section class="chat-form-panel">
                 <div class="chat-form-intro">
                     <h2>ابدأ محادثة فحص جديدة</h2>
