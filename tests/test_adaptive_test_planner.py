@@ -232,3 +232,22 @@ def test_plan_is_deterministic_and_module_priorities_only_reference_known_candid
     assert "AccessControlModule" in first["module_priority_scores"]
     assert first["tasks"][0]["priority_score"] >= first["tasks"][-1]["priority_score"]
     assert all(task["execution_performed"] is False for task in first["tasks"])
+
+
+def test_unknown_http_method_is_not_treated_as_a_read_only_candidate():
+    endpoint = _node(
+        "unknown-method-endpoint",
+        "api_endpoint",
+        "https://app.example.test/api/unknown",
+        "Unknown method endpoint",
+        route_risk="standard",
+        route_risk_categories=[],
+        in_scope=True,
+    )
+    plan = build_adaptive_test_plan(_graph([endpoint], []))
+    task = plan["tasks"][0]
+
+    assert task["method"] is None
+    assert task["decision"] == "requires_operator_approval"
+    assert task["approval_required"] is True
+    assert any("HTTP method is unknown" in item for item in task["approval_reasons"])
