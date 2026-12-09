@@ -1999,9 +1999,12 @@ def persist_site_intelligence(
     context_results = context_results if isinstance(context_results, dict) else {}
     task_ledger = context_results.get("adaptive_task_execution_ledger", [])
     if isinstance(task_ledger, list):
+        # Persist only real assessment outcomes. A task that was merely
+        # discovered, unmatched, or left outside the execution budget must not
+        # overwrite a prior verified result for the same task identity.
         allowed_task_states = {
             "assessed_no_anomaly", "behavioral_anomaly", "inconclusive",
-            "partially_assessed", "matched_not_selected", "no_matching_input",
+            "partially_assessed",
         }
         for entry in task_ledger[:300]:
             if not isinstance(entry, dict):
