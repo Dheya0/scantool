@@ -118,7 +118,7 @@ def test_read_only_introspection_records_bounded_non_sensitive_schema_metadata()
     module = GraphQLSecurityModule.__new__(GraphQLSecurityModule)
     module.context = context
     module.logger = logging.getLogger("graphql-schema-inventory-test")
-    module._collect_candidate_endpoints = lambda: ["https://app.example.test/api/execute"]
+    module._collect_candidate_endpoints = lambda: ["https://app.example.test/graphql"]
 
     schema_body = {
         "data": {
