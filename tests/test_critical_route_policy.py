@@ -163,3 +163,24 @@ def test_full_scan_profile_cannot_send_stateful_request_body_fields(monkeypatch)
     )
     assert allowed is False
     assert scanner.results["scan_stats"]["stateful_operation_parameter_blocks"] == 1
+
+
+def test_full_profile_blocks_query_driven_state_transition_route(monkeypatch):
+    import logging
+    import threading
+
+    import scanner.scanner_core as scanner_core
+
+    monkeypatch.setattr(scanner_core, "redis_client", None)
+    scanner = object.__new__(scanner_core.EthicalSecurityScannerV7)
+    scanner.options = {"assessment_mode": "full"}
+    scanner.vulnerability_lock = threading.Lock()
+    scanner.results = {"scan_stats": {}}
+    scanner.logger = logging.getLogger("full-profile-query-action-test")
+
+    allowed = scanner._safe_request_permitted(
+        "GET", "https://app.example.test/api/search?action=deleteUser", {}
+    )
+    assert allowed is False
+    assert scanner.results["scan_stats"]["stateful_route_policy_blocks"] == 1
+    assert scanner.results["scan_stats"]["requests_blocked"] == 1
