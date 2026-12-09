@@ -134,6 +134,8 @@ class ScanProgressManager {
         const progress = Number(data.progress);
         const safeProgress = Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
         this.elements.progressBar.style.width = safeProgress + '%';
+        this.elements.progressBar.setAttribute('aria-valuenow', String(Math.round(safeProgress)));
+        this.elements.progressBar.setAttribute('aria-valuetext', safeProgress + '%');
         this.elements.progressText.textContent = safeProgress + '%';
         this.elements.phaseTop.textContent = String(data.phase || this._statusLabel(this.scanStatus)).toUpperCase();
 
