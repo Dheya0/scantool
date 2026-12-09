@@ -182,7 +182,26 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         db.session.commit()
 
         first_results = {
-            "context": _scan_context(),
+            "context": {
+                **_scan_context(),
+                "adaptive_task_execution_ledger": [{
+                    "task_id": "task-memory-1",
+                    "family": "api_input_contract_review",
+                    "target_asset_key": "asset-memory-1",
+                    "target_locator": "https://app.example.test/catalog",
+                    "target_fingerprint": "f" * 64,
+                    "evidence_fingerprint": "e" * 64,
+                    "result_state": "assessed_no_anomaly",
+                    "priority_score": 82,
+                    "matched_points": 2,
+                    "selected_points": 2,
+                    "tested_points": 2,
+                    "requests_sent": 9,
+                    "point_fingerprints": ["a" * 64, "b" * 64],
+                    "raw_parameter": "must-not-persist",
+                    "payload": "must-not-persist",
+                }],
+            },
             "scan_coverage": {"module_states": {
                 "SQLInjectionModuleV5": "completed",
                 "AdaptiveBehaviorModule": "completed",
@@ -210,12 +229,36 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         assert baseline["module_memories"]["SQLInjectionModuleV5"]["result_state"] == "completed"
         assert baseline["module_memories"]["SQLInjectionModuleV5"]["next_review_at"] is not None
         assert baseline["known_finding_count"] == 1
+        task_memory = baseline["adaptive_task_memories"]["task-memory-1"]
+        assert task_memory["result_state"] == "assessed_no_anomaly"
+        assert task_memory["target_fingerprint"] == "f" * 64
+        assert task_memory["due"] is False
+        stored_memory = db.session.query(SiteTestMemory).filter_by(
+            profile_id=baseline["profile_id"], memory_type="adaptive_task"
+        ).one()
+        assert "must-not-persist" not in stored_memory.metadata_json
+        assert "payload" not in stored_memory.metadata_json
 
         second_scan = Scan(
             id="site-intel-scan-2",
             target_url="https://app.example.test/",
             user_id=user.id,
             status="completed",
+            results=json.dumps({"context": {"adaptive_task_execution_ledger": [{
+                "task_id": "task-memory-1",
+                "family": "api_input_contract_review",
+                "target_asset_key": "asset-memory-1",
+                "target_locator": "https://app.example.test/catalog",
+                "target_fingerprint": "f" * 64,
+                "evidence_fingerprint": "e" * 64,
+                "result_state": "assessed_no_anomaly",
+                "priority_score": 82,
+                "matched_points": 2,
+                "selected_points": 2,
+                "tested_points": 2,
+                "requests_sent": 9,
+                "point_fingerprints": ["a" * 64, "b" * 64],
+            }]}}),
         )
         db.session.add(second_scan)
         db.session.commit()
@@ -247,6 +290,9 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         denied = get_site_profile_for_owner(user.id + 999, profile.id)
         assert owned is not None
         assert denied is None
+        assert owned["adaptive_task_execution_ledger"][0]["task_id"] == "task-memory-1"
+        assert owned["adaptive_task_execution_ledger"][0]["tested_points"] == 2
+        assert "must-not-persist" not in repr(owned["adaptive_task_execution_ledger"])
         historical = [
             node for node in owned["graph"]["nodes"]
             if node.get("type") == "finding"
