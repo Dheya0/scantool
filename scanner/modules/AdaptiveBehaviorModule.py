@@ -166,10 +166,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 finish_point("baseline_unstable")
                 continue
 
-            point_tested = True
             summary["input_points_tested"] += 1
-            if point.get("_adaptive_test_plan"):
-                summary["planned_points_tested"] += 1
             threshold = max(self.MIN_ANOMALY_SCORE, baseline_noise + 0.15)
             evaluated = []
             successful_probe_count = 0
@@ -202,6 +199,10 @@ class AdaptiveBehaviorModule(ScannerModule):
                     continue
 
                 successful_probe_count += 1
+                if not point_tested:
+                    point_tested = True
+                    if point.get("_adaptive_test_plan"):
+                        summary["planned_points_tested"] += 1
                 observed = self._profile(response)
                 score, signals = self._distance(baseline, observed)
                 item = {
