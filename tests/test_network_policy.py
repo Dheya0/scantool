@@ -409,3 +409,15 @@ def test_https_module_does_not_open_socket_after_budget_exhaustion(monkeypatch):
     )
 
     assert module._verify_certificate_trust() is False
+
+
+@pytest.mark.parametrize("url", [
+    "https://[invalid/",
+    "https://app.example.test/a\\\\b",
+    "https://app.example.test/path\nwith-control",
+])
+def test_scope_rejects_malformed_urls_and_ambiguous_path_separators(url):
+    policy = make_policy()
+    assert policy.is_url_allowed(url) is False
+    with pytest.raises(ScopeViolation):
+        policy.authorize_url(url)
