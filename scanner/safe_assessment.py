@@ -250,6 +250,29 @@ def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
     return False
 
 
+def has_method_override_headers(headers: Any) -> bool:
+    """Only inspect known HTTP method-override headers, never arbitrary browser headers."""
+    if not isinstance(headers, dict):
+        return False
+    override_names = {
+        "x-http-method-override",
+        "x-method-override",
+        "x-original-method",
+        "x-http-method",
+        "http-method-override",
+    }
+    for raw_name, raw_value in headers.items():
+        name = "-".join(_policy_tokens(raw_name))
+        # Also normalize the conventional hyphenated spelling.
+        compact_name = name.replace("_", "-")
+        if compact_name not in override_names:
+            continue
+        method = str(raw_value or "").strip().casefold()
+        if method in {"put", "patch", "delete", "trace", "connect", "proppatch", "lock", "unlock"}:
+            return True
+    return False
+
+
 def has_stateful_operation_parameters(value: Any) -> bool:
     """Public request-policy predicate for mutation-bearing structured inputs."""
     return _contains_mutating_action_field(value)
@@ -507,9 +530,11 @@ def check_safe_request(
     # explicit action segments before any scan module can send a probe.
     if _is_mutating_route(url):
         return False, "stateful_route_not_probeable_by_default"
-    for parameter_name in ("params", "data", "json", "headers"):
+    for parameter_name in ("params", "data", "json"):
         if _contains_mutating_action_field(kwargs.get(parameter_name)):
             return False, "stateful_operation_parameter_not_probeable"
+    if has_method_override_headers(kwargs.get("headers")):
+        return False, "stateful_operation_parameter_not_probeable"
 
     values = []
     xxe_oast_allowed = False
