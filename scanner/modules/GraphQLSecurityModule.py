@@ -16,7 +16,7 @@ import re
 from urllib.parse import urljoin
 
 from ..base_module import ScannerModule, got_response
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class GraphQLSecurityModule(ScannerModule):
@@ -77,11 +77,15 @@ class GraphQLSecurityModule(ScannerModule):
             "schema_inventory": [],
             "batching_attempted": False,
             "mutation_attempted": False,
+            "critical_routes_skipped_without_approval": 0,
         }
         schema_inventory = []
         for endpoint in endpoints[:self.MAX_ENDPOINTS]:
             if self.context.remaining_scan_seconds <= 0:
                 break
+            if not is_critical_route_active_test_allowed(endpoint, self.context.options):
+                summary["critical_routes_skipped_without_approval"] += 1
+                continue
             probe = self._post_query(endpoint, "{ __typename }")
             if not self._looks_graphql(probe):
                 continue
