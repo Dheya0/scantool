@@ -335,7 +335,8 @@ class AdaptiveBehaviorModule(ScannerModule):
         operation_type = str(
             context.get("operation_type") or context.get("graphql_operation") or ""
         ).strip().casefold()
-        if operation_type in {"mutation", "subscription", "write", "stateful", "action"}:
+        operation_kind = operation_type.split(None, 1)[0].rstrip(":") if operation_type else ""
+        if operation_kind in {"mutation", "subscription", "write", "stateful", "action"}:
             return False
 
         headers = context.get("headers", {})
@@ -350,7 +351,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             context.get("read_only") is True
             or context.get("x-read-only") is True
             or read_only_header
-            or operation_type in {"query", "read", "read_only", "readonly"}
+            or operation_kind in {"query", "read", "read_only", "readonly"}
         )
         return bool(explicitly_read_only)
 
