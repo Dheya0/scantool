@@ -34,7 +34,7 @@ class SSRFModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 10))
+        self.max_workers = int(getattr(self.context, "options", {}).get('thread_count', 10))
 
         # كلمات مفتاحية في أسماء البارامترات تشير غالباً لاستقبال رابط
         self.url_like_params = re.compile(
@@ -49,7 +49,7 @@ class SSRFModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Server-Side Request Forgery (SSRF) module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._inventory_url_inputs()
             return
 
@@ -106,7 +106,7 @@ class SSRFModule(ScannerModule):
 
             if not callback_enabled or self.context.remaining_scan_seconds <= 0:
                 continue
-            if not is_critical_route_active_test_allowed(key[0], self.context.options):
+            if not is_critical_route_active_test_allowed(key[0], getattr(self.context, "options", {})):
                 inventory[-1]["skip_reason"] = "critical_route_requires_separate_operator_approval"
                 continue
             method_name = str(point.get("method", "get")).lower()
