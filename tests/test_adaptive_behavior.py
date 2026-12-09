@@ -648,3 +648,71 @@ def test_partial_probe_failures_are_not_persisted_as_clean_task_results():
     assert ledger[0]["requests_sent"] >= 3
     assert context.shared["adaptive_behavior_summary"]["adaptive_tasks_clean"] == 0
 
+def test_recently_clean_task_is_removed_from_the_real_execution_queue():
+    context = FakeContext()
+    context.shared["adaptive_test_plan"] = {
+        "status": "ready",
+        "summary": {"deferred_known_clean": 1},
+        "tasks": [{
+            "id": "task-search-clean",
+            "family": "endpoint_surface_review",
+            "target_asset_key": "asset-search",
+            "target_fingerprint": "search-fingerprint",
+            "target_locator": "https://app.example.test/search",
+            "method": "GET",
+            "decision": "deferred_known_clean",
+            "execution_performed": False,
+            "priority_score": 55,
+            "candidate_modules": ["AdaptiveBehaviorModule"],
+        }],
+    }
+
+    make_module(context).run()
+
+    summary = context.shared["adaptive_behavior_summary"]
+    assert summary["input_points_found"] == 1
+    assert summary["adaptive_tasks_deferred"] == 1
+    assert summary["deferred_points_skipped"] == 1
+    assert summary["requests_sent"] == 0
+    assert context.calls == []
+    assert context.shared["adaptive_task_execution_ledger"] == []
+
+
+def test_eligible_task_on_same_point_overrides_another_tasks_clean_deferral():
+    module = make_module(FakeContext())
+    point = {
+        "url": "https://app.example.test/search?q=base",
+        "method": "GET",
+        "param": "q",
+        "input_location": "query",
+    }
+    plan = {
+        "status": "ready",
+        "tasks": [
+            {
+                "id": "clean-task",
+                "target_locator": "https://app.example.test/search",
+                "method": "GET",
+                "decision": "deferred_known_clean",
+                "execution_performed": False,
+                "priority_score": 65,
+                "candidate_modules": ["AdaptiveBehaviorModule"],
+            },
+            {
+                "id": "due-task",
+                "target_locator": "https://app.example.test/search",
+                "method": "GET",
+                "decision": "read_only_candidate",
+                "execution_performed": False,
+                "priority_score": 72,
+                "candidate_modules": ["AdaptiveBehaviorModule"],
+            },
+        ],
+    }
+
+    ordered, metrics = module._prioritize_points_with_plan([point], plan, {})
+
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["due-task"]
+    assert "_adaptive_test_deferred" not in ordered[0]
+    assert metrics["deferred_points_skipped"] == 0
+
