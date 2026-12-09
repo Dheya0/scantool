@@ -129,6 +129,7 @@
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام بلا شذوذ متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_clean', 0) }}</strong></div></div>
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>شذوذ سلوكي متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_anomalous', 0) }}</strong></div></div>
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام غير حاسمة</small><strong>{{ adaptive_runtime.get('adaptive_tasks_inconclusive', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط تجاوزتها الذاكرة</small><strong>{{ adaptive_runtime.get('deferred_points_skipped', 0) }}</strong></div></div>
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>طلبات وحدة السلوك</small><strong>{{ adaptive_runtime.get('requests_sent', 0) }}</strong></div></div>
             </div>
             <p class="small text-secondary mt-2 mb-0">
