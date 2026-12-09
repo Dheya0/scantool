@@ -141,3 +141,25 @@ def test_central_request_gate_accepts_only_the_audited_exact_critical_path(monke
     assert not scanner._safe_request_permitted(
         "GET", "https://app.example.test/api/other?user_id=fixture", {}
     )
+
+
+def test_full_scan_profile_cannot_send_stateful_request_body_fields(monkeypatch):
+    import logging
+    import threading
+
+    import scanner.scanner_core as scanner_core
+
+    monkeypatch.setattr(scanner_core, "redis_client", None)
+    scanner = object.__new__(scanner_core.EthicalSecurityScannerV7)
+    scanner.options = {"assessment_mode": "full"}
+    scanner.vulnerability_lock = threading.Lock()
+    scanner.results = {"scan_stats": {}}
+    scanner.logger = logging.getLogger("full-profile-stateful-body-test")
+
+    allowed = scanner._safe_request_permitted(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": {"action": "delete"}},
+    )
+    assert allowed is False
+    assert scanner.results["scan_stats"]["stateful_operation_parameter_blocks"] == 1
