@@ -8,7 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint, is_critical_route_active_test_allowed
 
 
 class SSTIModule(ScannerModule):
@@ -83,6 +83,8 @@ class SSTIModule(ScannerModule):
         """Prove template evaluation with harmless arithmetic; do not attempt RCE."""
         points = []
         for point in self._collect_injection_points():
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+                continue
             location = str(point.get("input_location", "query")).lower()
             if location not in {"query", "body"} or not self._is_read_only_template_point(point):
                 continue
