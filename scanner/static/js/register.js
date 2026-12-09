@@ -6,6 +6,7 @@ class PasswordStrengthValidator {
         this.passwordInput = document.getElementById(passwordInputId);
         this.progressBar = document.querySelector(`#${progressContainerId} .progress-bar`);
         this.reqs = reqsConfig;
+        this.strengthLabel = document.getElementById('password-strength-label');
 
         // التحقق من وجود جميع العناصر الضرورية
         if (!this.passwordInput || !this.progressBar || !this.areReqsValid()) {
@@ -66,6 +67,10 @@ class PasswordStrengthValidator {
         // تحديث شريط التقدم بناءً على النتيجة
         const strength = (score / Object.keys(this.reqs).length) * 100;
         this.progressBar.style.width = `${strength}%`;
+        this.progressBar.setAttribute('aria-valuenow', String(Math.round(strength)));
+        if (this.strengthLabel) {
+            this.strengthLabel.textContent = strength === 100 ? 'قوية' : strength >= 60 ? 'متوسطة' : 'ضعيفة';
+        }
         
         // تغيير لون شريط التقدم
         this.progressBar.className = 'progress-bar'; // إعادة تعيين الفئات
@@ -84,9 +89,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // إعداد المتطلبات هنا
     const requirementsConfig = {
         length: { id: 'req-length', re: /.{8,}/, label: '8 أحرف على الأقل' },
-        upper:  { id: 'req-upper', re: /[A-Z]/, label: 'حرف كبير' },
-        number: { id: 'req-number', re: /[0-9]/, label: 'رقم واحد' },
-        special:{ id: 'req-special', re: /[\W_]/, label: 'رمز خاص' }
+        upper:  { id: 'req-upper', re: /[A-Z]/, label: 'حرف إنجليزي كبير' },
+        lower:  { id: 'req-lower', re: /[a-z]/, label: 'حرف إنجليزي صغير' },
+        number: { id: 'req-number', re: /[0-9]/, label: 'رقم واحد على الأقل' },
+        special:{ id: 'req-special', re: /[\W_]/, label: 'رمز خاص واحد على الأقل' }
     };
     
     // إنشاء نسخة جديدة من الكلاس

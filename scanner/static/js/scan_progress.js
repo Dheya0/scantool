@@ -1,16 +1,15 @@
 /**
- * Ethical Scanner - Live scan progress manager.
- * The worker owns scan execution; this client only polls server-side state.
+ * Ethical Scanner - resilient live scan monitor.
+ * Scan execution is owned by RQ; this client observes durable server state only.
  */
 class ScanProgressManager {
     constructor(containerId) {
         this.container = document.getElementById(containerId);
         if (!this.container) return;
 
-        this.scanId = this.container.dataset.scanId;
-        this.statusUrl = this.container.dataset.statusUrl;
-        this.abortUrl = this.statusUrl.replace('scan_status', 'abort_scan');
-
+        this.scanId = this.container.dataset.scanId || '';
+        this.statusUrl = this.container.dataset.statusUrl || '';
+        this.abortUrl = this.container.dataset.abortUrl || '';
         this.elements = {
             progressBar: document.getElementById('progress-bar'),
             progressText: document.getElementById('progress-text'),
@@ -23,47 +22,68 @@ class ScanProgressManager {
             statErrors: document.getElementById('stat-errors'),
             statBlocked: document.getElementById('stat-blocked'),
             statModuleSummary: document.getElementById('stat-module-summary'),
+            statModulesProgress: document.getElementById('stat-modules-progress'),
+            modulesProgressBar: document.getElementById('modules-progress-bar'),
             networkRateText: document.getElementById('network-rate-text'),
             networkBudgetBar: document.getElementById('network-budget-bar'),
             networkBudgetText: document.getElementById('network-budget-text'),
             resourceBudgetAlert: document.getElementById('resource-budget-alert'),
-            abortBtn: document.getElementById('btn-abort-scan')
+            abortBtn: document.getElementById('btn-abort-scan'),
+            connection: document.getElementById('status-connection'),
+            connectionText: document.getElementById('status-connection-text'),
+            lastUpdate: document.getElementById('scan-last-update')
         };
 
-        this.pollInterval = null;
-        this.elapsedInterval = null;
+        this.pollTimer = null;
+        this.elapsedTimer = null;
+        this.requestTimeout = null;
+        this.abortController = null;
         this.isFinished = false;
         this.isFetching = false;
+        this.isDisposed = false;
         this.scanStatus = String(this.container.dataset.initialStatus || 'queued').toLowerCase();
         this.lastServerElapsed = 0;
         this.lastServerTime = Date.now();
         this.lastQueueWait = 0;
         this.lastLogSnapshot = null;
         this.consecutiveFetchFailures = 0;
+        this.nextPollDelay = 1500;
+        this.abortRequested = false;
+        this._onVisibilityChange = this._onVisibilityChange.bind(this);
+        this._onPageHide = this._onPageHide.bind(this);
         this.start();
     }
 
     start() {
         this._updateStatusLabel(this.scanStatus);
         this._renderElapsed();
-        this._fetchStatus();
-        this.pollInterval = setInterval(() => this._fetchStatus(), 1500);
-        this.elapsedInterval = setInterval(() => this._renderElapsed(), 1000);
+        this._setConnectionState('connecting');
         this._setupAbortAction();
+        document.addEventListener('visibilitychange', this._onVisibilityChange);
+        window.addEventListener('pagehide', this._onPageHide, { once: true });
+        this._fetchStatus();
+        this.elapsedTimer = window.setInterval(() => this._renderElapsed(), 1000);
+        // A stale script cache must never leave an abandoned watchdog active.
+        window.__ethicalScanProgressLoaded = true;
+        if (window.__ethicalScanProgressWatchdog) {
+            window.clearTimeout(window.__ethicalScanProgressWatchdog);
+            window.__ethicalScanProgressWatchdog = null;
+        }
     }
 
     _statusLabel(status) {
         const labels = {
-            queued: 'بانتظار التنفيذ',
-            started: 'قيد التنفيذ',
+            queued: 'بانتظار عامل التنفيذ',
+            started: 'بدأ التنفيذ',
             running: 'قيد التنفيذ',
             deferred: 'بانتظار الموارد',
             scheduled: 'مجدول',
-            completed: 'اكتمل',
-            error: 'تعذر الإكمال',
-            aborted: 'تم الإيقاف'
+            aborting: 'جارٍ إيقاف الفحص وحفظ النتائج',
+            completed: 'اكتمل التقييم',
+            error: 'تعذر إكمال التقييم',
+            aborted: 'تم إيقاف التقييم'
         };
-        return labels[status] || status.toUpperCase();
+        return labels[status] || 'حالة الفحص: ' + status;
     }
 
     _updateStatusLabel(status) {
@@ -73,148 +93,246 @@ class ScanProgressManager {
             scheduled: 'text-info',
             started: 'text-success',
             running: 'text-success',
+            aborting: 'text-warning',
             completed: 'text-success',
             error: 'text-danger',
             aborted: 'text-warning'
         };
+        if (!this.elements.statusText) return;
         this.elements.statusText.textContent = this._statusLabel(status);
         this.elements.statusText.className = 'h5 fw-bold ' + (colors[status] || 'text-info');
     }
 
+    _formatDuration(value) {
+        const seconds = Math.max(0, Math.floor(Number(value) || 0));
+        const hours = Math.floor(seconds / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        const remainder = seconds % 60;
+        if (hours) return [hours, minutes, remainder].map(part => String(part).padStart(2, '0')).join(':');
+        return [minutes, remainder].map(part => String(part).padStart(2, '0')).join(':');
+    }
+
     _renderElapsed() {
         if (!this.elements.elapsedTime) return;
-        const runningDelta = this.scanStatus === 'running' || this.scanStatus === 'started'
-            ? Math.max(0, (Date.now() - this.lastServerTime) / 1000)
-            : 0;
+        const isRunning = ['running', 'started', 'aborting'].includes(this.scanStatus);
+        const runningDelta = isRunning ? Math.max(0, (Date.now() - this.lastServerTime) / 1000) : 0;
         const elapsed = Math.floor(this.lastServerElapsed + runningDelta);
-        if (this.scanStatus === 'queued' || this.scanStatus === 'deferred' || this.scanStatus === 'scheduled') {
-            this.elements.elapsedTime.textContent = 'Queue: ' + this.lastQueueWait + 's';
+        if (['queued', 'deferred', 'scheduled'].includes(this.scanStatus)) {
+            this.elements.elapsedTime.textContent = 'وقت الانتظار: ' + this._formatDuration(this.lastQueueWait);
         } else {
-            this.elements.elapsedTime.textContent = elapsed + 's';
+            this.elements.elapsedTime.textContent = 'زمن التنفيذ: ' + this._formatDuration(elapsed);
         }
     }
 
+    _setConnectionState(state) {
+        if (!this.elements.connection || !this.elements.connectionText) return;
+        const labels = {
+            connecting: 'جارٍ الاتصال بالخادم',
+            connected: 'متصل · التحديث حي',
+            retrying: 'إعادة الاتصال · المحاولة ' + Math.max(1, this.consecutiveFetchFailures),
+            offline: 'تعذر تحديث الحالة مؤقتًا'
+        };
+        this.elements.connection.dataset.state = state;
+        this.elements.connectionText.textContent = labels[state] || labels.connecting;
+    }
+
+    _scheduleNextPoll(delay) {
+        if (this.isDisposed || this.isFinished) return;
+        if (this.pollTimer) window.clearTimeout(this.pollTimer);
+        const effectiveDelay = document.hidden ? Math.max(delay, 8000) : delay;
+        this.pollTimer = window.setTimeout(() => {
+            this.pollTimer = null;
+            this._fetchStatus();
+        }, effectiveDelay);
+    }
+
     async _fetchStatus() {
-        if (this.isFinished || this.isFetching) return;
+        if (this.isDisposed || this.isFinished || this.isFetching || !this.statusUrl) return;
+        if (this.pollTimer) {
+            window.clearTimeout(this.pollTimer);
+            this.pollTimer = null;
+        }
+
         this.isFetching = true;
+        this.abortController = new AbortController();
+        this.requestTimeout = window.setTimeout(() => {
+            if (this.abortController) this.abortController.abort();
+        }, 12000);
+
         try {
-            const response = await fetch(this.statusUrl + '?t=' + Date.now(), {
+            const response = await fetch(this.statusUrl + (this.statusUrl.includes('?') ? '&' : '?') + 't=' + Date.now(), {
+                method: 'GET',
                 credentials: 'same-origin',
                 cache: 'no-store',
+                signal: this.abortController.signal,
                 headers: { 'Accept': 'application/json' }
             });
             if (!response.ok) throw new Error('Status endpoint returned HTTP ' + response.status);
             const data = await response.json();
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                throw new Error('Status endpoint returned an invalid response.');
+            }
+
             this.consecutiveFetchFailures = 0;
+            this.nextPollDelay = 1500;
+            this._setConnectionState('connected');
             this._updateUI(data);
             this._handleCompletion(data);
         } catch (error) {
+            if (this.isDisposed) return;
             this.consecutiveFetchFailures += 1;
-            console.error('[Progress] Status polling error:', error);
-            if (this.consecutiveFetchFailures >= 3) {
-                this.elements.phaseTop.textContent = 'RECONNECTING TO STATUS SERVICE';
-                this.elements.statusText.textContent = 'STATUS CONNECTION INTERRUPTED';
-                this.elements.statusText.className = 'h5 fw-bold text-warning';
+            this.nextPollDelay = Math.min(15000, 1500 * Math.pow(2, Math.min(this.consecutiveFetchFailures, 4)));
+            this._setConnectionState(this.consecutiveFetchFailures >= 5 ? 'offline' : 'retrying');
+            if (this.elements.lastUpdate) {
+                this.elements.lastUpdate.textContent = 'آخر تحديث ناجح قديم؛ ستتم إعادة المحاولة تلقائيًا.';
+            }
+            if (this.consecutiveFetchFailures === 3 && this.elements.logTerminal) {
                 const warning = document.createElement('div');
                 warning.className = 'log-line text-warning';
-                warning.textContent = 'تعذر تحديث حالة الفحص. تتم إعادة المحاولة تلقائيًا؛ لا ترسل فحصًا جديدًا.';
-                if (!this.elements.logTerminal.textContent.includes(warning.textContent)) {
-                    this.elements.logTerminal.appendChild(warning);
-                }
+                warning.textContent = 'انقطع الاتصال بخدمة الحالة مؤقتًا. ستتم إعادة المحاولة تلقائيًا؛ لا ترسل فحصًا جديدًا.';
+                this.elements.logTerminal.appendChild(warning);
             }
+            // Keep the actual scan status and phase visible; connection health is a separate state.
+            // Never replace the real status with the legacy label "STATUS CONNECTION INTERRUPTED".
+            console.warn('[Progress] Status polling failed; retrying with backoff.', error);
         } finally {
+            if (this.requestTimeout) window.clearTimeout(this.requestTimeout);
+            this.requestTimeout = null;
+            this.abortController = null;
             this.isFetching = false;
+            if (!this.isFinished && !this.isDisposed) this._scheduleNextPoll(this.nextPollDelay);
         }
+    }
+
+    _number(value) {
+        const result = Number(value);
+        return Number.isFinite(result) ? Math.max(0, result) : 0;
+    }
+
+    _setText(element, value) {
+        if (element) element.textContent = value;
     }
 
     _updateUI(data) {
         this.scanStatus = String(data.status || 'queued').toLowerCase();
         this._updateStatusLabel(this.scanStatus);
 
-        const progress = Number(data.progress);
-        const safeProgress = Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
-        this.elements.progressBar.style.width = safeProgress + '%';
-        this.elements.progressBar.setAttribute('aria-valuenow', String(Math.round(safeProgress)));
-        this.elements.progressBar.setAttribute('aria-valuetext', safeProgress + '%');
-        this.elements.progressText.textContent = safeProgress + '%';
-        this.elements.phaseTop.textContent = String(data.phase || this._statusLabel(this.scanStatus)).toUpperCase();
+        const progress = this._number(data.progress);
+        const safeProgress = Math.min(100, progress);
+        if (this.elements.progressBar) {
+            this.elements.progressBar.style.width = safeProgress + '%';
+            this.elements.progressBar.setAttribute('aria-valuenow', String(Math.round(safeProgress)));
+            this.elements.progressBar.setAttribute('aria-valuetext', Math.round(safeProgress) + '%');
+            if (this.scanStatus === 'completed') this.elements.progressBar.classList.remove('progress-bar-animated');
+        }
+        this._setText(this.elements.progressText, Math.round(safeProgress) + '%');
+        this._setText(this.elements.phaseTop, String(data.phase || this._statusLabel(this.scanStatus)).toUpperCase());
 
-        this.lastServerElapsed = Math.max(0, Number(data.elapsed_seconds) || 0);
-        this.lastQueueWait = Math.max(0, Number(data.queue_wait_seconds) || 0);
+        this.lastServerElapsed = this._number(data.elapsed_seconds);
+        this.lastQueueWait = this._number(data.queue_wait_seconds);
         this.lastServerTime = Date.now();
         this._renderElapsed();
+        if (this.elements.lastUpdate) {
+            this.elements.lastUpdate.textContent = 'آخر تحديث: ' + new Intl.DateTimeFormat('ar', {
+                hour: '2-digit', minute: '2-digit', second: '2-digit'
+            }).format(new Date());
+        }
+        document.title = Math.round(safeProgress) + '% · ' + this._statusLabel(this.scanStatus) + ' · Ethical Scanner';
 
-        const live = data.live_stats || {};
-        const numeric = (value) => {
-            const parsed = Number(value);
-            return Number.isFinite(parsed) ? parsed : 0;
-        };
-        const operations = numeric(live.network_operations);
-        const operationLimit = numeric(live.max_network_operations);
-        const blocked = numeric(live.requests_blocked);
-        const completed = numeric(live.modules_completed);
-        const cached = numeric(live.modules_cached);
-        const active = numeric(live.modules_active);
-        const failed = numeric(live.modules_failed);
-        const ratePerSecond = numeric(live.network_rate_per_second) || 5;
-        const rateWaits = numeric(live.rate_limit_waits);
+        const live = data.live_stats && typeof data.live_stats === 'object' ? data.live_stats : {};
+        const requests = this._number(live.requests_made);
+        const vulnerabilities = this._number(live.vulnerabilities_found);
+        const errors = this._number(live.errors_encountered);
+        const blocked = this._number(live.requests_blocked);
+        const operations = this._number(live.network_operations);
+        const operationLimit = this._number(live.max_network_operations);
+        const completed = this._number(live.modules_completed);
+        const cached = this._number(live.modules_cached);
+        const active = this._number(live.modules_active);
+        const failed = this._number(live.modules_failed);
+        const totalModules = this._number(live.modules_total);
 
-        this.elements.statRequests.textContent = numeric(live.requests_made).toLocaleString();
-        this.elements.statVulns.textContent = numeric(live.vulnerabilities_found).toLocaleString();
-        this.elements.statErrors.textContent = numeric(live.errors_encountered).toLocaleString();
-        this.elements.statBlocked.textContent = blocked.toLocaleString();
-        this.elements.statModuleSummary.textContent = completed + ' / ' + cached + ' / ' + active + ' / ' + failed;
-        this.elements.networkRateText.textContent = ratePerSecond + ' req/s · ' + rateWaits.toLocaleString() + ' waits';
-        this.elements.networkBudgetText.textContent = operations.toLocaleString() + ' / ' + operationLimit.toLocaleString();
+        this._setText(this.elements.statRequests, requests.toLocaleString('ar'));
+        this._setText(this.elements.statVulns, vulnerabilities.toLocaleString('ar'));
+        this._setText(this.elements.statErrors, errors.toLocaleString('ar'));
+        this._setText(this.elements.statBlocked, blocked.toLocaleString('ar'));
 
-        const budgetPercent = operationLimit > 0
-            ? Math.min(100, Math.round((operations / operationLimit) * 100))
-            : 0;
-        this.elements.networkBudgetBar.style.width = budgetPercent + '%';
-        this.elements.networkBudgetBar.setAttribute('aria-valuenow', String(budgetPercent));
-
-        const budgetReason = String(live.resource_budget_exhausted || '');
-        if (budgetReason) {
-            const reasonLabels = {
-                network_operations: 'Network operation limit reached. No additional target requests are allowed.',
-                wall_clock: 'Maximum scan duration reached. The engine is preserving collected results.'
-            };
-            this.elements.resourceBudgetAlert.textContent =
-                reasonLabels[budgetReason] || 'A scan resource limit was reached.';
-            this.elements.resourceBudgetAlert.hidden = false;
-            this.elements.networkBudgetBar.classList.add('bg-warning');
-        } else {
-            this.elements.resourceBudgetAlert.textContent = '';
-            this.elements.resourceBudgetAlert.hidden = true;
-            this.elements.networkBudgetBar.classList.remove('bg-warning');
+        const moduleDone = completed + cached;
+        const modulePercent = totalModules > 0 ? Math.min(100, Math.round((moduleDone / totalModules) * 100)) : 0;
+        this._setText(this.elements.statModulesProgress, totalModules > 0
+            ? moduleDone.toLocaleString('ar') + ' / ' + totalModules.toLocaleString('ar')
+            : 'غير متاح');
+        this._setText(this.elements.statModuleSummary,
+            completed.toLocaleString('ar') + ' / ' + cached.toLocaleString('ar') + ' / ' +
+            active.toLocaleString('ar') + ' / ' + failed.toLocaleString('ar'));
+        if (this.elements.modulesProgressBar) {
+            this.elements.modulesProgressBar.style.width = modulePercent + '%';
+            this.elements.modulesProgressBar.setAttribute('aria-valuenow', String(modulePercent));
         }
 
-        const incomingLogs = Array.isArray(data.log) ? data.log.map((line) => String(line ?? '')) : [];
+        if (operationLimit > 0) {
+            const budgetPercent = Math.min(100, Math.round((operations / operationLimit) * 100));
+            this._setText(this.elements.networkBudgetText,
+                operations.toLocaleString('ar') + ' / ' + operationLimit.toLocaleString('ar'));
+            if (this.elements.networkBudgetBar) {
+                this.elements.networkBudgetBar.style.width = budgetPercent + '%';
+                this.elements.networkBudgetBar.setAttribute('aria-valuenow', String(budgetPercent));
+                this.elements.networkBudgetBar.classList.toggle('bg-warning', budgetPercent >= 90);
+            }
+        } else {
+            this._setText(this.elements.networkBudgetText, 'غير متاح');
+        }
+
+        const hasRate = live.network_rate_per_second !== undefined && live.network_rate_per_second !== null && live.network_rate_per_second !== '';
+        const rate = hasRate ? this._number(live.network_rate_per_second) : null;
+        const waits = this._number(live.rate_limit_waits);
+        this._setText(this.elements.networkRateText, hasRate
+            ? rate.toLocaleString('ar') + ' طلب/ث · ' + waits.toLocaleString('ar') + ' انتظار'
+            : 'غير متاح');
+
+        const budgetReason = String(live.resource_budget_exhausted || '');
+        if (budgetReason && this.elements.resourceBudgetAlert) {
+            const reasonLabels = {
+                network_operations: 'تم بلوغ الحد الأقصى لعمليات الشبكة. لن تُرسل طلبات إضافية إلى الهدف.',
+                wall_clock: 'انتهت ميزانية زمن الفحص. يحافظ المحرك على النتائج التي جُمعت.',
+                cpu_time: 'تم بلوغ ميزانية وقت المعالج لهذه الجلسة.',
+                memory: 'تم بلوغ حد الذاكرة المسموح به لهذه الجلسة.'
+            };
+            this.elements.resourceBudgetAlert.textContent =
+                reasonLabels[budgetReason] || 'تم بلوغ أحد حدود موارد الفحص.';
+            this.elements.resourceBudgetAlert.hidden = false;
+        } else if (this.elements.resourceBudgetAlert) {
+            this.elements.resourceBudgetAlert.textContent = '';
+            this.elements.resourceBudgetAlert.hidden = true;
+        }
+
+        const incomingLogs = Array.isArray(data.log) ? data.log.slice(-200).map(line => String(line ?? '')) : [];
         const logSnapshot = JSON.stringify(incomingLogs);
-        if (logSnapshot !== this.lastLogSnapshot) {
+        if (logSnapshot !== this.lastLogSnapshot && this.elements.logTerminal) {
+            const wasAtBottom = this.elements.logTerminal.scrollHeight -
+                this.elements.logTerminal.scrollTop - this.elements.logTerminal.clientHeight < 56;
             const fragment = document.createDocumentFragment();
-            incomingLogs.forEach((line) => fragment.appendChild(this._createLogElement(line)));
+            incomingLogs.forEach(line => fragment.appendChild(this._createLogElement(line)));
             this.elements.logTerminal.replaceChildren(fragment);
             if (incomingLogs.length === 0) {
                 const waiting = document.createElement('div');
                 waiting.className = 'log-line text-info';
                 waiting.textContent = this.scanStatus === 'queued'
-                    ? 'تم استلام طلبك. ننتظر بدء عامل الفحص.'
-                    : 'اتصل عامل الفحص بنجاح. ستظهر تحديثات التنفيذ هنا.';
+                    ? 'تم قبول الفحص. ننتظر بدء عامل التنفيذ.'
+                    : 'عامل الفحص متصل. ستظهر أحداث التنفيذ هنا.';
                 this.elements.logTerminal.appendChild(waiting);
             }
             this.lastLogSnapshot = logSnapshot;
-            this.elements.logTerminal.scrollTop = this.elements.logTerminal.scrollHeight;
+            if (wasAtBottom) this.elements.logTerminal.scrollTop = this.elements.logTerminal.scrollHeight;
         }
     }
 
     _createLogElement(rawText) {
         const div = document.createElement('div');
-        div.className = 'log-line animate-fade';
+        div.className = 'log-line';
         const safeText = String(rawText ?? '');
         const timeMatch = safeText.match(/^\[(.*?)\]/);
         let cleanText = safeText;
-
         if (timeMatch) {
             const timeSpan = document.createElement('span');
             timeSpan.className = 'timestamp';
@@ -223,64 +341,113 @@ class ScanProgressManager {
             cleanText = safeText.substring(timeMatch[0].length).trim();
         }
 
-        let colorClass = 'text-light';
         const lowerText = safeText.toLowerCase();
+        let colorClass = 'text-light';
         if (lowerText.includes('vulnerability found')) colorClass = 'text-danger fw-bold';
         else if (lowerText.includes('starting phase')) colorClass = 'text-primary';
         else if (lowerText.includes('finished') || lowerText.includes('finalized')) colorClass = 'text-success';
         else if (lowerText.includes('abort') || lowerText.includes('error')) colorClass = 'text-warning';
 
-        const messageSpan = document.createElement('span');
-        messageSpan.className = colorClass;
-        messageSpan.textContent = cleanText;
-        div.appendChild(messageSpan);
+        const message = document.createElement('span');
+        message.className = colorClass;
+        message.textContent = cleanText;
+        div.appendChild(message);
         return div;
     }
 
     _handleCompletion(data) {
         const status = String(data.status || '').toLowerCase();
         if (!['completed', 'error', 'aborted'].includes(status)) return;
-
         this.isFinished = true;
-        clearInterval(this.pollInterval);
-        clearInterval(this.elapsedInterval);
+        if (this.pollTimer) window.clearTimeout(this.pollTimer);
+        if (this.elapsedTimer) window.clearInterval(this.elapsedTimer);
         this._updateStatusLabel(status);
-        this.elements.progressBar.classList.remove('progress-bar-animated');
-        if (data.results_url) {
-            window.setTimeout(() => window.location.assign(data.results_url), 700);
+        if (this.elements.abortBtn) {
+            this.elements.abortBtn.disabled = true;
+            this.elements.abortBtn.textContent = status === 'completed' ? 'اكتمل الفحص' : 'انتهت الجلسة';
+        }
+        if (this.elements.progressBar) this.elements.progressBar.classList.remove('progress-bar-animated');
+        const destination = data.results_url;
+        if (destination) {
+            try {
+                const resultUrl = new URL(destination, window.location.origin);
+                if (resultUrl.origin === window.location.origin) {
+                    window.setTimeout(() => window.location.assign(resultUrl.href), 900);
+                }
+            } catch (error) {
+                console.warn('[Progress] Ignoring invalid results URL.', error);
+            }
         }
     }
 
     _setupAbortAction() {
         if (!this.elements.abortBtn) return;
         this.elements.abortBtn.addEventListener('click', async () => {
-            if (!confirm('هل أنت متأكد من رغبتك في إنهاء الفحص وعرض النتائج المتاحة حاليًا؟')) return;
+            if (this.abortRequested || this.isFinished) return;
+            if (!window.confirm('هل تريد إيقاف التقييم الآن؟ سيحفظ المحرك النتائج التي اكتملت قبل الإيقاف.')) return;
 
-            this.elements.abortBtn.disabled = true;
-            this.elements.abortBtn.textContent = 'جارٍ إرسال أمر الإيقاف...';
+            const button = this.elements.abortBtn;
+            const originalMarkup = button.innerHTML;
+            button.disabled = true;
+            button.setAttribute('aria-busy', 'true');
+            button.textContent = 'جارٍ إرسال طلب الإيقاف...';
+
+            const controller = new AbortController();
+            const timeout = window.setTimeout(() => controller.abort(), 15000);
             try {
                 const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
                 const response = await fetch(this.abortUrl, {
                     method: 'POST',
                     credentials: 'same-origin',
+                    cache: 'no-store',
+                    signal: controller.signal,
                     headers: { 'X-CSRFToken': csrfToken, 'Accept': 'application/json' }
                 });
-                const result = await response.json();
-                if (!response.ok || !['success', 'already_finished'].includes(result.status)) {
+                const result = await response.json().catch(() => ({}));
+                const accepted = ['success', 'already_finished'].includes(result.status);
+                if ((!response.ok && result.status !== 'already_finished') || !accepted) {
                     throw new Error(result.message || 'Abort request was rejected.');
                 }
+
+                this.abortRequested = true;
+                button.textContent = result.scan_status === 'aborting'
+                    ? 'وصل طلب الإيقاف؛ يجري حفظ النتائج...'
+                    : 'تم استلام طلب الإيقاف؛ نتحقق من الحالة...';
+                this._fetchStatus();
             } catch (error) {
                 console.error('[Progress] Abort request failed:', error);
-                alert('فشل إرسال أمر الإيقاف. قد يكون الفحص انتهى بالفعل.');
-                this.elements.abortBtn.disabled = false;
-                this.elements.abortBtn.textContent = 'إيقاف الفحص';
+                button.disabled = false;
+                button.removeAttribute('aria-busy');
+                button.innerHTML = originalMarkup;
+                this.abortRequested = false;
+                window.alert('تعذر إرسال طلب الإيقاف. سيستمر تحديث الحالة، ويمكنك إعادة المحاولة.');
+            } finally {
+                window.clearTimeout(timeout);
             }
         });
+    }
+
+    _onVisibilityChange() {
+        if (!document.hidden && !this.isFinished && !this.isDisposed) this._fetchStatus();
+    }
+
+    _onPageHide() {
+        this.dispose();
+    }
+
+    dispose() {
+        this.isDisposed = true;
+        if (this.pollTimer) window.clearTimeout(this.pollTimer);
+        if (this.elapsedTimer) window.clearInterval(this.elapsedTimer);
+        if (this.requestTimeout) window.clearTimeout(this.requestTimeout);
+        if (this.abortController) this.abortController.abort();
+        document.removeEventListener('visibilitychange', this._onVisibilityChange);
     }
 }
 
 window.__ethicalScanProgressLoaded = true;
 if (window.__ethicalScanProgressWatchdog) {
     window.clearTimeout(window.__ethicalScanProgressWatchdog);
+    window.__ethicalScanProgressWatchdog = null;
 }
 document.addEventListener('DOMContentLoaded', () => new ScanProgressManager('scan-progress-page'));

@@ -1,96 +1,155 @@
 {% extends "base.html" %}
 
-{% block content %}
-<div class="container">
-    <div class="row justify-content-center align-items-center" style="min-height: 80vh;">
-        <div class="col-md-7 col-lg-5 col-xl-4">
-            <div class="card p-4 p-md-5">
+{% block head_extra %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=20261209-auth1">
+{% endblock %}
 
-                <!-- Header -->
-                <div class="text-center mb-4">
-                    <h2 class="fw-bold">مرحباً بعودتك!</h2>
-                    <p class="text-muted">سجل الدخول للمتابعة إلى Ethical Scanner</p>
+{% block body_attrs %}class="auth-page" data-auth-page="login"{% endblock %}
+
+{% block content %}
+<section class="auth-shell" aria-labelledby="auth-title">
+    <div class="auth-layout">
+        <aside class="auth-aside" aria-label="عن منصة Ethical Scanner">
+            <a class="auth-aside-brand" href="{{ url_for('main.index_route') }}">
+                <span class="auth-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
+                <span><strong>Ethical Scanner</strong><small>SECURITY ASSESSMENT WORKSPACE</small></span>
+            </a>
+
+            <div class="auth-aside-copy">
+                <span class="auth-overline"><span class="auth-live-dot"></span> مساحة تقييم أمني منظمة</span>
+                <h1>افهم سطح الهجوم.<br><span>واتخذ قرارًا أدق.</span></h1>
+                <p>مساحة عمل تجمع الاستكشاف، والتحقق الأمني، وذاكرة المواقع، والتقارير في سير عمل واحد قابل للمراجعة.</p>
+
+                <div class="auth-feature-list">
+                    <div class="auth-feature">
+                        <span class="auth-feature-icon"><i class="bi bi-diagram-3" aria-hidden="true"></i></span>
+                        <span><strong>خريطة تطبيق مترابطة</strong><small>الأصول والمسارات والعلاقات المرصودة.</small></span>
+                    </div>
+                    <div class="auth-feature">
+                        <span class="auth-feature-icon"><i class="bi bi-activity" aria-hidden="true"></i></span>
+                        <span><strong>تقييم يمكن تتبّعه</strong><small>تقدم حيّ، حدود موارد، وسجل تنفيذ.</small></span>
+                    </div>
+                    <div class="auth-feature">
+                        <span class="auth-feature-icon"><i class="bi bi-file-earmark-check" aria-hidden="true"></i></span>
+                        <span><strong>نتائج قابلة للمراجعة</strong><small>تقارير فنية وأدلة وتوصيات واضحة.</small></span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="auth-visual" aria-hidden="true">
+                <div class="auth-orbit auth-orbit-one"></div>
+                <div class="auth-orbit auth-orbit-two"></div>
+                <div class="auth-visual-core"><i class="bi bi-shield-check"></i><span>ASSESS</span></div>
+                <span class="auth-visual-label auth-visual-label-one">AUTHORIZED</span>
+                <span class="auth-visual-label auth-visual-label-two">TRACEABLE</span>
+                <span class="auth-visual-label auth-visual-label-three">ADAPTIVE</span>
+            </div>
+
+            <div class="auth-aside-foot">
+                <span>BUILT FOR AUTHORIZED SECURITY TESTING</span>
+                <span>01 / 02</span>
+            </div>
+        </aside>
+
+        <div class="auth-main">
+            <a class="auth-mobile-brand" href="{{ url_for('main.index_route') }}">
+                <span class="auth-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
+                <strong>Ethical Scanner</strong>
+            </a>
+
+            <div class="auth-form-wrap">
+                <div class="auth-form-heading">
+                    <span class="auth-eyebrow">مساحة العمل الخاصة بك</span>
+                    <h2 id="auth-title">مرحبًا بعودتك</h2>
+                    <p>سجّل الدخول للوصول إلى فحوصاتك وتقاريرك وخرائط المواقع المحفوظة.</p>
                 </div>
 
-                <!-- Login Form -->
-                <form method="POST" action="{{ url_for('main.login_route') }}" novalidate>
+                <form method="POST" action="{{ url_for('main.login_route') }}" class="auth-form" data-auth-form>
                     {{ form.hidden_tag() }}
 
-                    <!-- Username or email field -->
-                    <div class="mb-3">
-                        {{ form.identifier.label(class="form-label") }}
-                        <div class="input-group">
-                            <span class="input-group-text"><i class="bi bi-person-vcard-fill"></i></span>
-                            {{ form.identifier(class="form-control" + (" is-invalid" if form.identifier.errors else ""), autocomplete="username", placeholder="username or name@example.com") }}
+                    <div class="auth-field">
+                        <label class="auth-label" for="identifier">اسم المستخدم أو البريد الإلكتروني</label>
+                        <div class="auth-input-wrap">
+                            <i class="bi bi-person-vcard" aria-hidden="true"></i>
+                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder="name@example.com أو اسم المستخدم", required=True, dir="auto", aria-describedby="identifier-hint") }}
                         </div>
-                        {% for error in form.identifier.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
-                    </div>
-
-                    <!--  Password Field - Re-added the missing input field -->
-                    <div class="mb-3">
-                        {{ form.password.label(class="form-label") }}
-                        <div class="input-group">
-                            <span class="input-group-text"><i class="bi bi-key-fill"></i></span>
-                            {{ form.password(class="form-control" + (" is-invalid" if form.password.errors else ""), autocomplete="current-password", placeholder="••••••••") }}
+                        <small class="auth-field-hint" id="identifier-hint">استخدم بيانات الحساب التي سجلت بها.</small>
+                        {% if form.identifier.errors %}
+                        <div class="auth-field-errors" role="alert" aria-live="polite">
+                            {% for error in form.identifier.errors %}<span>{{ error }}</span>{% endfor %}
                         </div>
-                         {% for error in form.password.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                        {% endif %}
                     </div>
 
-                    <!--  Remember Me & Forgot Password - Moved to the correct logical position -->
-                    <div class="d-flex justify-content-between align-items-center mb-3">
-                        <div class="form-check">
-                           {{ form.remember_me(class="form-check-input") }}
-                           {{ form.remember_me.label(class="form-check-label") }}
+                    <div class="auth-field">
+                        <div class="auth-label-row">
+                            <label class="auth-label" for="login-password">كلمة المرور</label>
+                            <a href="{{ url_for('main.request_reset_route') }}" class="auth-inline-link">نسيت كلمة المرور؟</a>
                         </div>
-                        <a href="{{ url_for('main.request_reset_route') }}" class="small text-decoration-none">نسيت كلمة المرور؟</a>
+                        <div class="auth-input-wrap auth-password-wrap">
+                            <i class="bi bi-key" aria-hidden="true"></i>
+                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder="أدخل كلمة المرور", required=True, aria-describedby="password-hint") }}
+                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="login-password" aria-label="إظهار كلمة المرور" aria-pressed="false">
+                                <i class="bi bi-eye" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                        <small class="auth-field-hint" id="password-hint">لا تشارك كلمة المرور أو رموز المصادقة مع أي شخص.</small>
+                        {% if form.password.errors %}
+                        <div class="auth-field-errors" role="alert" aria-live="polite">
+                            {% for error in form.password.errors %}<span>{{ error }}</span>{% endfor %}
+                        </div>
+                        {% endif %}
                     </div>
 
-                    <!-- CAPTCHA Section (if needed) -->
-
-{% if show_captcha %}
-    <div class="mb-3">
-         <label class="form-label" for="captcha_answer">
-             للتحقق، يرجى حل العملية التالية:
-             <!-- [الإصلاح] استخدام المتغير مباشرة -->
-             <strong class="fs-5 ms-2" style="font-family: 'Fira Code', monospace;">{{ captcha_question }} = ?</strong>
-         </label>
-         <div class="input-group">
-             <span class="input-group-text"><i class="bi bi-calculator-fill"></i></span>
-             {{ form.captcha_answer(class="form-control" + (" is-invalid" if form.captcha_answer.errors else "")) }}
-         </div>
-         {% for error in form.captcha_answer.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
-    </div>
-{% endif %}
-                    <!-- Submit Button -->
-                    <div class="d-grid mt-4">
-                        {{ form.submit(class="btn btn-primary btn-lg fw-bold") }}
+                    {% if show_captcha %}
+                    <div class="auth-captcha">
+                        <label class="auth-label" for="captcha_answer">تحقق إضافي لحماية الحساب</label>
+                        <div class="auth-captcha-question"><i class="bi bi-calculator" aria-hidden="true"></i><span>{{ captcha_question }} = ؟</span></div>
+                        {{ form.captcha_answer(class_="form-control auth-control", id="captcha_answer", autocomplete="off", inputmode="numeric", placeholder="أدخل الناتج", required=True) }}
+                        {% if form.captcha_answer.errors %}
+                        <div class="auth-field-errors" role="alert">
+                            {% for error in form.captcha_answer.errors %}<span>{{ error }}</span>{% endfor %}
+                        </div>
+                        {% endif %}
                     </div>
+                    {% endif %}
+
+                    <div class="auth-form-options">
+                        <label class="auth-remember">
+                            {{ form.remember_me(class_="form-check-input") }}
+                            <span>تذكرني على هذا الجهاز</span>
+                        </label>
+                        <span class="auth-secure-note"><i class="bi bi-lock-fill" aria-hidden="true"></i> اتصال محمي</span>
+                    </div>
+
+                    <button class="btn btn-primary auth-submit" type="submit" data-auth-submit>
+                        <span data-submit-label>تسجيل الدخول</span>
+                        <i class="bi bi-arrow-left" aria-hidden="true"></i>
+                    </button>
                 </form>
 
-                <!-- Divider and Social Login -->
-                <div class="d-flex align-items-center my-4">
-                    <hr class="flex-grow-1">
-                    <span class="mx-3 text-muted small">أو</span>
-                    <hr class="flex-grow-1">
-                </div>
-
-                <div class="d-grid gap-2">
-                     <a href="{{ url_for('main.oauth_login', provider='google') }}" class="btn btn-outline-secondary d-flex align-items-center justify-content-center">
-                        <i class="bi bi-google me-2"></i> متابعة باستخدام Google
+                <div class="auth-divider"><span>أو تابع باستخدام</span></div>
+                <div class="auth-social-grid">
+                    <a href="{{ url_for('main.oauth_login', provider='google') }}" class="auth-social-link">
+                        <i class="bi bi-google" aria-hidden="true"></i><span>Google</span>
                     </a>
-                    <a href="{{ url_for('main.oauth_login', provider='github') }}" class="btn btn-outline-secondary d-flex align-items-center justify-content-center">
-                         <i class="bi bi-github me-2"></i> متابعة باستخدام GitHub
+                    <a href="{{ url_for('main.oauth_login', provider='github') }}" class="auth-social-link">
+                        <i class="bi bi-github" aria-hidden="true"></i><span>GitHub</span>
                     </a>
                 </div>
 
-                <!-- Link to Register Page -->
-                <div class="text-center mt-4">
-                    <small class="text-muted">
-                        ليس لديك حساب؟ <a href="{{ url_for('main.register_route') }}" class="text-decoration-none fw-bold">أنشئ حسابًا الآن</a>
-                    </small>
+                <div class="auth-switch">
+                    <span>ليس لديك حساب بعد؟</span>
+                    <a href="{{ url_for('main.register_route') }}">أنشئ حسابًا جديدًا <i class="bi bi-arrow-left" aria-hidden="true"></i></a>
                 </div>
+
+                <p class="auth-policy-note"><i class="bi bi-shield-check" aria-hidden="true"></i> استخدم المنصة فقط لتقييم الأنظمة التي تملكها أو لديك تفويض صريح لاختبارها.</p>
             </div>
         </div>
     </div>
-</div>
+</section>
 {% endblock content %}
+
+{% block page_scripts %}
+<script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ g.csp_nonce }}"></script>
+{% endblock page_scripts %}

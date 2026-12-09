@@ -91,10 +91,12 @@ jobs:
           print(f"Wheel package contents OK: {wheels[0].name}")
           PY
 
-      - name: Validate interactive map JavaScript
+      - name: Validate interactive and authentication JavaScript
         run: |
           node --check scanner/static/js/site_map.js
           node --check scanner/static/js/scan_progress.js
+          node --check scanner/static/js/auth.js
+          node --check scanner/static/js/register.js
 
       - name: Validate Docker Compose configuration
         run: |

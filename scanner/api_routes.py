@@ -17,6 +17,13 @@ from .queueing import enqueue_scan, reconcile_scan_state, cancel_queued_scan, Sc
 from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
 
+def _active_redis_client():
+    """Use the live app-factory Redis client after reconnects."""
+    import scanner as scanner_package
+    return scanner_package.redis_client or redis_client
+
+
+
 
 def _apply_private_api_headers(response):
     """Prevent intermediary and browser caching of authenticated assessment API data."""
@@ -43,7 +50,8 @@ def create_scan(user):
         return jsonify({'code': 'BAD_REQUEST', 'message': '"target_url" is required.'}), 400
     if not is_valid_url(target_url):
         return jsonify({'code': 'INVALID_FORMAT', 'message': 'Invalid URL.'}), 400
-    if not redis_client:
+    active_redis = _active_redis_client()
+    if active_redis is None:
         return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
 
     # The API contract keeps target_url at the top level; authorization is an
@@ -216,7 +224,8 @@ def abort_scan(user, scan_id):
         return jsonify({'code': 'NOT_FOUND', 'message': 'Scan not found or access denied.'}), 404
     if scan.status in ('completed', 'error', 'aborted'):
         return jsonify({'code': 'ALREADY_FINISHED', 'status': scan.status}), 409
-    if not redis_client:
+    active_redis = _active_redis_client()
+    if active_redis is None:
         return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
 
     try:
@@ -230,15 +239,15 @@ def abort_scan(user, scan_id):
                 'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
             })
             db.session.commit()
-            redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+            active_redis.hset(f"scan:{scan_id}", "status", "aborted")
             return jsonify({'scan_id': scan_id, 'status': 'aborted'})
 
-        redis_client.hset(f"scan:{scan_id}", "status", "aborted")
-        redis_client.rpush(
+        active_redis.hset(f"scan:{scan_id}", "status", "aborted")
+        active_redis.rpush(
             f"scan_log:{scan_id}",
             "[API ACTION] Cooperative cancellation requested."
         )
-        redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+        active_redis.ltrim(f"scan_log:{scan_id}", -200, -1)
         return jsonify({'scan_id': scan_id, 'status': 'aborting'})
     except Exception as exc:
         current_app.logger.exception("API abort request failed for %s: %s", scan_id, exc)

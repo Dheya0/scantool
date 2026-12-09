@@ -52,6 +52,13 @@ from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
 from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
                       sign_captcha, verify_captcha)
 
+def _active_redis_client():
+    """Resolve the current app-factory Redis client instead of a stale import-time reference."""
+    import scanner as scanner_package
+    return scanner_package.redis_client or redis_client
+
+
+
 
 _PRIVATE_ASSESSMENT_ENDPOINTS = {
     "main.scan_progress_route",
@@ -600,10 +607,8 @@ def scan_status_route(scan_id):
 
     reconcile_scan_state(scan)
 
-    # Resolve the connection dynamically. Flask's app factory may reconnect
-    # Redis after blueprints were imported in long-lived worker/web processes.
-    import scanner as scanner_package
-    status_redis = scanner_package.redis_client or redis_client
+    # The factory may reconnect Redis after this blueprint was imported.
+    status_redis = _active_redis_client()
 
     info = {}
     log = []
@@ -739,7 +744,8 @@ def abort_scan_route(scan_id):
     if scan.status in ('completed', 'error', 'aborted'):
         return jsonify({'status': 'already_finished', 'scan_status': scan.status}), 409
 
-    if redis_client is None:
+    active_redis = _active_redis_client()
+    if active_redis is None:
         return jsonify({'status': 'error', 'message': 'Queue service unavailable.'}), 503
 
     try:
@@ -777,17 +783,17 @@ def abort_scan_route(scan_id):
                     },
                     "aborted",
                 )
-            redis_client.hset(f"scan:{scan_id}", "status", "aborted")
-            redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Cancelled before worker start.")
-            redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+            active_redis.hset(f"scan:{scan_id}", "status", "aborted")
+            active_redis.rpush(f"scan_log:{scan_id}", "[USER ACTION] Cancelled before worker start.")
+            active_redis.ltrim(f"scan_log:{scan_id}", -200, -1)
             return jsonify({'status': 'success', 'scan_status': 'aborted'})
 
-        redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
-        redis_client.rpush(
+        active_redis.hset(f"scan:{scan_id}", 'status', 'aborted')
+        active_redis.rpush(
             f"scan_log:{scan_id}",
             "[USER ACTION] Cooperative cancellation requested; worker will persist collected results."
         )
-        redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+        active_redis.ltrim(f"scan_log:{scan_id}", -200, -1)
         return jsonify({'status': 'success', 'scan_status': 'aborting'})
     except Exception as exc:
         current_app.logger.exception("Unable to abort scan %s: %s", scan_id, exc)
