@@ -50,6 +50,13 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         return f"{str(method or 'GET').upper()} {path}"
 
     def run(self):
+        self._run_analysis(clear_replay_store=True)
+
+    def run_preview(self):
+        """Build a planning-time graph without consuming transient adaptive form captures."""
+        self._run_analysis(clear_replay_store=False)
+
+    def _run_analysis(self, clear_replay_store):
         raw_observations = self.context.get_shared_data("browser_network_observations", [])
         observations = [
             item for item in raw_observations[: self.MAX_OBSERVATIONS]
@@ -388,12 +395,14 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         self.context.set_shared_data("browser_workflow_graph", graph)
         self.context.set_shared_data("browser_workflow_summary", summary)
 
-        # Request bodies were needed only for the earlier adaptive pass.
-        clear_replay_store = getattr(self.context, "clear_browser_replay_forms", None)
-        if callable(clear_replay_store):
-            clear_replay_store()
-        else:
-            self.logger.warning(
-                "Transient browser replay store is unavailable; finalization will clear it if the engine exposes it."
-            )
+        # The preview runs before adaptive probes and must preserve transient form
+        # captures. The final enrichment pass runs after those probes and clears them.
+        if clear_replay_store:
+            clear_replay = getattr(self.context, "clear_browser_replay_forms", None)
+            if callable(clear_replay):
+                clear_replay()
+            else:
+                self.logger.warning(
+                    "Transient browser replay store is unavailable; finalization will clear it if the engine exposes it."
+                )
         self.logger.info("Browser workflow reconstruction summary: %s", summary)
