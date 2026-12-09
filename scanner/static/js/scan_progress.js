@@ -348,10 +348,10 @@ class ScanProgressManager {
         else if (lowerText.includes('finished') || lowerText.includes('finalized')) colorClass = 'text-success';
         else if (lowerText.includes('abort') || lowerText.includes('error')) colorClass = 'text-warning';
 
-        const message = document.createElement('span');
-        message.className = colorClass;
-        message.textContent = cleanText;
-        div.appendChild(message);
+        const messageSpan = document.createElement('span');
+        messageSpan.className = colorClass;
+        messageSpan.textContent = cleanText;
+        div.appendChild(messageSpan);
         return div;
     }
 

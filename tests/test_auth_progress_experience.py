@@ -72,7 +72,7 @@ def test_progress_monitor_uses_backoff_safe_logs_and_explicit_abort_url():
     assert "Math.min(15000" in script
     assert "AbortController" in script
     assert "this.container.dataset.abortUrl" in script
-    assert "message.textContent = cleanText" in script
+    assert "messageSpan.textContent = cleanText" in script
     assert "message.innerHTML" not in script
     assert "لا ترسل فحصًا جديدًا" in script
     assert "lastLogSnapshot" in script
