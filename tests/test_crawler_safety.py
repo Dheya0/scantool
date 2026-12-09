@@ -79,3 +79,79 @@ def test_crawler_source_does_not_auto_click_page_controls():
     assert "ssl=True" in content
     assert "AiohttpScopeResolver" in content
     assert "allow_redirects=False" in content
+
+
+def test_async_crawler_skips_sensitive_route_without_resolving_or_connecting():
+    import asyncio
+
+    crawler = build_crawler({"example.test"})
+    crawler.polite_delay = 0
+    crawler.context.options = {}
+    crawler.context.resolve_outbound_endpoint = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("sensitive route must be rejected before DNS or connect")
+    )
+    crawler.context.consume_network_operation = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("sensitive route must not consume a network operation")
+    )
+
+    body, content_type = asyncio.run(
+        crawler._fetch_async(object(), "https://example.test/admin/users")
+    )
+
+    assert body is None
+    assert content_type == ""
+
+
+def test_async_crawler_rechecks_sensitive_redirect_before_following_it():
+    import asyncio
+    from types import SimpleNamespace
+
+    crawler = build_crawler({"example.test"})
+    crawler.polite_delay = 0
+    crawler.context.options = {}
+    resolved = []
+    operations = []
+    crawler.context.resolve_outbound_endpoint = (
+        lambda host, port, scheme, purpose: resolved.append((host, port, scheme, purpose))
+        or SimpleNamespace(addresses=("93.184.216.34",), port=443)
+    )
+    crawler.context.consume_network_operation = lambda kind: operations.append(kind) or True
+    crawler.context.remaining_scan_seconds = lambda: 10
+
+    class RedirectResponse:
+        status = 302
+        headers = {"Location": "/admin/users"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class FakeSession:
+        calls = 0
+
+        def get(self, *_args, **_kwargs):
+            self.calls += 1
+            return RedirectResponse()
+
+    session = FakeSession()
+    body, content_type = asyncio.run(
+        crawler._fetch_async(session, "https://example.test/catalog")
+    )
+
+    assert body is None
+    assert content_type == ""
+    assert session.calls == 1
+    assert len(resolved) == 1
+    assert operations == ["crawler_http"]
+
+
+def test_dynamic_browser_crawling_is_disabled_until_https_path_interception_exists():
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1] / "scanner" / "modules" / "UniversalCrawlerModule.py"
+    content = source.read_text(encoding="utf-8")
+
+    assert "Dynamic browser crawling is disabled" in content
+    assert "is_critical_route_active_test_allowed" in content
