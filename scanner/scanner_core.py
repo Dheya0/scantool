@@ -921,6 +921,22 @@ class EthicalSecurityScannerV7:
                     if phase_number == 3 and not self._check_if_aborted():
                         for post_module in post_crawl_modules:
                             self._execute_module(post_module)
+
+                        # Produce a planning-time browser map after crawler observations
+                        # are complete. This preview preserves replay-form captures for
+                        # AdaptiveBehaviorModule and is refreshed by the final phase-5 run.
+                        workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
+                        if workflow_cls is not None and "BrowserWorkflowAnalysisModule" in self._module_plan.get("scheduled_modules", []):
+                            try:
+                                workflow_cls(self.context).run_preview()
+                                self.context.set_shared_data("browser_workflow_preview_status", "completed")
+                            except Exception as preview_error:
+                                self.context.set_shared_data("browser_workflow_preview_status", "failed")
+                                self.logger.exception(
+                                    "Browser workflow preview failed; disabling site-level module caching for this scan: %s",
+                                    preview_error,
+                                )
+
                         self._auto_route_surface_modules(all_classes, phases)
                         self._plan_site_delta_scan(phases)
                     # Snapshot only after every module in this phase has reached a terminal state.
@@ -1057,6 +1073,10 @@ class EthicalSecurityScannerV7:
         })
         if any(name not in scheduled or states.get(name) != "completed" for name in required):
             return True
+        if "BrowserWorkflowAnalysisModule" in scheduled:
+            preview_status = self.context.get_shared_data("browser_workflow_preview_status")
+            if preview_status != "completed":
+                return True
 
         stats = getattr(self, "results", {}).get("scan_stats", {})
         stats = stats if isinstance(stats, dict) else {}
@@ -1222,6 +1242,7 @@ class EthicalSecurityScannerV7:
                 "CSRFModule",
                 "ThreatIntelModule",
                 "AIReconModule",
+                "AdaptiveBehaviorModule",
             }
             for module_class in list(phases.get(4, [])):
                 module_name = module_class.__name__
