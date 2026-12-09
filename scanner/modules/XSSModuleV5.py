@@ -32,7 +32,7 @@ class XSSModuleV5(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 20))
+        self.max_workers = int(getattr(self.context, "options", {}).get('thread_count', 20))
         self.dom_xss_sources = r"(\.location|\.documentURI|window\.name|localStorage|sessionStorage)"
         self.dom_xss_sinks = r"(\.innerHTML|\.outerHTML|\.html\(|\.append\(|document\.write\(|eval\()"
         self.dom_xss_pattern = re.compile(f"{self.dom_xss_sources}.*?{self.dom_xss_sinks}", re.I | re.DOTALL)
@@ -40,7 +40,7 @@ class XSSModuleV5(ScannerModule):
 
     def run(self):
         self.logger.info("Starting advanced XSS module (Reflected, Stored, DOM, Headers)...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_non_destructive_checks()
             return
 
@@ -78,7 +78,7 @@ class XSSModuleV5(ScannerModule):
         """Test inert HTML parsing first, then a constrained browser-only DOM canary."""
         points = []
         for point in self._collect_injection_points():
-            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
                 continue
             method = str(point.get("method", "get")).lower()
             location = str(point.get("input_location", "query")).lower()
@@ -97,7 +97,7 @@ class XSSModuleV5(ScannerModule):
                     point.get("url", ""),
                     point_context,
                     ("graphql", "search", "query", "filter", "lookup", "preview", "validate", "calculate"),
-                    require_explicit=bool(self.context.options.get("require_explicit_read_only_post", False)),
+                    require_explicit=bool(getattr(self.context, "options", {}).get("require_explicit_read_only_post", False)),
                 ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
@@ -237,7 +237,7 @@ class XSSModuleV5(ScannerModule):
         for url in list(self.context.get_shared_data("urls_found", []) or [])[:80]:
             if self.context.remaining_scan_seconds <= 0:
                 break
-            if not is_critical_route_active_test_allowed(str(url or ""), self.context.options):
+            if not is_critical_route_active_test_allowed(str(url or ""), getattr(self.context, "options", {})):
                 continue
             self._test_dom_based_xss(url)
 
