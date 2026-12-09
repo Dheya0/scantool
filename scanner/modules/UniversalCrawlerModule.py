@@ -31,6 +31,7 @@ except ImportError:
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
 from ..network_policy import AiohttpScopeResolver
+from ..safe_assessment import is_critical_route_active_test_allowed
 
 # --- Module Constants ---
 TEXT_MIME_PREFIXES = (
@@ -67,6 +68,16 @@ class UniversalCrawlerModule(ScannerModule):
         self.max_depth: int = int(self.context.options.get('max_depth', 3))
         self.polite_delay: float = float(self.context.options.get('polite_delay', 0.1))
         self.dynamic_analysis: bool = self.context.options.get('dynamic_analysis') == 'on'
+        if self.dynamic_analysis:
+            # The browser's HTTPS CONNECT tunnel cannot inspect URL paths. It
+            # therefore cannot enforce exact-path critical-route consent for
+            # XHR/fetch requests initiated by page scripts. Keep this mode off
+            # until request-level interception is available.
+            self.logger.warning(
+                "Dynamic browser crawling is disabled because the HTTPS tunnel "
+                "cannot enforce critical-route path approval."
+            )
+            self.dynamic_analysis = False
         self.async_enabled: bool = self.context.options.get('async_crawl', True) and aiohttp is not None
 
         # [إصلاح المحتمل 2] الاعتماد الآمن على domain
@@ -147,6 +158,11 @@ class UniversalCrawlerModule(ScannerModule):
         while q:
             current_url, depth = q.popleft()
             if depth > self.max_depth or not self._is_valid_target(current_url): continue
+
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                continue
 
             self.urls_found.add(current_url)
             self.logger.info(f"Dynamic Crawling [Depth {depth}]: {current_url}")
@@ -908,6 +924,11 @@ class UniversalCrawlerModule(ScannerModule):
 
         headers = {'User-Agent': random.choice(USER_AGENTS)}
         current_url = url
+        if not is_critical_route_active_test_allowed(
+            current_url, getattr(self.context, "options", {})
+        ):
+            self.logger.info("Skipped crawler fetch to a critical route without exact-path consent.")
+            return None, ""
 
         # Follow redirects manually. The connector's resolver independently
         # validates and pins each destination immediately before connect().
