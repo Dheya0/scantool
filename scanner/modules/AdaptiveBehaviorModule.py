@@ -565,6 +565,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "target_asset_key": str(task.get("target_asset_key") or "")[:64],
                 "target_locator": str(task.get("target_locator") or "")[:2048],
                 "target_fingerprint": str(task.get("target_fingerprint") or "")[:64],
+                "evidence_fingerprint": str(task.get("evidence_fingerprint") or "")[:64],
                 "priority_score": max(0, min(100, int(task.get("priority_score", 0) or 0))),
                 "matched_points": len(fingerprints),
                 "selected_points": len(selected),
@@ -634,9 +635,10 @@ class AdaptiveBehaviorModule(ScannerModule):
                 str(value)[:64] for value in entry.get("point_fingerprints", []) if value
             ))[:20]
             entry["result_state"] = state
-            entry["evidence_fingerprint"] = hashlib.sha256(
+            entry["input_fingerprint"] = hashlib.sha256(
                 "|".join(sorted(point_fingerprints)).encode("utf-8", "replace")
             ).hexdigest()
+            entry["evidence_fingerprint"] = str(entry.get("evidence_fingerprint") or entry["input_fingerprint"])[:64]
             entry["last_tested_at"] = datetime.now(timezone.utc).isoformat() if tested > 0 else None
             entry.pop("tested_point_fingerprints", None)
             entry.pop("outcomes", None)
