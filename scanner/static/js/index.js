@@ -1,5 +1,4 @@
-// /static/js/index.js
-
+// Scanner form controller: tabs, safe option persistence, and non-blocking queue submission.
 document.addEventListener('DOMContentLoaded', () => {
     console.log("[System] Scanner UI initialized.");
 
@@ -9,66 +8,158 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
     }
 
-    scanForm.addEventListener('submit', async function(e) {
-        console.log("[Submit] Form submit event triggered.");
-        // 1. منع الصفحة من إعادة التحميل الكلاسيكي
-        e.preventDefault();
-        console.log("[Action] Scan button clicked, default prevented.");
+    const tabButtons = Array.from(document.querySelectorAll('#scanTabs [data-bs-toggle="tab"]'));
+    const tabPanels = Array.from(document.querySelectorAll('#scanTabsContent .tab-pane'));
+    const persistenceKey = scanForm.dataset.persistenceKey || 'ethical-scanner-options-v1:anonymous';
+    const activeTabKey = persistenceKey + ':active-tab';
 
-        // 2. البحث عن زر الإرسال لتغيير شكله
-        const submitBtn = this.querySelector('button[type="submit"]');
-        const originalBtnHtml = submitBtn ? submitBtn.innerHTML : 'إطلاق الفحص الشامل';
+    function activateTab(button) {
+        const targetSelector = button.getAttribute('data-bs-target');
+        const targetPanel = targetSelector ? document.querySelector(targetSelector) : null;
+        if (!targetPanel) return;
 
-        if (submitBtn) {
-            submitBtn.disabled = true;
-            submitBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span> جاري الإرسال...`;
+        tabButtons.forEach((candidate) => {
+            const active = candidate === button;
+            candidate.classList.toggle('active', active);
+            candidate.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        tabPanels.forEach((panel) => {
+            const active = panel === targetPanel;
+            panel.classList.toggle('active', active);
+            panel.classList.toggle('show', active);
+        });
+        try {
+            sessionStorage.setItem(activeTabKey, targetSelector);
+        } catch (error) {
+            console.warn('[UI] Could not persist the active tab in this browser session.', error);
+        }
+    }
+
+    tabButtons.forEach((button) => {
+        button.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            activateTab(button);
+        });
+    });
+
+    // Session-only, per-account preferences. Secrets and per-scan consent are never stored.
+    const neverPersist = new Set([
+        'csrf_token',
+        'scan_verification_token',
+        'password_value',
+        'password_value_2',
+        'username_value',
+        'username_value_2',
+        'oob_url',
+        'authorization_confirmed',
+        'authorize_port_scan'
+    ]);
+
+    function isPersistable(field) {
+        if (!field || !field.name || neverPersist.has(field.name)) return false;
+        if (field.type === 'password' || field.type === 'hidden' || field.type === 'submit' || field.type === 'button') return false;
+        if (/password|secret|token|credential/i.test(field.name)) return false;
+        return true;
+    }
+
+    function restoreOptions() {
+        try {
+            const raw = sessionStorage.getItem(persistenceKey);
+            if (raw) {
+                const saved = JSON.parse(raw);
+                if (Array.isArray(saved)) {
+                    saved.forEach((item) => {
+                        if (!item || typeof item.name !== 'string') return;
+                        const fields = Array.from(scanForm.elements).filter((field) =>
+                            field.name === item.name && isPersistable(field)
+                        );
+                        if (item.type === 'checkbox' || item.type === 'radio') {
+                            fields.forEach((field) => {
+                                if (field.value === item.value) field.checked = Boolean(item.checked);
+                            });
+                        } else {
+                            const field = fields.find((candidate) => candidate.type !== 'checkbox' && candidate.type !== 'radio');
+                            if (field && typeof item.value === 'string') field.value = item.value;
+                        }
+                    });
+                }
+            }
+            const savedTab = sessionStorage.getItem(activeTabKey);
+            if (savedTab) {
+                const savedButton = tabButtons.find((button) => button.getAttribute('data-bs-target') === savedTab);
+                if (savedButton) activateTab(savedButton);
+            }
+        } catch (error) {
+            console.warn('[UI] Could not restore saved scan preferences.', error);
+        }
+    }
+
+    function saveOptions() {
+        try {
+            const snapshot = Array.from(scanForm.elements)
+                .filter(isPersistable)
+                .map((field) => ({
+                    name: field.name,
+                    type: field.type,
+                    value: String(field.value ?? ''),
+                    checked: Boolean(field.checked)
+                }));
+            sessionStorage.setItem(persistenceKey, JSON.stringify(snapshot));
+        } catch (error) {
+            console.warn('[UI] Could not save scan preferences in this browser session.', error);
+        }
+    }
+
+    restoreOptions();
+    scanForm.addEventListener('input', saveOptions);
+    scanForm.addEventListener('change', saveOptions);
+
+    scanForm.addEventListener('submit', async function(event) {
+        event.preventDefault();
+        if (!this.reportValidity()) return;
+
+        const submitButton = this.querySelector('button[type="submit"]');
+        const originalButtonHtml = submitButton ? submitButton.innerHTML : 'إطلاق الفحص';
+        let navigationStarted = false;
+
+        if (submitButton) {
+            submitButton.disabled = true;
+            submitButton.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span> جارٍ إدراج الفحص في الطابور...';
         }
 
         try {
-            // 3. جمع كل بيانات النموذج (بما فيها الرابط والوحدات و CSRF Token المخفي)
             const formData = new FormData(this);
-
-            // تحقق سريع من الرابط
-            const url = formData.get('target_url');
-            console.log("[Validation] Target URL:", url);
-            if (!url || !url.startsWith('http')) {
-                alert("يرجى إدخال رابط يبدأ بـ http:// أو https://");
-                throw new Error("Invalid URL");
+            const targetUrl = String(formData.get('target_url') || '').trim();
+            if (!/^https?:\/\//i.test(targetUrl)) {
+                throw new Error('أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://');
             }
 
-            console.log("[Network] Sending request to backend: ", this.action);
-
-            // 4. إرسال الطلب للخادم
             const response = await fetch(this.action, {
                 method: 'POST',
-                body: formData // سيقوم المتصفح تلقائياً بإرسال الـ CSRF لأنه موجود كـ input hidden
+                body: formData,
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json'
+                }
             });
 
-            console.log(`[Network] Server responded with status: ${response.status}, redirected: ${response.redirected}, url: ${response.url}`);
-
-            // 5. معالجة الرد
-            if (response.redirected) {
-                // النجاح! الخادم يطلب منا الانتقال لصفحة التقدم
-                console.log("[Success] Redirecting to:", response.url);
-                window.location.href = response.url;
-            } else {
-                // فشل (الخادم أرجع رسالة خطأ بدلاً من التحويل)
-                const errorText = await response.text();
-                console.error("[Backend Error] Server returned:", errorText);
-                alert("رفض الخادم الطلب. افتح الـ Console لمعرفة التفاصيل.");
+            const payload = await response.json().catch(() => ({}));
+            if (response.status !== 202 || payload.status !== 'queued' || !payload.progress_url) {
+                throw new Error(payload.message || 'رفض الخادم طلب الفحص (HTTP ' + response.status + ').');
             }
 
+            navigationStarted = true;
+            window.location.assign(payload.progress_url);
         } catch (error) {
-            console.error("[Client Error] Request failed:", error);
-            // لا تظهر Alert هنا إذا كان الخطأ بسبب الرابط (Invalid URL) لأننا أظهرناه بالفعل
-            if (error.message !== "Invalid URL") {
-                alert("فشل الاتصال بالخادم: " + error.message);
-            }
+            console.error('[Scan] Queue submission failed:', error);
+            window.alert(error.message || 'تعذر إرسال الفحص. حاول مجددًا بعد التحقق من الاتصال.');
         } finally {
-            // 6. إعادة الزر لشكله الطبيعي في حالة الفشل
-            if (submitBtn) {
-                submitBtn.disabled = false;
-                submitBtn.innerHTML = originalBtnHtml;
+            if (!navigationStarted && submitButton) {
+                submitButton.disabled = false;
+                submitButton.innerHTML = originalButtonHtml;
             }
         }
     });

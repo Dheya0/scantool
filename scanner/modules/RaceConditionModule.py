@@ -1,11 +1,14 @@
 # /scanner/modules/RaceConditionModule.py
 
+import re
 import threading
+from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class RaceConditionModule(ScannerModule):
@@ -35,10 +38,23 @@ class RaceConditionModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Race Condition module (ethical, POST-only)...")
+        options = self.context.options or {}
+        active_fixture_enabled = (
+            options.get("race_condition_active_enabled") is True
+            and options.get("race_condition_isolated_fixture") is True
+        )
+        if is_safe_assessment(options) or not active_fixture_enabled:
+            self._inventory_race_review_candidates()
+            if not is_safe_assessment(options):
+                self.logger.info(
+                    "Active race testing skipped: an explicit isolated fixture and active-test opt-in are required."
+                )
+            return
 
-        # نقاط POST فقط، بلا عمليات تسجيل دخول آلي
+        # State-changing concurrency probes require both an explicit opt-in and
+        # an isolated synthetic fixture, independent of the global scan mode.
         post_points = [p for p in self._collect_injection_points()
-                       if p['method'] == 'post'][:self.MAX_ENDPOINTS]
+                       if str(p.get('method', '')).lower() == 'post'][:self.MAX_ENDPOINTS]
         if not post_points:
             self.logger.info("No state-changing (POST) endpoints found for race testing.")
             return
@@ -47,6 +63,164 @@ class RaceConditionModule(ScannerModule):
             self._test_race_point(point)
 
         self.logger.info("Race Condition module finished.")
+
+    @staticmethod
+    def _classify_stateful_operation(point: Dict[str, Any]) -> tuple[bool, list[str]]:
+        """Infer possible TOCTOU semantics from API metadata, route and field vocabulary."""
+        context = point.get("context", {}) or {}
+        operation = context.get("operation", {})
+        operation = operation if isinstance(operation, dict) else {}
+        operation_type = str(
+            context.get("operation_type")
+            or context.get("graphql_operation")
+            or operation.get("operation_type")
+            or operation.get("type")
+            or ""
+        ).strip().casefold()
+
+        route_tokens = {
+            token.casefold()
+            for token in re.split(r"[/_.\-]+", urlparse(
+                str(point.get("url", ""))
+            ).path or "")
+            if token
+        }
+        stateful_route_tokens = {
+            "create", "update", "delete", "remove", "destroy", "transfer",
+            "checkout", "purchase", "redeem", "claim", "reserve", "booking",
+            "confirm", "approve", "cancel", "submit", "apply", "consume",
+            "increment", "decrement", "withdraw", "deposit", "charge",
+        }
+        business_field_tokens = {
+            "amount", "balance", "quantity", "qty", "coupon", "discount",
+            "stock", "inventory", "booking", "reservation", "seat", "ticket",
+            "wallet", "credit", "debit", "order", "cart", "transfer",
+            "redeem", "claim", "reserve", "idempotencykey",
+        }
+
+        reasons = []
+        if operation_type in {"mutation", "write", "stateful", "action"}:
+            reasons.append(f"api_operation:{operation_type}")
+        route_matches = sorted(route_tokens.intersection(stateful_route_tokens))
+        if route_matches:
+            reasons.extend(f"route_action:{item}" for item in route_matches)
+
+        names = {str(point.get("param", ""))}
+        field = context.get("field", {})
+        if isinstance(field, dict):
+            names.update(
+                str(field.get(key, ""))
+                for key in ("name", "property", "key")
+                if field.get(key)
+            )
+        for item in context.get("inputs", []) or []:
+            if isinstance(item, dict) and item.get("name"):
+                names.add(str(item["name"]))
+
+        field_matches = set()
+        for name in names:
+            tokens = {
+                token.casefold()
+                for token in re.split(r"[/_.\-]+", name)
+                if token
+            }
+            field_matches.update(tokens.intersection(business_field_tokens))
+        reasons.extend(f"business_field:{item}" for item in sorted(field_matches))
+
+        # Explicit read/query semantics with no stateful signal is not a race target.
+        stateful = bool(reasons) and operation_type not in {
+            "query", "read", "read_only", "readonly"
+        }
+        return stateful, reasons
+
+    def _inventory_race_review_candidates(self):
+        """Map concurrency-sensitive operations without replaying state-changing requests."""
+        candidates = []
+        seen = set()
+        for point in self._collect_injection_points():
+            method = str(point.get("method", "GET")).upper()
+            if method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+                continue
+            stateful, reasons = self._classify_stateful_operation(point)
+            if not stateful:
+                continue
+
+            parsed = urlparse(str(point.get("url", "")))
+            key = (
+                parsed.scheme,
+                parsed.netloc,
+                parsed.path,
+                method,
+                str(point.get("param", "")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+
+            context = point.get("context", {}) or {}
+            operation_id = context.get("operation_id")
+            operation_summary = context.get("operation_summary")
+            candidate = {
+                "url": f"{parsed.scheme}://{parsed.netloc}{parsed.path}",
+                "method": method,
+                "parameter": str(point.get("param", "")),
+                "operation_id": operation_id,
+                "operation_summary": operation_summary,
+                "stateful_signals": reasons,
+                "candidate_only": True,
+                "race_requests_sent": False,
+                "state_change_attempted": False,
+                "requires_isolated_test_fixture": True,
+            }
+            candidates.append(candidate)
+
+        self.context.set_shared_data("race_condition_review_candidates", candidates)
+        summary = {
+            "mode": "read_only_toctou_surface_analysis",
+            "endpoints_discovered": len(candidates),
+            "candidate_count": len(candidates),
+            "concurrent_requests_sent": 0,
+            "sequential_state_changes_sent": 0,
+            "state_change_attempted": False,
+            "isolated_fixture_required_for_active_validation": True,
+        }
+        self.context.set_shared_data("race_condition_adaptive_summary", summary)
+
+        for candidate in candidates[:self.MAX_ENDPOINTS * 5]:
+            self.context.add_vulnerability(
+                name="Race Condition / TOCTOU Review Candidate",
+                severity="Info",
+                description=(
+                    "The API operation or its business fields suggest a concurrency-sensitive "
+                    "state transition. The scanner mapped the endpoint and its likely invariant "
+                    "but did not replay or parallelize the request. Active race validation requires "
+                    "synthetic records and an isolated test fixture."
+                ),
+                cwe="CWE-362",
+                remediation=(
+                    "Make the read-check-write sequence atomic. Use database transactions, row-level "
+                    "locking, unique constraints, optimistic version checks, and idempotency keys as "
+                    "appropriate to the business invariant."
+                ),
+                evidence={
+                    "url": candidate["url"],
+                    "method": candidate["method"],
+                    "parameter": candidate["parameter"],
+                    "operation_id": candidate["operation_id"],
+                    "operation_summary": candidate["operation_summary"],
+                    "stateful_signals": candidate["stateful_signals"],
+                    "candidate_only": True,
+                    "concurrent_requests_sent": 0,
+                    "state_change_attempted": False,
+                    "requires_isolated_test_fixture": True,
+                },
+                confidence=0.40,
+            )
+
+        self.logger.info(
+            "Read-only race-condition inventory completed: %s candidate operation(s); no state changes sent.",
+            len(candidates),
+        )
 
     def _test_race_point(self, point: Dict[str, Any]):
         benign = {inp.get('name'): 'race-probe-value' for inp in point['context'].get('inputs', [])

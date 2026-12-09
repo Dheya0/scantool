@@ -16,18 +16,30 @@ import re
 from urllib.parse import urljoin
 
 from ..base_module import ScannerModule, got_response
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class GraphQLSecurityModule(ScannerModule):
     PHASE = 4
 
     MAX_ENDPOINTS = 4
+    MAX_SCHEMA_TYPES = 120
+    MAX_SCHEMA_FIELDS = 500
+    MAX_SCHEMA_RESPONSE_BYTES = 220_000
+    SENSITIVE_SCHEMA_NAME = re.compile(
+        r"(?i)(?:password|passwd|secret|token|authorization|credential|cookie|session|"
+        r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf|"
+        r"email|phone|address|ssn|dob)"
+    )
     SQL_ERROR_SIGNS = re.compile(
         r'SQL syntax|syntax error|unterminated string|extractvalue|SQLSTATE|ORA-\d{5}|'
         r'psycopg2?|MySQLSyntax|sqlite3?\.', re.I)
 
     def run(self):
         self.logger.info("GraphQL module: starting...")
+        if is_safe_assessment(getattr(self.context, "options", {})):
+            self._run_adaptive_read_only_checks()
+            return
 
         graphql_payloads = self.context.payloads.get('graphql', [])
         if not graphql_payloads:
@@ -43,6 +55,8 @@ class GraphQLSecurityModule(ScannerModule):
         for endpoint in endpoints:
             if tested >= self.MAX_ENDPOINTS:
                 break
+            if not is_critical_route_active_test_allowed(endpoint, getattr(self.context, "options", {})):
+                continue
             if self._confirm_graphql(endpoint):
                 tested += 1
                 self.logger.info(f"GraphQL: confirmed endpoint {endpoint}")
@@ -50,12 +64,162 @@ class GraphQLSecurityModule(ScannerModule):
 
         self.logger.info("GraphQL module finished.")
 
+
+    def _run_adaptive_read_only_checks(self):
+        """Use low-cost query and schema introspection probes; never batch or invoke mutations."""
+        endpoints = self._collect_candidate_endpoints()
+        summary = {
+            "mode": "adaptive_read_only",
+            "endpoints_discovered": len(endpoints),
+            "endpoints_confirmed": 0,
+            "introspection_enabled": 0,
+            "field_suggestion_leaks": 0,
+            "schema_types_discovered": 0,
+            "schema_fields_discovered": 0,
+            "schema_inventory": [],
+            "batching_attempted": False,
+            "mutation_attempted": False,
+            "critical_routes_skipped_without_approval": 0,
+        }
+        schema_inventory = []
+        for endpoint in endpoints[:self.MAX_ENDPOINTS]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            if not is_critical_route_active_test_allowed(endpoint, getattr(self.context, "options", {})):
+                summary["critical_routes_skipped_without_approval"] += 1
+                continue
+            probe = self._post_query(endpoint, "{ __typename }")
+            if not self._looks_graphql(probe):
+                continue
+            summary["endpoints_confirmed"] += 1
+
+            schema_query = (
+                "query ESSchemaSurfaceProbe { "
+                "__schema { "
+                "queryType { name fields { name } } "
+                "mutationType { name } subscriptionType { name } "
+                "types { name kind fields { name } inputFields { name } } "
+                "} }"
+            )
+            response = self._post_query(endpoint, schema_query)
+            if got_response(response) and response.status_code == 200:
+                body = str(response.text or "")
+                if len(body.encode("utf-8", errors="replace")) > self.MAX_SCHEMA_RESPONSE_BYTES:
+                    body = ""
+                try:
+                    data = json.loads(body) if body else {}
+                except (TypeError, ValueError):
+                    data = {}
+                graphql_data = data.get("data", {}) if isinstance(data, dict) else {}
+                schema = graphql_data.get("__schema") if isinstance(graphql_data, dict) else None
+                if isinstance(schema, dict) and isinstance(schema.get("types"), list):
+                    summary["introspection_enabled"] += 1
+                    type_records = []
+                    field_count = 0
+                    for raw_type in schema.get("types", [])[:self.MAX_SCHEMA_TYPES]:
+                        if not isinstance(raw_type, dict):
+                            continue
+                        type_name = str(raw_type.get("name") or "")[:120]
+                        type_kind = str(raw_type.get("kind") or "")[:32]
+                        if not type_name or type_name.startswith("__"):
+                            continue
+                        fields = []
+                        for field_collection in ("fields", "inputFields"):
+                            for raw_field in (raw_type.get(field_collection) or [])[:100]:
+                                if not isinstance(raw_field, dict):
+                                    continue
+                                field_name = str(raw_field.get("name") or "")[:100]
+                                if (
+                                    not field_name
+                                    or field_name.startswith("__")
+                                    or self.SENSITIVE_SCHEMA_NAME.search(field_name)
+                                ):
+                                    continue
+                                if field_name not in fields and field_count < self.MAX_SCHEMA_FIELDS:
+                                    fields.append(field_name)
+                                    field_count += 1
+                        type_records.append({
+                            "name": type_name,
+                            "kind": type_kind,
+                            "fields": fields[:80],
+                        })
+                    root_types = {
+                        key: str((schema.get(key) or {}).get("name") or "")[:120]
+                        for key in ("queryType", "mutationType", "subscriptionType")
+                        if isinstance(schema.get(key), dict)
+                    }
+                    inventory_item = {
+                        "url": endpoint,
+                        "root_types": root_types,
+                        "types": type_records,
+                        "type_count": len(type_records),
+                        "field_count": field_count,
+                    }
+                    schema_inventory.append(inventory_item)
+                    summary["schema_types_discovered"] += len(type_records)
+                    summary["schema_fields_discovered"] += field_count
+                    self._report(
+                        endpoint,
+                        name="GraphQL Schema Introspection Enabled",
+                        severity="Info",
+                        description=(
+                            "The endpoint returned schema metadata to a read-only introspection query. "
+                            "Type and non-sensitive field names were added to the application map; "
+                            "query variables and returned business data were not retained."
+                        ),
+                        remediation="Restrict schema introspection to authenticated development contexts where appropriate.",
+                        evidence={
+                            "url": endpoint,
+                            "query_kind": "read_only_schema_metadata",
+                            "types_returned": len(type_records),
+                            "non_sensitive_fields_recorded": field_count,
+                            "mutation_attempted": False,
+                        },
+                    )
+
+            unknown_field = "esscanUnknownField" + __import__("hashlib").sha256(endpoint.encode()).hexdigest()[:6]
+            suggestion_query = "{ " + unknown_field + " }"
+            suggestion = self._post_query(endpoint, suggestion_query)
+            if got_response(suggestion) and "did you mean" in str(suggestion.text or "").lower():
+                summary["field_suggestion_leaks"] += 1
+                self._report(
+                    endpoint,
+                    name="GraphQL Field Suggestion Information Disclosure",
+                    severity="Info",
+                    description=(
+                        "The GraphQL validation error disclosed field-name suggestions for an "
+                        "unknown field. This helps map the schema but does not execute a mutation."
+                    ),
+                    remediation="Consider generic validation errors for unauthenticated clients.",
+                    evidence={
+                        "url": endpoint,
+                        "query_kind": "unknown_field_validation",
+                        "unknown_field": unknown_field,
+                        "mutation_attempted": False,
+                    },
+                )
+
+        summary["schema_inventory"] = [
+            {
+                "url": item["url"],
+                "type_count": item["type_count"],
+                "field_count": item["field_count"],
+                "root_types": item["root_types"],
+            }
+            for item in schema_inventory
+        ]
+        self.context.set_shared_data("graphql_schema_inventory", schema_inventory)
+        self.context.set_shared_data("graphql_adaptive_summary", summary)
+        self.logger.info("Adaptive GraphQL summary: %s", summary)
+
     # ----------------------------------------------------------------- مساعدات
 
     def _post_query(self, endpoint: str, query: str):
         """يرسل استعلام GraphQL كـ JSON ويعيد الاستجابة (أو None)."""
         try:
-            return self.context.make_request('post', endpoint, json={'query': query})
+            return self.context.make_request(
+                'post', endpoint, json={'query': query}, assessment_read_only=True
+            )
         except Exception:
             return None
 
@@ -75,30 +239,69 @@ class GraphQLSecurityModule(ScannerModule):
         return self._looks_graphql(response)
 
     def _collect_candidate_endpoints(self):
-        """يجمع مرشحي GraphQL: مسارات شائعة + ما كشفه تعدين JS (js_endpoints/apis_found)."""
+        """Collect conventional routes and protocol-classified browser-discovered GraphQL endpoints.
+
+        Browser observations contain only the protocol marker and sanitized URL; request
+        query text and variables are deliberately not needed to discover a custom route.
+        Observed endpoints are prioritized ahead of guessed paths so MAX_ENDPOINTS does
+        not starve real application traffic.
+        """
         candidates = []
 
-        # 1) المسارات الشائعة
-        for path in ['/graphql', '/api/graphql', '/v1/graphql', '/v2/graphql', '/graphiql']:
+        observations = self.context.get_shared_data("browser_network_observations", []) or []
+        if isinstance(observations, list):
+            for item in observations:
+                if not isinstance(item, dict):
+                    continue
+                protocol = str(item.get("protocol", "")).lower()
+                request_type = str(item.get("request_content_type", "")).lower()
+                response_type = str(item.get("response_mime_type", "")).lower()
+                is_graphql = (
+                    protocol == "graphql"
+                    or bool(item.get("graphql_operation_present"))
+                    or "application/graphql" in request_type
+                    or "graphql" in response_type
+                )
+                if not is_graphql:
+                    continue
+                endpoint = item.get("url")
+                if isinstance(endpoint, str) and endpoint:
+                    candidates.append(
+                        endpoint if endpoint.startswith(("http://", "https://"))
+                        else urljoin(self.context.target_url, endpoint)
+                    )
+
+        # JavaScript/API miners often identify custom endpoint names and conventional routes.
+        for key in ("js_endpoints", "apis_found"):
+            found = self.context.get_shared_data(key) or set()
+            for endpoint in list(found):
+                if isinstance(endpoint, str) and "graphql" in endpoint.lower():
+                    candidates.append(
+                        endpoint if endpoint.startswith(("http://", "https://"))
+                        else urljoin(self.context.target_url, endpoint)
+                    )
+
+        for endpoint in list(self.context.get_shared_data("urls_found", set()) or []):
+            if isinstance(endpoint, str) and "graphql" in endpoint.lower():
+                candidates.append(
+                    endpoint if endpoint.startswith(("http://", "https://"))
+                    else urljoin(self.context.target_url, endpoint)
+                )
+
+        # Guessed paths are last: a detected custom endpoint must be tested first.
+        for path in ("/graphql", "/api/graphql", "/v1/graphql", "/v2/graphql", "/graphiql"):
             candidates.append(urljoin(self.context.target_url, path))
 
-        # 2) ما استخرجه DeepDiscovery من الـ JS والـ APIs
-        for key in ('js_endpoints', 'apis_found'):
-            found = self.context.get_shared_data(key) or set()
-            for u in list(found):
-                if isinstance(u, str) and 'graphql' in u.lower():
-                    candidates.append(u if u.startswith('http') else urljoin(self.context.target_url, u))
-
-        # 3) روابط الزحف التي تحوي graphql
-        for u in list(self.context.get_shared_data('urls_found', set())):
-            if isinstance(u, str) and 'graphql' in u.lower() and u not in candidates:
-                candidates.append(u)
-
+        in_scope = getattr(self.context, "is_in_scope", None)
         seen, unique = set(), []
-        for c in candidates:
-            if c not in seen:
-                seen.add(c)
-                unique.append(c)
+        for endpoint in candidates:
+            if not isinstance(endpoint, str) or not endpoint:
+                continue
+            if callable(in_scope) and not in_scope(endpoint):
+                continue
+            if endpoint not in seen:
+                seen.add(endpoint)
+                unique.append(endpoint)
         return unique
 
     # ------------------------------------------------------------------- الفحوص
@@ -152,12 +355,13 @@ class GraphQLSecurityModule(ScannerModule):
                         response = self.context.make_request('post', endpoint, json=batch)
                         if got_response(response) and response.status_code == 200:
                             text = (response.text or '')
-                            if text.count('"data"') >= 2:
+                            batch_count = text.count('"data"')
+                            if batch_count >= 2:
                                 self._report(
                                     endpoint,
                                     name="GraphQL Batching Abuse Possible (DoS)",
                                     severity="Medium",
-                                    description=f"The server executed {text.count('\"data\"')} queries in a single "
+                                    description=f"The server executed {batch_count} queries in a single "
                                                 "batched request with no limit.",
                                     remediation="Limit batch size (e.g. max 5 queries per request) or disable batching.",
                                     evidence={'url': endpoint, 'query_type': 'batching',

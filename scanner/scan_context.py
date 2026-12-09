@@ -73,8 +73,36 @@ class ScanContext:
 
     @property
     def is_in_scope(self):
-        """[فحص 2026-12 — H2] فحص النطاق للوحدات التي تستخدم جلسات خاصة (AccessControl)."""
+        """Scope predicate for modules that need a quick allow/deny decision."""
         return self._scanner._is_in_scope
+
+    @property
+    def port_scan_ports(self) -> tuple[int, ...]:
+        """Ports explicitly authorized for a network port scan."""
+        return self._scanner.network_policy.port_scan_ports
+
+    def resolve_outbound_endpoint(self, host: str, port: int, scheme: str = "https",
+                                  purpose: str = "http"):
+        """Resolve and authorize a target endpoint before raw-socket operations."""
+        return self._scanner.resolve_outbound_endpoint(host, port, scheme, purpose)
+
+    def consume_network_operation(self, operation_type: str = "module_network") -> bool:
+        """Consume one unit from the scan-wide outbound-operation budget."""
+        return self._scanner.consume_network_operation(operation_type)
+
+    @property
+    def remaining_scan_seconds(self) -> float:
+        """Read-only wall-clock budget remaining for this scan."""
+        return self._scanner.remaining_scan_seconds()
+
+    def create_scoped_session(self) -> requests.Session:
+        """Create a separate cookie jar with the same pinned outbound policy."""
+        return self._scanner.create_scoped_session()
+
+    def make_scoped_session_request(self, session: requests.Session, method: str,
+                                    url: str, **kwargs) -> Optional[requests.Response]:
+        """Send an isolated-auth request through central scan accounting."""
+        return self._scanner.make_scoped_session_request(session, method, url, **kwargs)
 
     # --- دوال العمليات (Action Methods) ---
 
@@ -84,6 +112,17 @@ class ScanContext:
         عبر جلسة (Session) الفحص الموحدة.
         """
         return self._scanner.make_request(*args, **kwargs)
+
+    @property
+    def browser_replay_forms(self) -> list:
+        """Transient request bodies captured by the browser, excluded from report JSON."""
+        return self._scanner.get_browser_replay_forms()
+
+    def add_browser_replay_form(self, form: dict) -> bool:
+        return self._scanner.add_browser_replay_form(form)
+
+    def clear_browser_replay_forms(self):
+        self._scanner.clear_browser_replay_forms()
 
     def add_vulnerability(self, *args, **kwargs):
         """
@@ -113,6 +152,28 @@ class ScanContext:
         يجب على الوحدة التي تستدعيها استخدام قفل إذا كانت تعمل في بيئة متوازية.
         """
         self.shared_data[key] = value
+
+    def merge_discovery_results(self, urls=None, forms=None):
+        """Atomically merge phase-2 discovery results shared by parallel modules."""
+        lock = self._scanner.vulnerability_lock
+        with lock:
+            if urls:
+                current_urls = self.shared_data.setdefault("urls_found", set())
+                if not isinstance(current_urls, set):
+                    current_urls = set(current_urls or [])
+                current_urls.update(urls)
+                self.shared_data["urls_found"] = current_urls
+            if forms:
+                current_forms = self.shared_data.setdefault("forms_found", [])
+                if not isinstance(current_forms, list):
+                    current_forms = list(current_forms or [])
+                existing = {repr(item) for item in current_forms}
+                for form in forms:
+                    marker = repr(form)
+                    if marker not in existing:
+                        current_forms.append(form)
+                        existing.add(marker)
+                self.shared_data["forms_found"] = current_forms
 
     # --- الوصول إلى الخدمات الخارجية (External Services Access) ---
 

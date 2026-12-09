@@ -119,16 +119,19 @@ class DOMXSSModule(ScannerModule):
     def _report(self, url: str, sink: str, source: str, snippet: str, line_no: int):
         self.context.add_vulnerability(
             name=f"Potential DOM XSS ({source} → {sink})",
-            severity="Medium",
-            description=f"User-controlled input from '{source}' flows into the dangerous sink '{sink}' "
-                        "in client-side code — an attacker-crafted value may execute as HTML/JS in victims' "
-                        "browsers.",
+            severity="Info",
+            description=f"Static analysis found source '{source}' and sink '{sink}' in a nearby code region. "
+                        "This is a source-to-sink review candidate; proximity alone does not establish a "
+                        "runtime data flow or JavaScript execution.",
             cwe="CWE-79",
             remediation="Use safe sinks (textContent / createTextNode), sanitize with DOMPurify before "
                         "insertion, and validate postMessage origins. Avoid eval/Function on any "
                         "request-derived string.",
             evidence={'url': url, 'line': line_no, 'source': source, 'sink': sink,
                       'snippet': snippet,
-                      'proof_of_concept': snippet[:80]},
-            confidence=0.55
+                      'finding_type': 'static_source_sink_proximity_candidate',
+                      'candidate_only': True,
+                      'runtime_dataflow_confirmed': False,
+                      'script_execution_attempted': False},
+            confidence=0.40
         )

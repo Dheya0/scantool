@@ -22,6 +22,7 @@ import time
 from urllib.parse import urlparse
 
 from ..base_module import ScannerModule, got_response
+from ..safe_assessment import is_safe_assessment
 
 
 SMUGGLE_PROBE_TOKEN = b'V8SMUGGLEPROBE'
@@ -35,6 +36,9 @@ class RequestSmugglingModule(ScannerModule):
 
     def run(self):
         self.logger.info("RequestSmuggling module: starting (2 probes max)...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_request_framing_surface()
+            return
 
         # خط أساس: الهدف يستجيب أصلاً عبر make_request، وإلا فلا معنى للجس
         baseline = self.context.make_request('get', self.context.target_url)
@@ -58,16 +62,49 @@ class RequestSmugglingModule(ScannerModule):
                     b'User-Agent: v8\r\n'
                     b'X-Smuggle-Probe: ' + SMUGGLE_PROBE_TOKEN + b'\r\n\r\n')
 
+        try:
+            endpoint = self.context.resolve_outbound_endpoint(host, port, parsed.scheme, "http")
+        except Exception as exc:
+            self.logger.warning("RequestSmuggling blocked by scope policy: %s", exc)
+            return
+
         for variant, request in (
                 ('CL.TE', self._build_cl_te(host, cl_te_body.encode('latin-1', 'ignore'), smuggled)),
                 ('TE.CL', self._build_te_cl(host, smuggled))):
             try:
-                buffer = self._send_raw(parsed.scheme, host, port, request)
+                buffer = b''
+                for approved_ip in endpoint.addresses:
+                    buffer = self._send_raw(
+                        parsed.scheme, approved_ip, host, port, request
+                    )
+                    if buffer:
+                        break
                 self._evaluate(parsed, variant, buffer)
             except Exception as e:
                 self.logger.debug(f"RequestSmuggling probe {variant} error: {e}")
 
         self.logger.info("RequestSmuggling module finished.")
+
+
+    def _inventory_request_framing_surface(self):
+        """Report protocol review hints without opening a raw socket or sending ambiguous framing."""
+        technologies = self.context.get_shared_data("technologies", {}) or {}
+        proxy_hints = [
+            str(technologies.get(key, ""))
+            for key in ("webserver", "reverse_proxy", "cdn", "load_balancer")
+            if technologies.get(key)
+        ]
+        self.context.set_shared_data("request_framing_review", {
+            "target": self.context.target_url,
+            "transport": urlparse(self.context.target_url).scheme,
+            "observed_proxy_hints": proxy_hints,
+            "candidate_only": True,
+            "raw_socket_probe_sent": False,
+            "ambiguous_http_framing_sent": False,
+        })
+        self.logger.info(
+            "Non-destructive request-framing review completed; no raw HTTP smuggling probe sent."
+        )
 
     # ------------------------------------------------------------ بناء الجسسين
 
@@ -122,22 +159,26 @@ class RequestSmugglingModule(ScannerModule):
 
     # ----------------------------------------------------------------- الشبكة
 
-    def _send_raw(self, scheme: str, host: str, port: int, raw_request: bytes) -> bytes:
-        """يرسل بايتات خاماً ويعيد كل ما وصل حتى المهلة/EOF (بحد أقصى)."""
+    def _send_raw(self, scheme: str, connect_ip: str, server_hostname: str,
+                  port: int, raw_request: bytes) -> bytes:
+        """Connect to the validated numeric IP while preserving the original TLS SNI."""
+        if not self.context.consume_network_operation("request_smuggling_tcp"):
+            return b''
+        socket_timeout = max(0.05, min(self.SOCKET_TIMEOUT, self.context.remaining_scan_seconds))
         try:
-            sock = socket.create_connection((host, port), timeout=self.SOCKET_TIMEOUT)
+            sock = socket.create_connection((connect_ip, port), timeout=socket_timeout)
             if scheme == 'https':
                 context = ssl.create_default_context()
-                sock = context.wrap_socket(sock, server_hostname=host)
+                sock = context.wrap_socket(sock, server_hostname=server_hostname)
         except (OSError, ssl.SSLError) as e:
             self.logger.debug(f"RequestSmuggling connect failed: {e}")
             return b''
 
         received = b''
         try:
-            sock.settimeout(self.SOCKET_TIMEOUT)
+            sock.settimeout(socket_timeout)
             sock.sendall(raw_request)
-            deadline = time.time() + self.SOCKET_TIMEOUT
+            deadline = time.time() + socket_timeout
             while time.time() < deadline and len(received) < self.MAX_READ:
                 try:
                     chunk = sock.recv(1024)

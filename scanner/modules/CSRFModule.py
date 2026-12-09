@@ -40,45 +40,114 @@ class CSRFModule(ScannerModule):
         self.logger.info("CSRF module finished.")
 
     def _analyze_form_for_csrf(self, form: dict):
-        url = form['url']
-        method = form['method'].upper()
-        inputs = form.get('inputs', [])
+        """Static CSRF surface assessment; report candidates rather than unverified vulnerabilities."""
+        url = str(form.get("url", ""))
+        method = str(form.get("method", "GET")).upper()
+        inputs = form.get("inputs", []) or []
+        headers = form.get("headers", {}) or {}
+        response_headers = form.get("response_headers", {}) or {}
+        content_type = str(
+            form.get("content_type")
+            or headers.get("Content-Type")
+            or headers.get("content-type")
+            or ""
+        ).lower()
 
-        # 1. فحص وجود Token داخل مدخلات النموذج
-        has_token = False
+        token_sources = []
         for inp in inputs:
-            name = inp.get('name', '')
-            input_type = inp.get('type', '').lower()
-
+            name = str(inp.get("name", "") or "")
             if name and self.csrf_token_names.search(name):
-                # إذا كان حقلاً مخفياً يحمل اسماً مشابهاً للتوكن، فهذه حماية جيدة
-                has_token = True
-                break
+                token_sources.append("form_field")
+        for header_name in headers:
+            if self.csrf_token_names.search(str(header_name)):
+                token_sources.append("request_header")
+        for token_name in form.get("meta_token_names", []) or []:
+            if self.csrf_token_names.search(str(token_name)):
+                token_sources.append("meta_token")
+        if token_sources:
+            return
 
-        # 2. إذا لم يكن هناك توكن، فهذه نقطة ضعف محتملة
-        if not has_token:
-            # فلترة النماذج البسيطة جداً أو النماذج التي تبدو كنموذج بحث متقدم يستخدم POST خطأً
-            # إذا كان النموذج يحتوي على حقل كلمة مرور، فهو حرج جداً ويجب حمايته
-            has_password = any(inp.get('type', '').lower() == 'password' for inp in inputs)
+        authorization_header = any(
+            str(name).casefold() == "authorization"
+            for name in headers
+        )
+        cookie_auth_hint = bool(
+            form.get("cookie_authenticated")
+            or form.get("session_cookie_present")
+            or any(str(name).casefold() == "cookie" for name in headers)
+        )
 
-            severity = "High" if has_password else "Medium"
-            description = (
-                f"A state-changing {method} form at '{url}' does not appear to include an Anti-CSRF token "
-                f"in its hidden fields. This may allow attackers to forge requests on behalf of an authenticated user."
-            )
+        cookie_records = form.get("cookies", []) or []
+        if not cookie_records:
+            cookie_records = self.context.get_shared_data("cookies_found", []) or []
+        same_site_values = []
+        for cookie in cookie_records:
+            if not isinstance(cookie, dict):
+                continue
+            cookie_name = str(cookie.get("name", "")).lower()
+            cookie_attrs = cookie.get("attributes", {}) or {}
+            same_site = cookie.get("sameSite") or cookie.get("samesite")
+            if isinstance(cookie_attrs, dict):
+                same_site = same_site or cookie_attrs.get("SameSite") or cookie_attrs.get("samesite")
+            if same_site:
+                same_site_values.append({
+                    "cookie_name": cookie_name,
+                    "same_site": str(same_site),
+                })
 
-            # نحن نعتمد أيضاً على CookieSecurityModule. إذا كانت الكوكيز تستخدم SameSite=Strict/Lax
-            # فهذا يخفف من خطر CSRF الحديث، لكن التوكن يظل طبقة دفاع (Defense-in-depth) ضرورية للـ POST.
+        strict_same_site = any(
+            item["same_site"].casefold() in {"strict", "lax"}
+            for item in same_site_values
+        )
 
-            self.context.add_vulnerability(
-                name="Potential Cross-Site Request Forgery (CSRF) via Form",
-                severity=severity,
-                description=description,
-                cwe="CWE-352",
-                remediation="Implement unpredictable Anti-CSRF tokens for all state-changing requests. Additionally, ensure session cookies use the 'SameSite=Lax' or 'Strict' attribute.",
-                evidence={
-                    'vulnerable_url': url,
-                    'form_method': method,
-                    'detected_inputs': [inp.get('name') for inp in inputs if inp.get('name')]
-                }
-            )
+        # This is only an input/form inventory. Absence of an obvious token does
+        # not prove exploitability: SameSite, Origin checks, custom headers, and
+        # client-side authorization may change the threat model.
+        risk_signals = []
+        if cookie_auth_hint:
+            risk_signals.append("cookie_authentication_indicated")
+        if authorization_header:
+            risk_signals.append("authorization_header_present")
+        if "application/json" in content_type:
+            risk_signals.append("json_content_type_may_require_preflight")
+        if strict_same_site:
+            risk_signals.append("same_site_lax_or_strict_cookie_observed")
+        if not cookie_auth_hint:
+            risk_signals.append("cookie_authentication_not_established")
+
+        self.context.add_vulnerability(
+            name="CSRF Protection Review Candidate",
+            severity="Info",
+            description=(
+                f"The discovered {method} form at '{url}' does not expose an obvious anti-CSRF token "
+                "in its captured fields or headers. This is a review candidate only; the scanner has "
+                "not established cookie-based authentication, browser cross-site reachability, or absence "
+                "of server-side Origin/Referer validation."
+            ),
+            cwe="CWE-352",
+            remediation=(
+                "For cookie-authenticated state changes, use unpredictable anti-CSRF tokens or a "
+                "well-designed Origin/Referer validation strategy. Configure session cookies with "
+                "appropriate SameSite attributes and verify behavior in a controlled browser test."
+            ),
+            evidence={
+                "vulnerable_url": url,
+                "form_method": method,
+                "detected_inputs": [
+                    str(inp.get("name"))
+                    for inp in inputs
+                    if isinstance(inp, dict) and inp.get("name")
+                ],
+                "cookie_authentication_indicated": cookie_auth_hint,
+                "authorization_header_present": authorization_header,
+                "content_type": content_type,
+                "same_site_cookie_signals": same_site_values[:12],
+                "risk_signals": risk_signals,
+                "csrf_token_found": False,
+                "origin_validation_tested": False,
+                "cross_site_request_sent": False,
+                "candidate_only": True,
+            },
+            confidence=0.35 if not cookie_auth_hint or strict_same_site else 0.50,
+        )
+

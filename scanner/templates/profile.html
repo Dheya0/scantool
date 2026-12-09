@@ -50,10 +50,22 @@
                              {% if current_user.is_2fa_enabled %}
                                 <div class="d-flex align-items-center">
                                     <span class="badge text-bg-success me-2">مُفعّلة</span>
-                                    <form action="{{ url_for('main.disable_2fa_route') }}" method="POST" class="d-inline">
-                                        <!-- [SECURITY FIX] Add CSRF token to this form too -->
+                                    <form action="{{ url_for('main.disable_2fa_route') }}" method="POST" class="mt-2">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="btn btn-sm btn-outline-danger">تعطيل</button>
+                                        <div class="row g-2">
+                                            <div class="col-12">
+                                                <input type="password" name="current_password" class="form-control form-control-sm"
+                                                       placeholder="كلمة المرور الحالية" autocomplete="current-password" required>
+                                            </div>
+                                            <div class="col-12">
+                                                <input type="text" name="otp" class="form-control form-control-sm"
+                                                       placeholder="رمز التحقق الحالي (6 أرقام)" inputmode="numeric"
+                                                       pattern="[0-9]{6}" maxlength="6" required>
+                                            </div>
+                                            <div class="col-12">
+                                                <button type="submit" class="btn btn-sm btn-outline-danger">تأكيد تعطيل 2FA</button>
+                                            </div>
+                                        </div>
                                     </form>
                                 </div>
                             {% else %}

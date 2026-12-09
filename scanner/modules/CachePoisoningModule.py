@@ -16,6 +16,7 @@ import uuid
 from urllib.parse import urlparse
 
 from ..base_module import ScannerModule, got_response
+from ..safe_assessment import is_safe_assessment
 
 
 class CachePoisoningModule(ScannerModule):
@@ -27,6 +28,9 @@ class CachePoisoningModule(ScannerModule):
 
     def run(self):
         self.logger.info("CachePoisoning module: starting...")
+        if is_safe_assessment(self.context.options):
+            self._inventory_cache_review_surface()
+            return
 
         cp_payloads = self.context.payloads.get('cache_poisoning', [])
         unkeyed_headers = [p.get('value') for p in cp_payloads if p.get('type') == 'unkeyed-header' and p.get('value')]
@@ -58,6 +62,25 @@ class CachePoisoningModule(ScannerModule):
             self._test_web_cache_deception(urls[:3], wcd_suffixes)
 
         self.logger.info("CachePoisoning module finished.")
+
+
+    def _inventory_cache_review_surface(self):
+        """Inventory cache-related routes without injecting headers or polluting shared caches."""
+        urls = [
+            url for url in (self.context.get_shared_data("urls_found", set()) or set())
+            if isinstance(url, str)
+            and not url.lower().split("?", 1)[0].endswith(
+                (".css", ".png", ".jpg", ".svg", ".woff", ".woff2", ".ico", ".js")
+            )
+        ][:self.MAX_URLS]
+        self.context.set_shared_data("cache_review_candidates", [
+            {"url": url, "candidate_only": True, "cache_probe_sent": False}
+            for url in urls
+        ])
+        self.logger.info(
+            "Non-destructive cache inventory completed: %s route(s); no cache-affecting probes sent.",
+            len(urls),
+        )
 
     # ----------------------------------------------------------------- مساعدات
 

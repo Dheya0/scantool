@@ -1,27 +1,37 @@
 import json
+import hashlib
 import logging
+import math
 import os
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait, TimeoutError as FuturesTimeoutError
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
 
 import requests
 import urllib3
-import pkgutil
-
-# إصلاح توافق Python 3.12 مع المكتبات القديمة (undetected_chromedriver)
-if not hasattr(pkgutil, 'ImpImporter'):
-    pkgutil.ImpImporter = None
 
 from . import db, redis_client
 from .base_module import OOBInteractionManager
 from .models import Scan, Vulnerability
 from .utils import clean_for_json
+from .finding_quality import (
+    DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
+)
 from .scan_context import ScanContext
+from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
+from .scoped_browser_proxy import ScopedBrowserProxy
+from .safe_assessment import (
+    check_safe_request,
+    is_critical_route_active_test_allowed,
+    has_stateful_operation_parameters,
+    has_method_override_headers,
+    is_stateful_request_target,
+    is_safe_assessment,
+)
 
 # إعدادات ثابتة
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,19 +42,69 @@ SEVERITY_SCORES = {'Critical': 15, 'High': 10, 'Medium': 5, 'Low': 2, 'Info': 0}
 # (في RBVM والتقارير) إلى أن يُدمج حاسِب CVSS v3.1 كامل في موجة لاحقة.
 APPROX_CVSS_SCORES = {'Critical': 9.3, 'High': 7.5, 'Medium': 5.4, 'Low': 3.1, 'Info': 0.0}
 
+# Atomic Redis token bucket shared by parallel workers, scans owned by the same
+# tenant, and scans targeting the same host. All keys are checked before any
+# bucket is consumed, preventing partial token consumption on a throttle event.
+_NETWORK_RATE_LIMIT_LUA = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + (tonumber(t[2]) / 1000000)
+local rate = tonumber(ARGV[1])
+local burst = tonumber(ARGV[2])
+local ttl = tonumber(ARGV[3])
+local tokens = {}
+local wait_for = 0
+
+for i = 1, #KEYS do
+    local stored = redis.call('HMGET', KEYS[i], 'tokens', 'updated')
+    local available = tonumber(stored[1]) or burst
+    local updated = tonumber(stored[2]) or now
+    if now < updated then updated = now end
+    available = math.min(burst, available + ((now - updated) * rate))
+    tokens[i] = available
+    if available < 1 then
+        wait_for = math.max(wait_for, (1 - available) / rate)
+    end
+end
+
+if wait_for > 0 then
+    for i = 1, #KEYS do
+        redis.call('HSET', KEYS[i], 'tokens', tokens[i], 'updated', now)
+        redis.call('EXPIRE', KEYS[i], ttl)
+    end
+    return {0, wait_for}
+end
+
+for i = 1, #KEYS do
+    redis.call('HSET', KEYS[i], 'tokens', tokens[i] - 1, 'updated', now)
+    redis.call('EXPIRE', KEYS[i], ttl)
+end
+return {1, 0}
+"""
+
 
 class _ScopedSession(requests.Session):
-    """[فحص 2026-12 — H2] جلسة ترفض متابعة إعادة توجيه تخرج عن النطاق المصرح به."""
+    """Session that enforces scope and accounts for every followed redirect."""
 
-    def __init__(self, is_in_scope):
+    def __init__(self, is_in_scope, consume_operation=None, record_blocked=None):
         super().__init__()
         self._scope_check = is_in_scope
+        self._consume_operation = consume_operation
+        self._record_blocked = record_blocked
 
     def get_redirect_target(self, resp):
         target = super().get_redirect_target(resp)
-        if target and self._scope_check(urljoin(resp.url, target)):
-            return target
-        return None
+        if not target:
+            return None
+        absolute_target = urljoin(resp.url, target)
+        if not self._scope_check(absolute_target):
+            if self._record_blocked:
+                self._record_blocked()
+            return None
+        # Requests follows redirects inside Session.send(); each redirect must
+        # consume a new operation because it opens another outbound connection.
+        if self._consume_operation and not self._consume_operation("http_redirect"):
+            return None
+        return target
 
 
 class EthicalSecurityScannerV7:
@@ -53,28 +113,102 @@ class EthicalSecurityScannerV7:
     def __init__(self, app_context, target_url: str, scan_id: str, scan_options: Dict):
         self.app = app_context
         self.target_url = target_url if '://' in target_url else 'https://' + target_url
-        self.domain = urlparse(self.target_url).netloc
+        self.domain = (urlparse(self.target_url).hostname or '').lower()
         self.scan_id = scan_id
         self.logger = logging.getLogger(f"ScannerCore-{scan_id[:8]}")
 
         # الإعدادات
         self.options = scan_options.copy()
+        # Default to non-destructive assessment. Unknown modes never silently
+        # activate state-changing or exploit-style request behavior.
+        requested_mode = str(self.options.get("assessment_mode", "adaptive")).strip().lower()
+        if requested_mode not in {"", "adaptive", "safe", "non_destructive", "non-destructive"}:
+            self.logger.warning("Unsupported assessment mode '%s'; using adaptive.", requested_mode)
+            requested_mode = "adaptive"
+        self.options["assessment_mode"] = requested_mode or "adaptive"
         self.options['project_root'] = os.path.dirname(SCANNER_DIR)
+
+        # Per-scan resource budget. Requested values may lower these limits,
+        # but cannot raise them above operator-controlled hard ceilings.
+        self._budget_lock = threading.Lock()
+        self._cancel_event = threading.Event()
+        self._scan_monotonic_start = time.monotonic()
+        self._network_operations = 0
+        self._network_operations_by_type = {}
+        self._budget_exhausted = False
+        hard_ops = max(1, int(os.getenv("SCAN_HARD_MAX_NETWORK_OPERATIONS", "5000")))
+        hard_duration = min(
+            max(60, int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400"))),
+            86100,
+        )
+        self._max_network_operations = min(
+            max(1, int(self.options.get("max_network_operations", 2000))),
+            hard_ops,
+        )
+        self._max_duration_seconds = min(
+            max(60, int(self.options.get("max_duration_seconds", 3600))),
+            hard_duration,
+        )
+
+        # Distributed rate ceilings: tenant + target + scan token buckets share
+        # one atomic Redis operation. Local tests/development use a per-scan
+        # in-process bucket when Redis is not configured.
+        hard_rate = min(
+            max(float(os.getenv("SCAN_HARD_MAX_NETWORK_RATE_PER_SECOND", "20")), 0.1),
+            1000.0,
+        )
+        self._network_rate_per_second = min(
+            max(float(os.getenv("SCAN_DEFAULT_NETWORK_RATE_PER_SECOND", "5")), 0.1),
+            hard_rate,
+        )
+        max_burst = max(1, int(hard_rate * 5))
+        self._network_rate_burst = min(
+            max(1, int(os.getenv("SCAN_NETWORK_RATE_BURST", "10"))),
+            max_burst,
+        )
+        tenant_id = str(self.options.get("rate_limit_tenant") or self.scan_id)
+        tenant_hash = hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:24]
+        target_hash = hashlib.sha256(self.domain.encode("utf-8")).hexdigest()[:24]
+        self._network_rate_keys = (
+            f"scanner:rate:tenant:{tenant_hash}",
+            f"scanner:rate:target:{target_hash}",
+            f"scanner:rate:scan:{self.scan_id}",
+        )
+        self._local_rate_tokens = float(self._network_rate_burst)
+        self._local_rate_updated = time.monotonic()
+        self._rate_limit_waits = 0
 
         # [فحص 2026-12 — نتيجة H2] النطاق المسموح لكل الطلبات الصادرة عبر المحرك
         # (الهدف + scope_domains). أي طلب خارج النطاق يُحجب ويُحصى.
         base_host = (urlparse(self.target_url).hostname or '').lower()
         self.allowed_hosts = {base_host} if base_host else set()
-        for d in (self.options.get('scope_domains') or '').split(','):
-            d = d.strip().lower()
-            if '://' in d:
-                d = (urlparse(d).hostname or '').lower()
-            if d:
-                self.allowed_hosts.add(d)
+        for entry in (self.options.get('scope_domains') or '').split(','):
+            entry = entry.strip()
+            if not entry:
+                continue
+            parsed_scope = urlparse(entry if '://' in entry else '//' + entry)
+            scope_host = (parsed_scope.hostname or '').lower().rstrip('.')
+            if scope_host:
+                self.allowed_hosts.add(scope_host)
 
-        # الجلسة وأدوات الـ OOB
+        # Policy shared by all target-facing network paths. DNS is resolved
+        # and checked before a socket is opened; HTTP transport pins the socket
+        # to the validated numeric address.
+        self.network_policy = NetworkScopePolicy(
+            target_url=self.target_url,
+            allowed_hosts=self.allowed_hosts,
+            scope_ports=self.options.get('scope_ports', []),
+            port_scan_authorized=self.options.get('port_scan_authorized', False),
+            scope_paths=self.options.get('scope_paths', []),
+            exact_hosts_only=self.options.get('scope_hosts_exact', False),
+        )
+
+        # Third-party OAST callbacks are disabled by default. They require an
+        # explicit per-scan opt-in and are not part of the normal safe profile.
         self.session = self._create_session()
         oob_url = self.options.get('oob_url', '').strip()
+        # Supplying an OAST server is an explicit operator choice; no hidden
+        # second switch is required to use harmless callback-based verification.
         self.oob_manager = OOBInteractionManager(oob_url) if oob_url else None
 
         # إدارة النتائج
@@ -84,174 +218,1524 @@ class EthicalSecurityScannerV7:
 
         # إدارة Selenium (Lazy Loading)
         self._selenium_driver = None
+        self._browser_proxy = None
         self._driver_lock = threading.Lock()
+
+        # Browser request bodies remain transient and are never serialized into report context.
+        self._browser_replay_forms = []
+        self._browser_replay_forms_lock = threading.Lock()
 
         # سياق الفحص والمراقبين
         self.context = ScanContext(self)
+        if self.options.get("critical_route_test"):
+            critical_inputs = self.options.get("critical_route_inputs", [])
+            if isinstance(critical_inputs, list):
+                target = urlparse(self.target_url)
+                scoped_forms = []
+                for form in critical_inputs[:25]:
+                    if not isinstance(form, dict) or not form.get("url"):
+                        continue
+                    parsed_form = urlparse(str(form.get("url") or ""))
+                    if (
+                        parsed_form.scheme == target.scheme
+                        and parsed_form.hostname == target.hostname
+                        and parsed_form.port == target.port
+                        and parsed_form.path == target.path
+                    ):
+                        scoped_forms.append(form)
+                if scoped_forms:
+                    self.context.set_shared_data("forms_found", scoped_forms)
         self.passive_instances = []
 
-        # Flag to prevent double finalization
+        # Cooperative lifecycle state. Only the orchestration thread finalizes;
+        # workers merely observe cancellation and stop at safe checkpoints.
+        self._fatal_error = None
+        self._module_failures = []
+        self._module_states = {}
+        self._module_state_details = {}
+        self._site_baseline = None
+        self._module_plan = {
+            "selected_modules": [],
+            "scheduled_modules": [],
+            "auto_enabled_modules": [],
+            "passive_observers": [],
+            "rejected_modules": [],
+        }
+        self._module_lock = threading.Lock()
+        self._finalize_lock = threading.Lock()
         self._finalized = False
 
+    def add_browser_replay_form(self, form: dict) -> bool:
+        """Store a bounded browser-derived request body in worker memory only."""
+        if not isinstance(form, dict):
+            return False
+        with self._browser_replay_forms_lock:
+            if len(self._browser_replay_forms) >= 150:
+                return False
+            identity = (
+                str(form.get("url", "")),
+                str(form.get("method", "")).lower(),
+                str(form.get("body_content_type", "")),
+            )
+            if any(
+                (
+                    str(item.get("url", "")),
+                    str(item.get("method", "")).lower(),
+                    str(item.get("body_content_type", "")),
+                ) == identity
+                for item in self._browser_replay_forms
+            ):
+                return False
+            self._browser_replay_forms.append(form)
+            return True
+
+    def get_browser_replay_forms(self) -> list:
+        """Return an isolated snapshot for bounded input-point collection."""
+        with self._browser_replay_forms_lock:
+            return list(self._browser_replay_forms)
+
+    def clear_browser_replay_forms(self):
+        """Erase transient request values after adaptive analysis or scan termination."""
+        with self._browser_replay_forms_lock:
+            self._browser_replay_forms.clear()
+
+    def remaining_scan_seconds(self) -> float:
+        """Wall-clock time remaining under the per-scan hard budget."""
+        elapsed = time.monotonic() - self._scan_monotonic_start
+        return max(0.0, self._max_duration_seconds - elapsed)
+
+    def _check_resource_time_budget(self) -> bool:
+        """Set a cooperative stop signal when the scan exceeds its wall-clock budget."""
+        if self._cancel_event.is_set():
+            return True
+        if self.remaining_scan_seconds() > 0:
+            return False
+
+        with self._budget_lock:
+            if not self._budget_exhausted:
+                self._budget_exhausted = True
+                self._fatal_error = TimeoutError(
+                    f"Scan exceeded its {self._max_duration_seconds}-second wall-clock budget."
+                )
+                with self.vulnerability_lock:
+                    stats = self.results.setdefault("scan_stats", {})
+                    stats["resource_budget_exhausted"] = "wall_clock"
+                    stats["max_duration_seconds"] = self._max_duration_seconds
+                self._cancel_event.set()
+
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "resource_budget_exhausted": "wall_clock",
+                    "phase": "Resource Budget Exhausted",
+                })
+                redis_client.rpush(
+                    f"scan_log:{self.scan_id}",
+                    "[BUDGET] Wall-clock scan limit reached; cooperative cancellation requested."
+                )
+                redis_client.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+            except Exception:
+                self.logger.exception("Unable to publish wall-clock budget event.")
+        return True
+
+    def _acquire_network_rate_token(self) -> bool:
+        """Wait for tenant/target/scan token buckets before a target connection."""
+        rate = self._network_rate_per_second
+        burst = self._network_rate_burst
+
+        while True:
+            if self._check_if_aborted():
+                return False
+
+            if redis_client:
+                ttl = max(60, int((burst / rate) * 10) + 30)
+                try:
+                    allowed, wait_seconds = redis_client.eval(
+                        _NETWORK_RATE_LIMIT_LUA,
+                        len(self._network_rate_keys),
+                        *self._network_rate_keys,
+                        rate,
+                        burst,
+                        ttl,
+                    )
+                except Exception as exc:
+                    # A distributed quota cannot silently disappear when Redis
+                    # becomes unavailable mid-scan. Stop target traffic safely.
+                    self._fatal_error = RuntimeError(
+                        f"Distributed network rate limiter unavailable: {type(exc).__name__}"
+                    )
+                    self._cancel_event.set()
+                    self.logger.error("Network rate limiter unavailable; scan stopped safely: %s", exc)
+                    return False
+                if int(allowed) == 1:
+                    return True
+                wait_for = max(0.01, min(float(wait_seconds), 0.25))
+            else:
+                # Isolated development/test mode: enforce the same rate per scan.
+                now = time.monotonic()
+                with self._budget_lock:
+                    elapsed = max(0.0, now - self._local_rate_updated)
+                    self._local_rate_tokens = min(
+                        float(burst),
+                        self._local_rate_tokens + elapsed * rate,
+                    )
+                    self._local_rate_updated = now
+                    if self._local_rate_tokens >= 1.0:
+                        self._local_rate_tokens -= 1.0
+                        return True
+                    wait_for = max(0.01, min((1.0 - self._local_rate_tokens) / rate, 0.25))
+
+            self._rate_limit_waits += 1
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["rate_limit_waits"] = self._rate_limit_waits
+                stats["network_rate_per_second"] = rate
+                stats["network_rate_burst"] = burst
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "rate_limit_waits", 1)
+                except Exception:
+                    self.logger.exception("Unable to publish network rate-limit wait counter.")
+            time.sleep(wait_for)
+
+    def _mark_network_budget_exhausted(self, operation_type: str) -> bool:
+        with self._budget_lock:
+            if not self._budget_exhausted:
+                self._budget_exhausted = True
+                self._fatal_error = RuntimeError(
+                    f"Scan exceeded its {self._max_network_operations}-operation network budget."
+                )
+                self._cancel_event.set()
+            count = self._network_operations
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["resource_budget_exhausted"] = "network_operations"
+            stats["max_network_operations"] = self._max_network_operations
+            stats["network_operations"] = count
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "resource_budget_exhausted": "network_operations",
+                    "phase": "Resource Budget Exhausted",
+                    "network_operations": count,
+                })
+                redis_client.rpush(
+                    f"scan_log:{self.scan_id}",
+                    "[BUDGET] Network-operation limit reached; no further target connections are allowed."
+                )
+                redis_client.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+            except Exception:
+                self.logger.exception("Unable to publish network budget event.")
+        return False
+
+    def consume_network_operation(self, operation_type: str = "http") -> bool:
+        """Atomically consume one outbound operation from this scan's total budget.
+
+        This is also the final cooperative-cancellation gate for direct network
+        sinks (aiohttp, raw TCP/TLS, browser navigation and HTTP redirects).
+        A user abort in Redis therefore blocks the next outbound operation even
+        when a module does not call the Requests-based core transport.
+        """
+        if self._check_if_aborted():
+            return False
+
+        # Fast pre-check avoids sleeping for a token once the total operation
+        # budget is already exhausted. Re-check under lock after token acquire
+        # to handle races between parallel scanner modules.
+        with self._budget_lock:
+            if self._network_operations >= self._max_network_operations:
+                exhausted_before_rate = True
+            else:
+                exhausted_before_rate = False
+        if exhausted_before_rate:
+            return self._mark_network_budget_exhausted(operation_type)
+
+        if not self._acquire_network_rate_token():
+            return False
+
+        exhausted = False
+        with self._budget_lock:
+            if self._network_operations >= self._max_network_operations:
+                if not self._budget_exhausted:
+                    self._budget_exhausted = True
+                    self._fatal_error = RuntimeError(
+                        f"Scan exceeded its {self._max_network_operations}-operation network budget."
+                    )
+                    self._cancel_event.set()
+                exhausted = True
+                count = self._network_operations
+                type_counts = dict(self._network_operations_by_type)
+            else:
+                self._network_operations += 1
+                self._network_operations_by_type[operation_type] = (
+                    self._network_operations_by_type.get(operation_type, 0) + 1
+                )
+                count = self._network_operations
+                type_counts = dict(self._network_operations_by_type)
+
+        if exhausted:
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["resource_budget_exhausted"] = "network_operations"
+                stats["max_network_operations"] = self._max_network_operations
+                stats["network_operations"] = self._network_operations
+            if redis_client:
+                try:
+                    redis_client.hset(f"scan:{self.scan_id}", mapping={
+                        "resource_budget_exhausted": "network_operations",
+                        "phase": "Resource Budget Exhausted",
+                        "network_operations": self._network_operations,
+                    })
+                    redis_client.rpush(
+                        f"scan_log:{self.scan_id}",
+                        "[BUDGET] Network-operation limit reached; no further target connections are allowed."
+                    )
+                    redis_client.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                except Exception:
+                    self.logger.exception("Unable to publish network budget event.")
+            return False
+
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["network_operations"] = count
+            stats["network_operations_by_type"] = type_counts
+            stats["max_network_operations"] = self._max_network_operations
+            stats["max_duration_seconds"] = self._max_duration_seconds
+            stats["network_rate_per_second"] = self._network_rate_per_second
+            stats["network_rate_burst"] = self._network_rate_burst
+            stats["rate_limit_waits"] = self._rate_limit_waits
+
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "network_operations", 1)
+            except Exception:
+                self.logger.exception("Unable to update network-operation budget counter.")
+        return True
+
+    def consume_http_redirect(self, operation_type: str = "http_redirect") -> bool:
+        """Count a Requests-managed redirect as a distinct HTTP attempt."""
+        if not self.consume_network_operation(operation_type):
+            return False
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["requests_made"] = stats.get("requests_made", 0) + 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+            except Exception:
+                self.logger.exception("Unable to update redirected HTTP request counter.")
+        return True
+
+    def _record_blocked_redirect(self):
+        """Make an out-of-scope automatic redirect visible in scan accounting."""
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+            except Exception:
+                self.logger.exception("Unable to update blocked redirect counter.")
+
+    def _record_job_resource_usage(
+        self,
+        *,
+        cpu_seconds: float,
+        memory_delta_mb: float,
+        memory_peak_delta_mb: float,
+        max_cpu_seconds: int,
+        max_memory_mb: int,
+    ) -> None:
+        """Publish per-job process CPU and incremental RSS measurements."""
+        metrics = {
+            "job_cpu_seconds": round(max(0.0, float(cpu_seconds)), 3),
+            "job_memory_delta_mb": round(max(0.0, float(memory_delta_mb)), 2),
+            "job_memory_peak_delta_mb": round(max(0.0, float(memory_peak_delta_mb)), 2),
+            "max_job_cpu_seconds": int(max_cpu_seconds),
+            "max_job_memory_mb": int(max_memory_mb),
+        }
+        with self.vulnerability_lock:
+            self.results.setdefault("scan_stats", {}).update(metrics)
+
+        if redis_client:
+            try:
+                redis_client.hset(
+                    f"scan:{self.scan_id}",
+                    mapping={key: value for key, value in metrics.items()},
+                )
+            except Exception:
+                self.logger.exception("Unable to publish per-job resource measurements.")
+
+    def _stop_for_job_resource_budget(
+        self,
+        *,
+        reason: str,
+        cpu_seconds: float,
+        memory_peak_delta_mb: float,
+        max_cpu_seconds: int,
+        max_memory_mb: int,
+    ) -> bool:
+        """Request cooperative cancellation when a per-job CPU/RSS budget is exceeded."""
+        # Preserve an explicit user abort if it arrived at the same time as a sample.
+        if self._is_abort_requested():
+            return False
+
+        with self._budget_lock:
+            if self._cancel_event.is_set():
+                return False
+            self._budget_exhausted = True
+            self._fatal_error = RuntimeError(
+                f"Per-job {reason} resource budget exceeded."
+            )
+            self._cancel_event.set()
+
+        metrics = {
+            "resource_budget_exhausted": f"job_{reason}",
+            "job_resource_limit_exceeded": reason,
+            "job_cpu_seconds": round(max(0.0, float(cpu_seconds)), 3),
+            "job_memory_peak_delta_mb": round(max(0.0, float(memory_peak_delta_mb)), 2),
+            "max_job_cpu_seconds": int(max_cpu_seconds),
+            "max_job_memory_mb": int(max_memory_mb),
+        }
+        with self.vulnerability_lock:
+            self.results.setdefault("scan_stats", {}).update(metrics)
+
+        if redis_client:
+            try:
+                pipe = redis_client.pipeline()
+                pipe.hset(f"scan:{self.scan_id}", mapping=metrics)
+                pipe.rpush(
+                    f"scan_log:{self.scan_id}",
+                    f"[BUDGET] Per-job {reason} limit reached; cooperative cancellation requested."
+                )
+                pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                pipe.execute()
+            except Exception:
+                self.logger.exception("Unable to publish per-job resource-limit event.")
+
+        self.logger.error(
+            "Per-job %s resource budget exceeded for scan %s; stopping at the next cooperative checkpoint.",
+            reason,
+            self.scan_id,
+        )
+        return True
+
+    def _bounded_http_timeout(self, supplied=None):
+        """Clamp connect/read timeouts to the remaining per-scan wall-clock budget."""
+        remaining = max(0.05, self.remaining_scan_seconds())
+        default_read = float(self.options.get("timeout", 20))
+
+        if supplied is None:
+            connect_timeout, read_timeout = 5.0, default_read
+        elif isinstance(supplied, (int, float)):
+            connect_timeout, read_timeout = 5.0, float(supplied)
+        elif isinstance(supplied, (tuple, list)) and len(supplied) == 2:
+            connect_timeout = 5.0 if supplied[0] is None else float(supplied[0])
+            read_timeout = default_read if supplied[1] is None else float(supplied[1])
+        else:
+            # Preserve supported Requests timeout objects while still having
+            # already checked the scan's remaining budget at the call boundary.
+            return supplied
+
+        return (
+            max(0.05, min(connect_timeout, remaining)),
+            max(0.05, min(read_timeout, remaining)),
+        )
+
+    def _create_scoped_session(self) -> requests.Session:
+        pool_size = min(max(4, int(self.options.get('thread_count', 20))), 32)
+        session = _ScopedSession(
+            self._is_in_scope,
+            self.consume_http_redirect,
+            self._record_blocked_redirect,
+        )
+        session.trust_env = False
+        adapter = PinnedScopeHTTPAdapter(
+            self.network_policy,
+            pool_connections=pool_size,
+            pool_maxsize=pool_size,
+            max_retries=0,
+        )
+        session.mount('http://', adapter)
+        session.mount('https://', adapter)
+        session.headers.update({'User-Agent': os.getenv('SCANNER_USER_AGENT', 'EthicalScanner/12.0')})
+        return session
+
     def _create_session(self) -> requests.Session:
-        pool_size = max(50, int(self.options.get('thread_count', 50)))
-        s = _ScopedSession(self._is_in_scope)
-        adapter = requests.adapters.HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size, max_retries=2)
-        s.mount('http://', adapter)
-        s.mount('https://', adapter)
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        s.headers.update({'User-Agent': os.getenv('SCANNER_USER_AGENT', 'EthicalScanner/11.0')})
-        return s
+        return self._create_scoped_session()
+
+    def create_scoped_session(self) -> requests.Session:
+        """Create an isolated cookie jar that retains the central scope policy."""
+        return self._create_scoped_session()
 
     @property
     def selenium_driver(self):
-        """تحميل Selenium عند الحاجة فقط مع معالجة أخطاء بايثون 3.12."""
+        """Load Selenium lazily behind a per-scan scope-enforcing loopback proxy."""
         with self._driver_lock:
             if self._selenium_driver is None:
                 try:
-                    import chromedriver_autoinstaller
-                    import undetected_chromedriver as uc
-                    chromedriver_autoinstaller.install()
+                    if self._browser_proxy is None:
+                        self._browser_proxy = ScopedBrowserProxy(self).start()
 
-                    chrome_options = uc.ChromeOptions()
+                    from selenium import webdriver
+                    from selenium.webdriver.chrome.service import Service
+
+                    chrome_options = webdriver.ChromeOptions()
+                    browser_binary = os.getenv("CHROME_BIN", "").strip()
+                    driver_binary = os.getenv("CHROMEDRIVER_PATH", "").strip()
+                    if browser_binary:
+                        chrome_options.binary_location = browser_binary
                     chrome_options.add_argument("--headless=new")
                     chrome_options.add_argument("--no-sandbox")
                     chrome_options.add_argument("--disable-dev-shm-usage")
-                    chrome_options.set_capability('goog:loggingPrefs', {'performance': 'ALL'})
 
-                    self._selenium_driver = uc.Chrome(options=chrome_options, enable_performance_log=True)
-                except Exception as e:
-                    self.logger.error(f"Selenium Init Error: {e}")
+                    # Every browser HTTP request and HTTPS CONNECT goes through
+                    # this scan's policy-aware loopback proxy. Remove Chromium's
+                    # implicit loopback bypass, block direct DNS, and disable
+                    # non-proxied UDP transports such as QUIC/WebRTC UDP.
+                    chrome_options.add_argument(
+                        f"--proxy-server={self._browser_proxy.proxy_url}"
+                    )
+                    chrome_options.add_argument("--proxy-bypass-list=<-loopback>")
+                    chrome_options.add_argument(
+                        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+                    )
+                    chrome_options.add_argument("--disable-quic")
+                    chrome_options.add_argument(
+                        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+                    )
+                    chrome_options.set_capability(
+                        "goog:loggingPrefs",
+                        {"performance": "ALL"},
+                    )
+
+                    service = Service(executable_path=driver_binary) if driver_binary else Service()
+                    self._selenium_driver = webdriver.Chrome(
+                        service=service,
+                        options=chrome_options,
+                    )
+                except Exception as exc:
+                    self.logger.error("Selenium initialization failed: %s", type(exc).__name__)
+                    if self._browser_proxy is not None:
+                        self._browser_proxy.close()
+                        self._browser_proxy = None
                     return None
             return self._selenium_driver
 
     def start(self):
-        """نقطة الدخول الرئيسية للفحص."""
+        """Run the scan; only this orchestration path owns finalization."""
+        terminal_status = "completed"
         try:
-            # 1. تهيئة حالة البداية
             with self.app.app_context():
-                db.session.query(Scan).filter_by(id=self.scan_id).update({"status": "running"})
+                scan_record = db.session.get(Scan, self.scan_id)
+                if scan_record is not None:
+                    scan_record.status = "running"
+                    if self.options.get("site_intelligence_enabled", True):
+                        from .site_intelligence import load_site_baseline
+                        self._site_baseline = load_site_baseline(
+                            scan_record.user_id, self.target_url, self.options
+                        )
+                        with self.vulnerability_lock:
+                            self.results["site_intelligence"] = {
+                                "baseline": {
+                                    key: value for key, value in self._site_baseline.items()
+                                    if key != "asset_fingerprints"
+                                },
+                                "strategy": self._site_baseline.get(
+                                    "strategy", "baseline_full_discovery"
+                                ),
+                            }
                 db.session.commit()
+
+            if redis_client:
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "status": "running",
+                    "phase": "Initialization",
+                    "progress": 1,
+                    "started_at_epoch": time.time(),
+                    "finished_at_epoch": 0,
+                })
             self._update_progress(1, "Engine started. Orchestrating modules...")
 
-            # 2. تحميل وتصنيف الوحدات
             from . import modules
-            all_classes = {n: c for n, c in modules.__dict__.items()
-                           if isinstance(c, type) and issubclass(c,
-                                                                 modules.ScannerModule) and c is not modules.ScannerModule}
+            all_classes = {
+                name: cls for name, cls in modules.__dict__.items()
+                if isinstance(cls, type)
+                and issubclass(cls, modules.ScannerModule)
+                and cls is not modules.ScannerModule
+            }
 
-            selected_names = self.options.get('modules', [])
+            self._module_plan = {
+                "selected_modules": [],
+                "scheduled_modules": [],
+                "auto_enabled_modules": [],
+                "passive_observers": [],
+                "rejected_modules": [],
+            }
             active_modules = []
-
-            for name in selected_names:
+            configured_modules = self.options.get("modules", []) or []
+            if isinstance(configured_modules, str):
+                configured_modules = [configured_modules]
+            elif not isinstance(configured_modules, (list, tuple, set)):
+                configured_modules = []
+            for raw_name in configured_modules:
+                name = str(raw_name or "").strip()
+                if not name:
+                    continue
+                if name not in self._module_plan["selected_modules"]:
+                    self._module_plan["selected_modules"].append(name)
                 cls = all_classes.get(name)
-                if not cls: continue
-                if getattr(cls, 'IS_PASSIVE', False):
-                    self.passive_instances.append(cls(self.context))
-                    # [فحص 2026-12 — نتيجة C9] الوحدات الهجينة (سلبي + نشط) مثل HttpsModule
-                    # التي تعرف run() خاصاً بها: تُراقب سلباً وتُجدول نشطاً معاً.
-                    if 'run' in cls.__dict__:
+                if cls is None:
+                    self.logger.warning("Unknown scan module selected and skipped: %s", name)
+                    self._module_plan["rejected_modules"].append({
+                        "name": name, "reason": "module_not_registered",
+                    })
+                    continue
+                if getattr(cls, "IS_PASSIVE", False):
+                    if not any(isinstance(item, cls) for item in self.passive_instances):
+                        self.passive_instances.append(cls(self.context))
+                    self._module_plan["passive_observers"].append({
+                        "name": name, "source": "operator_selected",
+                    })
+                    if "run" in cls.__dict__:
                         active_modules.append(cls)
                 else:
                     active_modules.append(cls)
 
-            # 3. ترتيب الفحص حسب المراحل (Phases)
+            # Always observe technology fingerprints unless explicitly disabled.
+            # This passive observer sends no requests and preserves only safe indicator metadata.
+            if self.options.get("technology_fingerprinting", True):
+                fingerprint_cls = all_classes.get("FingerprintModule")
+                if fingerprint_cls is not None and not any(
+                    isinstance(instance, fingerprint_cls) for instance in self.passive_instances
+                ):
+                    self.passive_instances.append(fingerprint_cls(self.context))
+                    self._module_plan["passive_observers"].append({
+                        "name": "FingerprintModule", "source": "automatic",
+                    })
+                    self._module_plan["auto_enabled_modules"].append({
+                        "name": "FingerprintModule", "reason": "technology_fingerprinting",
+                    })
+                    self.logger.info("Passive technology fingerprinting enabled.")
+
+            # Add a bounded, signature-independent behavior pass to every configured scan.
+            # Operators can disable it explicitly; non-idempotent methods remain gated
+            # inside the module and are never enabled by this default.
+            if self.options.get("adaptive_discovery", True):
+                adaptive_cls = all_classes.get("AdaptiveBehaviorModule")
+                if adaptive_cls is not None and adaptive_cls not in active_modules:
+                    active_modules.append(adaptive_cls)
+                    self._module_plan["auto_enabled_modules"].append({
+                        "name": "AdaptiveBehaviorModule", "reason": "adaptive_discovery",
+                    })
+                    self.logger.info("AdaptiveBehaviorModule enabled for bounded response-differential discovery.")
+
+            # Run the unified contract mapper after all crawlers finish phase 3 and
+            # before any phase-4 attack module is allowed to start.
+            surface_cls = all_classes.get("UniversalApplicationSurfaceModule")
+            surface_requested = bool(self.options.get("universal_surface_discovery", True))
+            if surface_cls is not None and surface_cls in active_modules:
+                surface_requested = True
+                active_modules = [cls for cls in active_modules if cls is not surface_cls]
+            post_crawl_modules = [surface_cls] if surface_cls is not None and surface_requested else []
+            if (
+                post_crawl_modules
+                and surface_cls.__name__ not in self._module_plan["selected_modules"]
+            ):
+                self._module_plan["auto_enabled_modules"].append({
+                    "name": "UniversalApplicationSurfaceModule",
+                    "reason": "universal_surface_discovery",
+                })
+
+            # Reconstruct passive browser/API sequences after all detection phases.
+            if self.options.get("browser_workflow_analysis", True):
+                workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
+                if workflow_cls is not None and workflow_cls not in active_modules:
+                    active_modules.append(workflow_cls)
+                    self._module_plan["auto_enabled_modules"].append({
+                        "name": "BrowserWorkflowAnalysisModule", "reason": "browser_workflow_analysis",
+                    })
+                    self.logger.info("BrowserWorkflowAnalysisModule enabled for passive multi-step workflow reconstruction.")
+
             phases = {1: [], 2: [], 3: [], 4: [], 5: []}
+            unique_active_modules = []
+            seen_module_classes = set()
             for cls in active_modules:
-                phases.get(getattr(cls, 'PHASE', 4), []).append(cls)
+                if cls in seen_module_classes:
+                    continue
+                seen_module_classes.add(cls)
+                unique_active_modules.append(cls)
+            for cls in unique_active_modules:
+                phase = getattr(cls, "PHASE", 4)
+                if phase not in phases:
+                    self.logger.error("Module %s has invalid phase %r and will be skipped.", cls.__name__, phase)
+                    self._module_plan["rejected_modules"].append({
+                        "name": cls.__name__, "reason": "invalid_phase", "phase": str(phase),
+                    })
+                    continue
+                phases[phase].append(cls)
 
-            # 4. تنفيذ المراحل بالتسلسل
-            max_workers = int(self.options.get('thread_count', 50))
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                # تنفيذ تسجيل الدخول الآلي
-                executor.submit(self._perform_automated_logins)
+            scheduled_classes = [
+                cls for phase in sorted(phases) for cls in phases[phase]
+            ] + list(post_crawl_modules)
+            scheduled_names = []
+            for cls in scheduled_classes:
+                if cls.__name__ not in scheduled_names:
+                    scheduled_names.append(cls.__name__)
+            self._module_plan["scheduled_modules"] = scheduled_names
+            self._module_total = len(scheduled_names)
+            if redis_client:
+                redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
 
-                for p_num in sorted(phases.keys()):
-                    if self._check_if_aborted(): break
-                    p_name = {1: "Recon", 2: "Discovery", 3: "Crawling", 4: "Attack", 5: "Enrichment"}.get(p_num,
-                                                                                                           "Scan")
-                    self._run_parallel_phase(executor, phases[p_num], p_name, 10 + (p_num * 15))
-                    # [فحص 2026-12 — نتيجة H9] حفظ تدريجي بعد كل مرحلة:
-                    # موت الخيط لا يضيع ما أُنجز قبل الانهيار.
-                    self._snapshot_results()
-
-        except Exception as e:
-            self.logger.critical(f"Fatal Orchestration Error: {e}", exc_info=True)
-        finally:
-            self.shutdown_selenium_driver()
-            self._finalize_scan()
-
-    def _run_parallel_phase(self, executor, module_classes, phase_name, progress):
-        if not module_classes: return
-        self._update_progress(progress, f"Starting Phase: {phase_name}")
-
-        # ربط المهام بسياق المحرك
-        if self._check_if_aborted():
-            self.logger.warning(f"Abort detected before starting {phase_name}. Stopping.")
-            return
-        futures = {executor.submit(cls(self.context).run): cls.__name__ for cls in module_classes}
-
-        try:
-            # مهلة قصوى للمرحلة 15 دقيقة
-            for future in as_completed(futures, timeout=900):
-                if self._check_if_aborted():
-                    self.logger.warning(f"Abort detected during {phase_name}. Stopping.")
-                    return
-
-                name = futures[future]
+            # Authentication must finish before modules that depend on its cookies start.
+            if not self._check_if_aborted() and (
+                self.options.get("username_value") or self.options.get("username_value_2")
+            ):
                 try:
-                    future.result()
-                    self.logger.info(f"Module {name} finished.")
-                except Exception as e:
-                    self.logger.error(f"Module {name} failed: {e}")
-        except Exception as e:
-            self.logger.error(f"Phase {phase_name} execution error: {e}")
+                    self._perform_automated_logins()
+                    self._update_progress(-1, "Automated authentication preparation finished.")
+                except Exception as exc:
+                    self.logger.warning("Automated authentication preparation failed: %s", exc)
+                    self._record_runtime_error("authentication_setup", exc)
 
-    def _is_in_scope(self, url: str) -> bool:
-        """[فحص 2026-12 — نتيجة H2] هل هذا العنوان ضمن نطاق الهدف المصرح به؟"""
-        host = (urlparse(url).hostname or '').lower()
-        if not host:
-            return False
-        for allowed in self.allowed_hosts:
-            if host == allowed or host.endswith('.' + allowed):
+            worker_limit = min(max(int(self.options.get("thread_count", 20)), 1), 16)
+            with ThreadPoolExecutor(
+                max_workers=worker_limit,
+                thread_name_prefix=f"scan-{self.scan_id[:8]}"
+            ) as executor:
+                for phase_number in sorted(phases):
+                    if self._check_if_aborted():
+                        break
+
+                    phase_name = {
+                        1: "Recon",
+                        2: "Discovery",
+                        3: "Crawling",
+                        4: "Attack",
+                        5: "Enrichment",
+                    }[phase_number]
+                    self._run_parallel_phase(
+                        executor,
+                        phases[phase_number],
+                        phase_name,
+                        5 + int(85 * (
+                            (
+                                sum(len(items) for number, items in phases.items() if number < phase_number)
+                                + (len(post_crawl_modules) if phase_number > 3 else 0)
+                            ) / max(self._module_total, 1)
+                        )),
+                    )
+                    if phase_number == 3 and not self._check_if_aborted():
+                        for post_module in post_crawl_modules:
+                            self._execute_module(post_module)
+
+                        # Produce a planning-time browser map after crawler observations
+                        # are complete. This preview preserves replay-form captures for
+                        # AdaptiveBehaviorModule and is refreshed by the final phase-5 run.
+                        workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
+                        if workflow_cls is not None and "BrowserWorkflowAnalysisModule" in self._module_plan.get("scheduled_modules", []):
+                            try:
+                                workflow_cls(self.context).run_preview()
+                                self.context.set_shared_data("browser_workflow_preview_status", "completed")
+                            except Exception as preview_error:
+                                self.context.set_shared_data("browser_workflow_preview_status", "failed")
+                                self.logger.exception(
+                                    "Browser workflow preview failed; disabling site-level module caching for this scan: %s",
+                                    preview_error,
+                                )
+
+                        self._auto_route_surface_modules(all_classes, phases)
+                        self._plan_site_delta_scan(phases)
+                    # Snapshot only after every module in this phase has reached a terminal state.
+                    self._snapshot_results()
+                    if self._cancel_event.is_set():
+                        break
+
+            self._check_resource_time_budget()
+            if self._is_abort_requested():
+                terminal_status = "aborted"
+            elif self._fatal_error is not None or self._module_failures:
+                terminal_status = "error"
+
+        except Exception as exc:
+            self._fatal_error = exc
+            terminal_status = "error"
+            self._cancel_event.set()
+            self.logger.critical("Fatal orchestration error: %s", exc, exc_info=True)
+            self._update_progress(-1, f"Fatal orchestration error: {type(exc).__name__}")
+        finally:
+            # The executor context above has waited for running modules to leave.
+            # Only after that point may passive observers and result persistence run.
+            try:
+                self.shutdown_selenium_driver()
+            finally:
+                self._finalize_scan(status_override=terminal_status)
+
+    def _record_runtime_error(self, component: str, exc: Exception):
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["errors_encountered"] = stats.get("errors_encountered", 0) + 1
+            stats.setdefault("runtime_errors", []).append({
+                "component": component,
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:500],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "errors_encountered", 1)
+            except Exception:
+                self.logger.exception("Unable to update Redis error counter.")
+
+    def _record_module_state(self, name: str, state: str, detail: str = ""):
+        terminal = {"completed", "partial", "cached", "failed", "skipped", "timed_out"}
+        with self._module_lock:
+            self._module_states[name] = state
+            details = getattr(self, "_module_state_details", None)
+            if details is None:
+                self._module_state_details = {}
+                details = self._module_state_details
+            if detail:
+                details[name] = str(detail)[:300]
+            states = dict(self._module_states)
+            total = getattr(self, "_module_total", 0)
+            finished = sum(1 for value in states.values() if value in terminal)
+            completed = sum(1 for value in states.values() if value == "completed")
+            failed = sum(1 for value in states.values() if value in {"failed", "timed_out"})
+            partial = sum(1 for value in states.values() if value == "partial")
+            cached = sum(1 for value in states.values() if value == "cached")
+            active = sum(1 for value in states.values() if value == "running")
+            progress = min(95, 5 + int(90 * finished / max(total, 1)))
+
+        if redis_client:
+            try:
+                pipe = redis_client.pipeline()
+                pipe.hset(f"scan:{self.scan_id}", mapping={
+                    "progress": progress,
+                    "modules_completed": completed,
+                    "modules_failed": failed,
+                    "modules_partial": partial,
+                    "modules_cached": cached,
+                    "modules_active": active,
+                    "module_states": json.dumps(states, ensure_ascii=False),
+                })
+                if detail:
+                    pipe.rpush(
+                        f"scan_log:{self.scan_id}",
+                        f"[{datetime.now().strftime('%H:%M:%S')}] {detail}"
+                    )
+                    pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                pipe.execute()
+            except Exception:
+                self.logger.exception("Unable to publish module state to Redis.")
+
+    def _execute_module(self, module_class):
+        name = module_class.__name__
+        if self._check_if_aborted():
+            self._record_module_state(name, "skipped", f"Module {name} skipped after cancellation.")
+            return "skipped"
+
+        self._record_module_state(name, "running", f"Module {name} started.")
+        try:
+            outcome = module_class(self.context).run()
+            marker = (
+                str(outcome.get("module_status", "")).strip().lower()
+                if isinstance(outcome, dict) else ""
+            )
+            detail = ""
+            if isinstance(outcome, dict):
+                detail = str(
+                    outcome.get("reason") or outcome.get("message") or outcome.get("reason_code") or ""
+                ).strip()[:240]
+            if marker in {"failed", "error"}:
+                raise RuntimeError(detail or f"{name} returned an explicit failure outcome.")
+            if marker in {"skipped", "partial"}:
+                state = marker
+                self._record_module_state(
+                    name, state,
+                    f"Module {name} {state}" + (f": {detail}" if detail else "."),
+                )
+                return state
+            state = "skipped" if self._check_if_aborted() else "completed"
+            self._record_module_state(name, state, f"Module {name} {state}.")
+            return state
+        except Exception as exc:
+            self._module_failures.append({"module": name, "error": str(exc)[:500]})
+            self._record_runtime_error(name, exc)
+            self._record_module_state(name, "failed", f"Module {name} failed: {type(exc).__name__}.")
+            self.logger.exception("Module %s failed.", name)
+            return "failed"
+
+    def _site_discovery_incomplete(self) -> bool:
+        """Return True when this scan cannot establish a trustworthy surface baseline."""
+        plan = getattr(self, "_module_plan", {}) or {}
+        scheduled = set(plan.get("scheduled_modules", []) or [])
+        states = dict(getattr(self, "_module_states", {}) or {})
+        # The crawler and unified surface mapper are required for any reusable
+        # site baseline. Other discovery enrichers are required only when selected.
+        required = {"UniversalCrawlerModule", "UniversalApplicationSurfaceModule"}
+        required.update({
+            name for name in ("APIDiscoveryModule", "DeepDiscoveryModule", "ModernAttackSurfaceModule")
+            if name in scheduled
+        })
+        if any(name not in scheduled or states.get(name) != "completed" for name in required):
+            return True
+        if "BrowserWorkflowAnalysisModule" in scheduled:
+            preview_status = self.context.get_shared_data("browser_workflow_preview_status")
+            if preview_status != "completed":
                 return True
+
+        stats = getattr(self, "results", {}).get("scan_stats", {})
+        stats = stats if isinstance(stats, dict) else {}
+        if stats.get("resource_budget_exhausted"):
+            return True
+        if getattr(self, "_fatal_error", None) is not None:
+            return True
+        cancel_event = getattr(self, "_cancel_event", None)
+        if cancel_event is not None and cancel_event.is_set():
+            return True
         return False
 
-    def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
-        """المركز الموحد للطلبات: فرض النطاق + دمج timeout المتصل + تمرير للمراقبين السلبيين."""
-        if self._check_if_aborted(): return None
+    def _plan_site_delta_scan(self, phases: dict) -> dict:
+        """Cache completed phase-4 modules only when the sanitized site surface is identical.
 
-        # [فحص 2026-12 — نتيجة H2] لا طلبات خارج النطاق المصرح به
-        if not self._is_in_scope(url):
+        A changed surface always falls back to active assessment. Unchanged surfaces
+        receive a short, expiring module cache; failed/partial/unknown prior runs are
+        never cacheable. Operators can force a full scan or disable site intelligence.
+        """
+        from .site_intelligence import build_application_graph
+
+        baseline = getattr(self, "_site_baseline", None) or {"exists": False}
+        def store_plan():
+            setter = getattr(getattr(self, "context", None), "set_shared_data", None)
+            if callable(setter):
+                setter("site_delta_plan", plan)
+
+        plan = {
+            "mode": "baseline_full",
+            "surface_changed": True,
+            "new_assets": 0,
+            "changed_assets": 0,
+            "cached_modules": [],
+            "modules_due": [],
+            "cache_hours": self.options.get("site_scan_cache_hours", 24),
+            "reason": "No prior completed site profile is available.",
+        }
+        if not self.options.get("site_intelligence_enabled", True):
+            plan.update({
+                "mode": "full_scan",
+                "reason": "Persistent site intelligence is disabled for this scan.",
+            })
+            store_plan()
+            return plan
+
+        try:
+            target_url = getattr(self, "target_url", None) or baseline.get("canonical_origin")
+            if not target_url:
+                raise ValueError("Target URL is unavailable for site comparison.")
+            graph = build_application_graph(target_url, self.options, self.results)
+        except Exception:
+            self.logger.exception("Unable to compare the current surface with the site memory.")
+            plan.update({
+                "mode": "full_scan",
+                "reason": "Surface comparison failed; all selected modules will run.",
+            })
+            store_plan()
+            return plan
+
+        graph_completeness = graph.get("completeness", {})
+        if (
+            not isinstance(graph_completeness, dict)
+            or graph_completeness.get("complete") is not True
+        ):
+            plan.update({
+                "mode": "graph_incomplete_full_scan",
+                "surface_changed": True,
+                "graph_completeness": graph_completeness,
+                "reason": "The application graph exceeded a node/edge limit or contains incomplete relationships; cached module results are disabled.",
+            })
+            store_plan()
+            return plan
+
+        # Build an evidence-driven recommendation queue from the same authorized,
+        # sanitized graph used by the delta planner. This component is strictly
+        # non-executing; it never sends requests or enables additional modules.
+        try:
+            from .adaptive_test_planner import build_adaptive_test_plan
+
+            adaptive_test_plan = build_adaptive_test_plan(
+                graph,
+                baseline=baseline,
+                options=self.options,
+            )
+        except Exception as planner_error:
+            self.logger.exception("Adaptive test planning failed; preserving the conservative scan plan.")
+            adaptive_test_plan = {
+                "version": 1,
+                "status": "planner_error",
+                "execution_performed": False,
+                "reason": type(planner_error).__name__,
+                "tasks": [],
+                "summary": {"tasks": 0, "approval_required": 0, "read_only_candidates": 0},
+                "module_priority_scores": {},
+            }
+
+        plan["adaptive_test_plan"] = adaptive_test_plan
+        plan["adaptive_test_plan_summary"] = adaptive_test_plan.get("summary", {})
+        site_intelligence = self.results.setdefault("site_intelligence", {})
+        site_intelligence["adaptive_test_plan"] = adaptive_test_plan
+        setter = getattr(getattr(self, "context", None), "set_shared_data", None)
+        if callable(setter):
+            setter("adaptive_test_plan", adaptive_test_plan)
+
+        # Reorder only modules already selected by the operator or existing
+        # orchestration policy. The planner must never auto-enable an attack module.
+        module_scores = adaptive_test_plan.get("module_priority_scores", {})
+        module_scores = module_scores if isinstance(module_scores, dict) else {}
+        if module_scores and phases.get(4):
+            original_order = list(phases[4])
+            phases[4] = [
+                module_class
+                for _index, module_class in sorted(
+                    enumerate(original_order),
+                    key=lambda pair: (
+                        -int(module_scores.get(pair[1].__name__, 0) or 0),
+                        pair[0],
+                    ),
+                )
+            ]
+            plan["adaptive_module_order"] = [
+                module_class.__name__ for module_class in phases[4]
+            ]
+
+        current_fingerprint = graph.get("fingerprint", "")
+        previous_fingerprint = str(baseline.get("previous_graph_fingerprint") or "")
+        same_surface = bool(
+            baseline.get("exists")
+            and previous_fingerprint
+            and current_fingerprint == previous_fingerprint
+        )
+        previous_assets = baseline.get("asset_fingerprints", {})
+        previous_assets = previous_assets if isinstance(previous_assets, dict) else {}
+        current_assets = {
+            item.get("key"): item.get("fingerprint")
+            for item in graph.get("nodes", [])
+            if isinstance(item, dict) and item.get("key")
+        }
+        new_keys = [key for key in current_assets if key not in previous_assets]
+        changed_keys = [
+            key for key, fingerprint in current_assets.items()
+            if key in previous_assets and previous_assets[key] != fingerprint
+        ]
+        plan.update({
+            "surface_changed": not same_surface,
+            "surface_fingerprint": current_fingerprint,
+            "previous_surface_fingerprint": previous_fingerprint,
+            "new_assets": len(new_keys),
+            "changed_assets": len(changed_keys),
+            "new_asset_keys": new_keys[:100],
+            "changed_asset_keys": changed_keys[:100],
+        })
+
+        force_full = bool(self.options.get("site_force_full_scan", False))
+        safe_mode = is_safe_assessment(self.options)
+        volatile_auth_context = any(
+            self.options.get(key)
+            for key in (
+                "cookies", "victim_cookies", "username_value", "password_value",
+                "username_value_2", "password_value_2",
+            )
+        )
+        try:
+            cache_hours = max(1, min(int(plan["cache_hours"]), 168))
+        except (TypeError, ValueError):
+            cache_hours = 24
+        plan["cache_hours"] = cache_hours
+
+        if force_full:
+            plan.update({
+                "mode": "forced_full_scan",
+                "reason": "The operator requested a full revalidation.",
+            })
+        elif not safe_mode:
+            plan.update({
+                "mode": "full_scan",
+                "reason": "Adaptive module caching is only applied in the non-destructive assessment profile.",
+            })
+        elif volatile_auth_context:
+            plan.update({
+                "mode": "authenticated_full_scan",
+                "reason": "Operator-supplied identities or session material are volatile; role-dependent checks will run again.",
+            })
+        elif (
+            self._site_discovery_incomplete()
+        ):
+            plan.update({
+                "mode": "discovery_incomplete_full_scan",
+                "reason": "Crawler, contract mapping, or scan resource budget is incomplete; prior module results cannot safely suppress this assessment.",
+            })
+        elif not baseline.get("exists"):
+            plan.update({
+                "mode": "baseline_full",
+                "reason": "First scan for this authorized site scope.",
+            })
+        elif not same_surface:
+            plan.update({
+                "mode": "surface_changed_full_assessment",
+                "reason": "The discovered application topology or structural fingerprints changed.",
+            })
+        else:
+            memories = baseline.get("module_memories", {})
+            memories = memories if isinstance(memories, dict) else {}
+            due_modules = []
+            cached_modules = []
+            now = datetime.now(timezone.utc)
+            # These modules depend on volatile identity, business state, token
+            # lifetime, or race timing. They must be re-evaluated each scan.
+            never_cache = {
+                "AccessControlModule",
+                "BusinessLogicModule",
+                "RaceConditionModule",
+                "JWTSecurityModule",
+                "CSRFModule",
+                "ThreatIntelModule",
+                "AIReconModule",
+                "AdaptiveBehaviorModule",
+            }
+            for module_class in list(phases.get(4, [])):
+                module_name = module_class.__name__
+                if module_name in never_cache:
+                    due_modules.append(module_name)
+                    continue
+                memory = memories.get(module_name)
+                if not isinstance(memory, dict):
+                    due_modules.append(module_name)
+                    continue
+                if memory.get("result_state") != "completed":
+                    due_modules.append(module_name)
+                    continue
+                if memory.get("target_fingerprint") != current_fingerprint:
+                    due_modules.append(module_name)
+                    continue
+                # Honor the TTL selected for this scan, measured from the last
+                # actual execution. A cache hit never refreshes last_tested_at.
+                tested_at_value = memory.get("last_tested_at")
+                review_at = memory.get("next_review_at")
+                try:
+                    tested_at = (
+                        datetime.fromisoformat(tested_at_value)
+                        if tested_at_value else None
+                    )
+                    if tested_at is not None and tested_at.tzinfo is None:
+                        tested_at = tested_at.replace(tzinfo=timezone.utc)
+                    if tested_at is not None:
+                        review_time = tested_at + timedelta(hours=cache_hours)
+                    else:
+                        review_time = datetime.fromisoformat(review_at) if review_at else None
+                        if review_time is not None and review_time.tzinfo is None:
+                            review_time = review_time.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    review_time = None
+                if review_time is None or review_time <= now:
+                    due_modules.append(module_name)
+                    continue
+
+                cached_modules.append(module_name)
+                self._record_module_state(
+                    module_name,
+                    "cached",
+                    f"Module {module_name} reused recent site-level test memory; unchanged surface and cache not expired.",
+                )
+
+            if cached_modules:
+                cached_set = set(cached_modules)
+                phases[4] = [
+                    module_class for module_class in phases.get(4, [])
+                    if module_class.__name__ not in cached_set
+                ]
+            plan.update({
+                "mode": "unchanged_surface_incremental",
+                "cached_modules": cached_modules,
+                "modules_due": due_modules,
+                "reason": (
+                    "Unchanged topology: recently completed modules were reused from site memory; "
+                    "expired, incomplete, or previously failing modules remain scheduled."
+                ),
+            })
+
+        self.results.setdefault("site_intelligence", {})["delta_plan"] = plan
+        store_plan()
+        self.logger.info(
+            "Site delta plan: mode=%s cached=%s due=%s new_assets=%s changed_assets=%s",
+            plan["mode"], len(plan["cached_modules"]), len(plan["modules_due"]),
+            plan["new_assets"], plan["changed_assets"],
+        )
+        return plan
+
+    def _auto_route_surface_modules(self, all_classes: dict, phases: dict):
+        """Schedule narrowly scoped protocol modules from the discovered application surface.
+
+        Automatic routing is restricted to the adaptive, non-destructive profile.
+        It never enables legacy payload catalogs. GraphQL uses read-only query and
+        schema probes; SOAP/XXE is routed only when an operator-owned OAST service
+        was explicitly configured for this scan.
+        """
+        if not is_safe_assessment(getattr(self, "options", {}) or {}):
+            return []
+
+        routing = self.context.get_shared_data("surface_routing_plan", {}) or {}
+        protocols = {
+            str(item).strip().lower()
+            for item in (routing.get("detected_protocols", []) if isinstance(routing, dict) else [])
+            if str(item).strip()
+        }
+        candidates = []
+        if "graphql" in protocols:
+            candidates.append(("GraphQLSecurityModule", "surface_protocol_detected:graphql"))
+        if "soap" in protocols and getattr(self, "oob_manager", None) is not None:
+            if getattr(self.oob_manager, "enabled", False):
+                candidates.append(("XXEModule", "surface_protocol_detected:soap_with_operator_oast"))
+
+        plan = getattr(self, "_module_plan", None)
+        if not isinstance(plan, dict):
+            plan = {
+                "selected_modules": [], "scheduled_modules": [],
+                "auto_enabled_modules": [], "passive_observers": [],
+                "rejected_modules": [],
+            }
+            self._module_plan = plan
+        scheduled = plan.setdefault("scheduled_modules", [])
+        auto_enabled = plan.setdefault("auto_enabled_modules", [])
+        already_scheduled = set(scheduled)
+        added = []
+
+        for module_name, reason in candidates:
+            if module_name in already_scheduled:
+                continue
+            module_class = all_classes.get(module_name)
+            if module_class is None:
+                continue
+            phase = getattr(module_class, "PHASE", 4)
+            if phase != 4 or phase not in phases:
+                plan.setdefault("rejected_modules", []).append({
+                    "name": module_name,
+                    "reason": "surface_route_module_has_invalid_phase",
+                    "phase": str(phase),
+                })
+                continue
+            phases[phase].append(module_class)
+            scheduled.append(module_name)
+            auto_enabled.append({"name": module_name, "reason": reason})
+            already_scheduled.add(module_name)
+            added.append(module_name)
+
+        if added:
+            self._module_total = len(set(scheduled))
+            if redis_client:
+                try:
+                    redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
+                except Exception:
+                    self.logger.exception("Unable to publish dynamically routed module count.")
+            self.logger.info("Surface-driven adaptive modules scheduled: %s", ", ".join(added))
+        return added
+
+    def _run_parallel_phase(self, executor, module_classes, phase_name, progress):
+        if not module_classes or self._check_if_aborted():
+            return
+
+        self._update_progress(progress, f"Starting Phase: {phase_name}")
+        if redis_client:
+            try:
+                redis_client.hset(f"scan:{self.scan_id}", "phase", phase_name)
+            except Exception:
+                self.logger.exception("Unable to publish current scan phase.")
+
+        futures = {
+            executor.submit(self._execute_module, cls): cls.__name__
+            for cls in module_classes
+        }
+
+        try:
+            phase_timeout = min(900.0, self.remaining_scan_seconds())
+            if phase_timeout <= 0:
+                self._check_resource_time_budget()
+                raise FuturesTimeoutError("Scan wall-clock budget exhausted.")
+            pending = set(futures)
+            phase_deadline = time.monotonic() + phase_timeout
+            while pending:
+                if self._check_if_aborted():
+                    self.logger.warning("Cancellation or resource limit requested during phase %s.", phase_name)
+                    break
+
+                remaining = phase_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FuturesTimeoutError("Module phase timeout expired.")
+
+                # Poll instead of blocking until the next completed future so
+                # user aborts and CPU/RSS watchdog signals are observed promptly.
+                completed, pending = wait(
+                    pending,
+                    timeout=min(0.25, remaining),
+                    return_when=FIRST_COMPLETED,
+                )
+                for future in completed:
+                    # _execute_module contains its own exception boundary.
+                    future.result()
+        except FuturesTimeoutError as exc:
+            if self.remaining_scan_seconds() <= 0:
+                self._check_resource_time_budget()
+            if self._fatal_error is None:
+                self._fatal_error = exc
+            self._cancel_event.set()
+            self.logger.error(
+                "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
+                phase_name,
+            )
+            for future in futures:
+                if not future.done():
+                    future.cancel()
+            self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+        finally:
+            if self._cancel_event.is_set():
+                for future in futures:
+                    if not future.done():
+                        future.cancel()
+            # Do not let the next phase begin until all running modules have stopped.
+            for future in futures:
+                if future.cancelled():
+                    continue
+                try:
+                    future.result()
+                except Exception as exc:
+                    self.logger.error("Module future finalization failed: %s", exc)
+
+    def _is_in_scope(self, url: str) -> bool:
+        """Return True only when host, scheme, port and resolved IP are approved."""
+        return self.network_policy.is_url_allowed(url)
+
+    def resolve_outbound_endpoint(self, host: str, port: int, scheme: str = "https",
+                                  purpose: str = "http"):
+        """Resolve a socket destination through the same policy used by HTTP."""
+        return self.network_policy.resolve_endpoint(host, port, scheme, purpose)
+
+    def _safe_request_permitted(
+        self, method: str, url: str, kwargs: dict, *,
+        assessment_read_only: bool = False,
+        assessment_probe_kind: str | None = None,
+        assessment_oast_host: str | None = None,
+        assessment_read_only_explicit: bool = False,
+    ) -> bool:
+        # Critical routes require the separately audited, exact-path consent
+        # workflow in every scan profile, not just inside individual modules.
+        if not is_critical_route_active_test_allowed(url, self.options):
+            reason = "critical_route_requires_explicit_scoped_approval"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                stats["critical_route_policy_blocks"] = (
+                    stats.get("critical_route_policy_blocks", 0) + 1
+                )
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish critical-route block counter.", exc_info=True)
+            self.logger.warning(
+                "Blocked %s request to a critical route without exact-path consent.",
+                str(method).upper(),
+            )
+            return False
+
+        # Explicit state-transition routes are blocked centrally in every
+        # scan mode, including legacy GET endpoints and action query parameters.
+        if is_stateful_request_target(url):
+            reason = "stateful_route_not_probeable_by_default"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                stats["stateful_route_policy_blocks"] = (
+                    stats.get("stateful_route_policy_blocks", 0) + 1
+                )
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish stateful-route block counter.", exc_info=True)
+            self.logger.warning(
+                "Blocked %s request to a state-changing route.",
+                str(method).upper(),
+            )
+            return False
+
+        # Mutation-bearing structured inputs are forbidden in every scan
+        # profile. General target authorization is not consent to alter records.
+        if (
+            any(
+                has_stateful_operation_parameters(kwargs.get(field))
+                for field in ("params", "data", "json")
+            )
+            or has_method_override_headers(kwargs.get("headers"))
+        ):
+            reason = "stateful_operation_parameter_not_probeable"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                stats["stateful_operation_parameter_blocks"] = (
+                    stats.get("stateful_operation_parameter_blocks", 0) + 1
+                )
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish stateful-input block counter.", exc_info=True)
+            self.logger.warning(
+                "Blocked %s request containing a state-changing operation field.",
+                str(method).upper(),
+            )
+            return False
+
+        if not is_safe_assessment(self.options):
+            return True
+        allowed, reason = check_safe_request(
+            method,
+            url,
+            kwargs,
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
+            require_explicit_read_only=bool(self.options.get("require_explicit_read_only_post", False)),
+            assessment_read_only_explicit=assessment_read_only_explicit,
+        )
+        if allowed:
+            return True
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+            stats["safe_policy_blocks"] = stats.get("safe_policy_blocks", 0) + 1
+            reasons = stats.setdefault("safe_policy_block_reasons", {})
+            reasons[reason] = reasons.get(reason, 0) + 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+            except Exception:
+                self.logger.debug("Unable to publish safe-policy block counter.", exc_info=True)
+        parsed = urlparse(str(url or ""))
+        self.logger.info(
+            "Non-destructive policy blocked %s request to %s%s (%s).",
+            str(method).upper(), parsed.netloc, parsed.path, reason,
+        )
+        return False
+
+    def make_scoped_session_request(self, session: requests.Session, method: str,
+                                    url: str, **kwargs) -> Optional[requests.Response]:
+        """Run an isolated-auth request through scan accounting and the pinned adapter."""
+        assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
+        assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
+        assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
+        assessment_oast_host = kwargs.pop("assessment_oast_host", None)
+        if not self._safe_request_permitted(
+            method,
+            url,
+            kwargs,
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
+            assessment_read_only_explicit=assessment_read_only_explicit,
+        ):
+            return None
+        if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
+            return None
+        with self.vulnerability_lock:
+            self.results['scan_stats']['requests_made'] += 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+            except Exception:
+                self.logger.exception("Unable to update Redis request counter.")
+        try:
+            kwargs['timeout'] = self._bounded_http_timeout(kwargs.get('timeout'))
+            kwargs.setdefault('allow_redirects', False)
+            response = session.request(method.upper(), url, **kwargs)
+            self._observe_response(response)
+            return response
+        except ScopeViolation as exc:
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
-            self.logger.debug(f"Blocked out-of-scope request: {url}")
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis blocked-request counter.")
+            self.logger.warning("Blocked scoped-session request: %s", exc)
+            return None
+        except requests.RequestException as exc:
+            self._record_runtime_error("scoped_http_request", exc)
+            self.logger.debug("Scoped-session request failed: %s", exc)
+            return None
+
+    def _observe_response(self, response):
+        if response is None or response.status_code == 0:
+            return
+        for passive_module in self.passive_instances:
+            try:
+                passive_module.analyze_response(response)
+            except Exception:
+                self.logger.exception("Passive response observer failed: %s",
+                                      type(passive_module).__name__)
+
+    def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
+        """Central target request path with DNS-pinned transport and scan accounting."""
+        observe_passive = bool(kwargs.pop("observe_passive", True))
+        assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
+        assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
+        assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
+        assessment_oast_host = kwargs.pop("assessment_oast_host", None)
+        if not self._safe_request_permitted(
+            method,
+            url,
+            kwargs,
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
+            assessment_read_only_explicit=assessment_read_only_explicit,
+        ):
+            return None
+        if self._check_if_aborted() or not self.consume_network_operation("http"):
             return None
 
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
+        if redis_client:
+            try:
+                redis_client.hincrby(f"scan:{self.scan_id}", "requests_made", 1)
+            except Exception:
+                self.logger.exception("Unable to update Redis request counter.")
 
         try:
-            user_timeout = float(self.options.get('timeout', 20))
-            # [فحص 2026-12 — نتيجة C2] دمج timeout المتصل بدلاً من التعارض (TypeError كان
-            # يُعطّل DirectoryBruteforce/APIDiscovery/XXE بالكامل). رقم = read timeout.
-            timeout = kwargs.pop('timeout', None)
-            if timeout is None:
-                timeout = (5.0, user_timeout)
-            elif isinstance(timeout, (int, float)):
-                timeout = (5.0, float(timeout))
-
+            timeout = self._bounded_http_timeout(kwargs.pop('timeout', None))
             response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
-
-            # تحليل سلبي تلقائي وفوري
-            if response is not None and response.status_code != 0:
-                for p_mod in self.passive_instances:
-                    try:
-                        p_mod.analyze_response(response)
-                    except:
-                        pass
+            if observe_passive:
+                self._observe_response(response)
             return response
-        except:
+        except ScopeViolation as exc:
+            with self.vulnerability_lock:
+                self.results['scan_stats']['requests_blocked'] += 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis blocked-request counter.")
+            self.logger.warning("Blocked out-of-scope request to %s: %s", url, exc)
+            return None
+        except requests.RequestException as exc:
+            self._record_runtime_error("http_request", exc)
+            self.logger.debug("HTTP request failed for %s: %s", url, exc)
             return None
 
     def _snapshot_results(self):
@@ -265,48 +1749,237 @@ class EthicalSecurityScannerV7:
         except Exception as e:
             self.logger.error(f"Snapshot save failed: {e}")
 
-    def _check_if_aborted(self) -> bool:
-        """يتحقق من Redis بلمح البصر إذا طلب المستخدم الإيقاف."""
-        if redis_client:
-            status = redis_client.hget(f"scan:{self.scan_id}", 'status')
-            if status == 'aborted' and not self._finalized:
-                self.logger.warning("Abort signal detected. Finalizing scan immediately.")
-                self._finalize_scan()
-            return status == 'aborted'
+    def _is_abort_requested(self) -> bool:
+        """Read only an explicit user cancellation request; never finalize here."""
+        try:
+            if redis_client:
+                status = redis_client.hget(f"scan:{self.scan_id}", "status")
+                if status == "aborted":
+                    self._cancel_event.set()
+                    return True
+        except Exception:
+            self.logger.exception("Unable to read cancellation state from Redis.")
 
-        # Fallback to DB check if no Redis
-        with self.app.app_context():
-            scan = db.session.get(Scan, self.scan_id)
-            if scan and scan.status == 'aborted':
-                if not self._finalized:
-                    self.logger.warning("Abort signal detected (DB). Finalizing scan immediately.")
-                    self._finalize_scan()
-                return True
-        return False
-
-    def _finalize_scan(self):
-        """الحفظ النهائي والمقدس لكل البيانات."""
-        if self._finalized:
-            self.logger.warning("Double finalization attempt detected.")
-            return
-
-        # [فحص 2026-12] المراقبون السلبيون يصدرون قرارهم النهائي بعد رؤية كل الاستجابات
-        self._finalize_passive()
-
-        status = 'completed'
-        # Directly check abort status without calling _check_if_aborted to avoid recursion
-        aborted = False
-        if redis_client:
-            scan_status = redis_client.hget(f"scan:{self.scan_id}", 'status')
-            aborted = scan_status == 'aborted'
-        else:
+        try:
             with self.app.app_context():
                 scan = db.session.get(Scan, self.scan_id)
-                aborted = scan and scan.status == 'aborted'
+                if scan and scan.status == "aborted":
+                    self._cancel_event.set()
+                    return True
+        except Exception:
+            self.logger.exception("Unable to read cancellation state from the database.")
+        return False
 
-        if aborted:
-            status = 'aborted'
-            self.logger.warning("Finalizing as ABORTED.")
+    def _check_if_aborted(self) -> bool:
+        """Return true for user cancellation, wall-clock expiry or internal stop signal."""
+        return (
+            self._cancel_event.is_set()
+            or self._check_resource_time_budget()
+            or self._is_abort_requested()
+        )
+
+    def _build_module_coverage_report(self) -> dict:
+        """Describe exactly which planned modules ran, were skipped, or never started.
+
+        This is execution coverage, not a claim that every possible weakness was tested.
+        Unselected registry modules are intentionally excluded from the denominator.
+        """
+        plan = getattr(self, "_module_plan", {}) or {}
+        with getattr(self, "_module_lock", threading.Lock()):
+            states = dict(getattr(self, "_module_states", {}) or {})
+            details = dict(getattr(self, "_module_state_details", {}) or {})
+        scheduled = list(dict.fromkeys(plan.get("scheduled_modules", []) or []))
+        scheduled_set = set(scheduled)
+        unstarted = [name for name in scheduled if name not in states]
+        counts = {
+            "scheduled": len(scheduled),
+            "completed": sum(1 for state in states.values() if state == "completed"),
+            "partial": sum(1 for state in states.values() if state == "partial"),
+            "cached": sum(1 for state in states.values() if state == "cached"),
+            "skipped": sum(1 for state in states.values() if state == "skipped"),
+            "failed": sum(1 for state in states.values() if state == "failed"),
+            "timed_out": sum(1 for state in states.values() if state == "timed_out"),
+            "unstarted": len(unstarted),
+        }
+        gaps = []
+        for item in plan.get("rejected_modules", []) or []:
+            if isinstance(item, dict):
+                gaps.append(dict(item))
+        for name, state in states.items():
+            if state in {"partial", "skipped", "failed", "timed_out"}:
+                gaps.append({
+                    "category": "module_execution",
+                    "name": name,
+                    "reason": f"module_{state}",
+                    "detail": details.get(name, ""),
+                })
+        for name in unstarted:
+            gaps.append({
+                "category": "module_execution",
+                "name": name,
+                "reason": "not_started_before_scan_termination",
+            })
+
+        routing = {}
+        context = getattr(self, "context", None)
+        get_shared_data = getattr(context, "get_shared_data", None)
+        if callable(get_shared_data):
+            candidate = get_shared_data("surface_routing_plan", {})
+            routing = candidate if isinstance(candidate, dict) else {}
+        protocol_gaps = []
+        for item in routing.get("coverage_gaps", []) or []:
+            if isinstance(item, dict):
+                gap = dict(item)
+                gap["category"] = "protocol_coverage"
+                protocol_gaps.append(gap)
+                gaps.append(gap)
+
+        surface_route_gaps = []
+        for route in routing.get("routes", []) or []:
+            if not isinstance(route, dict):
+                continue
+            recommended = [
+                str(name) for name in route.get("recommended_modules", []) or []
+                if str(name)
+            ]
+            missing = [name for name in recommended if name not in scheduled_set]
+            if missing:
+                gap = {
+                    "category": "surface_route",
+                    "surface": str(route.get("surface", "unknown")),
+                    "reason": "recommended_modules_not_scheduled",
+                    "missing_modules": missing,
+                    "execution_policy": str(route.get("execution_policy", "")),
+                }
+                surface_route_gaps.append(gap)
+                gaps.append(gap)
+
+        counts["protocol_coverage_gaps"] = len(protocol_gaps)
+        counts["surface_route_gaps"] = len(surface_route_gaps)
+
+        module_execution_gaps = [
+            item for item in gaps
+            if item.get("category") == "module_execution"
+            or item.get("reason") == "module_not_registered"
+            or item.get("reason") == "invalid_phase"
+        ]
+        module_execution_completeness = (
+            "complete" if not module_execution_gaps else "partial"
+        )
+        surface_coverage_completeness = (
+            "complete" if not protocol_gaps and not surface_route_gaps else "partial"
+        )
+        overall_coverage_completeness = (
+            "complete"
+            if module_execution_completeness == "complete"
+            and surface_coverage_completeness == "complete"
+            else "partial"
+        )
+        delta_plan = {}
+        get_delta_plan = getattr(getattr(self, "context", None), "get_shared_data", None)
+        if callable(get_delta_plan):
+            candidate_delta_plan = get_delta_plan("site_delta_plan", {})
+            delta_plan = candidate_delta_plan if isinstance(candidate_delta_plan, dict) else {}
+        return {
+            "version": 1,
+            "scope": "scheduled_modules_plus_detected_surface",
+            "selected_modules": list(plan.get("selected_modules", []) or []),
+            "scheduled_modules": scheduled,
+            "auto_enabled_modules": list(plan.get("auto_enabled_modules", []) or []),
+            "passive_observers": list(plan.get("passive_observers", []) or []),
+            "detected_protocols": list(routing.get("detected_protocols", []) or []),
+            "delta_plan": delta_plan if isinstance(delta_plan, dict) else {},
+            "module_states": states,
+            "module_state_details": details,
+            "counts": counts,
+            "unstarted_modules": unstarted,
+            "protocol_coverage_gaps": protocol_gaps,
+            "surface_route_gaps": surface_route_gaps,
+            "coverage_gaps": gaps,
+            "module_execution_completeness": module_execution_completeness,
+            "surface_coverage_completeness": surface_coverage_completeness,
+            "overall_coverage_completeness": overall_coverage_completeness,
+            "execution_completeness": overall_coverage_completeness,
+        }
+
+    def _finalize_scan(self, status_override: Optional[str] = None):
+        """Persist results once, after orchestration has stopped all module workers."""
+        with self._finalize_lock:
+            if self._finalized:
+                self.logger.warning("Double finalization attempt detected.")
+                return
+            self._finalized = True
+
+        # Stop the per-job sampler before freezing the final report so its
+        # last CPU/RSS sample is included in the PostgreSQL snapshot.
+        resource_monitor = getattr(self, "_resource_monitor", None)
+        if resource_monitor is not None:
+            try:
+                resource_monitor.stop()
+            except Exception:
+                self.logger.exception("Unable to stop per-job resource monitor.")
+
+        # Defense in depth: never retain browser request bodies after scan termination.
+        try:
+            self.clear_browser_replay_forms()
+        except Exception:
+            self.logger.exception("Unable to clear transient browser replay data during finalization.")
+
+        self._finalize_passive()
+        try:
+            coverage_report = self._build_module_coverage_report()
+            with self.vulnerability_lock:
+                self.results["scan_coverage"] = coverage_report
+                stats = self.results.setdefault("scan_stats", {})
+                stats["module_execution_completeness"] = coverage_report["module_execution_completeness"]
+                stats["surface_coverage_completeness"] = coverage_report["surface_coverage_completeness"]
+                stats["overall_coverage_completeness"] = coverage_report["overall_coverage_completeness"]
+                stats["modules_scheduled"] = coverage_report["counts"]["scheduled"]
+                stats["modules_partial"] = coverage_report["counts"]["partial"]
+                stats["modules_cached"] = coverage_report["counts"]["cached"]
+                stats["modules_skipped"] = coverage_report["counts"]["skipped"]
+                stats["modules_unstarted"] = coverage_report["counts"]["unstarted"]
+        except Exception:
+            self.logger.exception("Unable to build module execution coverage report.")
+
+        if self._is_abort_requested():
+            status = "aborted"
+        elif status_override in {"error", "aborted"}:
+            status = status_override
+        elif self._fatal_error is not None or self._module_failures:
+            status = "error"
+        else:
+            status = "completed"
+
+        # The report JSON and the Scan.status column must agree.
+        with self.vulnerability_lock:
+            self.results["scan_stats"]["status"] = status
+
+        # Persist the cross-scan site graph and evidence-free test memory only
+        # after all modules/passive observers have stopped. This is a separate
+        # tenant-owned record; a failure must not destroy the primary scan report.
+        if self.options.get("site_intelligence_enabled", True):
+            try:
+                from .site_intelligence import persist_site_intelligence
+                with self.app.app_context():
+                    site_summary = persist_site_intelligence(
+                        self.scan_id, self.target_url, self.options, self.results
+                    )
+                with self.vulnerability_lock:
+                    self.results["site_intelligence"] = {
+                        **self.results.get("site_intelligence", {}),
+                        **site_summary,
+                    }
+            except Exception as exc:
+                try:
+                    with self.app.app_context():
+                        db.session.rollback()
+                except Exception:
+                    pass
+                self.logger.exception("Persistent site intelligence update failed.")
+                with self.vulnerability_lock:
+                    self.results.setdefault("site_intelligence", {})["persisted"] = False
+                    self.results["site_intelligence"]["persistence_error"] = type(exc).__name__
 
         # تجميد البيانات داخل القفل لضمان سلامتها من الضياع
         with self.vulnerability_lock:
@@ -344,19 +2017,59 @@ class EthicalSecurityScannerV7:
                     time.sleep(1.0)
 
         if not save_success:
-            self.logger.critical(f"[CRITICAL] Failed to save scan results to DB after 3 attempts! Scan ID: {self.scan_id}")
+            # Never advertise success when the authoritative report commit failed.
+            # Make one bounded fallback attempt with an explicit error status and
+            # preserve the latest in-memory findings for the report if the DB recovers.
+            status = "error"
+            try:
+                with self.vulnerability_lock:
+                    stats = self.results.setdefault("scan_stats", {})
+                    stats["status"] = "error"
+                    stats["persistence_error"] = "final_report_commit_failed"
+                    fallback_data_json = json.dumps(clean_for_json(self.results))
+                with self.app.app_context():
+                    db.session.query(Scan).filter_by(id=self.scan_id).update({
+                        "status": "error",
+                        "results": fallback_data_json,
+                    })
+                    db.session.commit()
+                    save_success = True
+                    self.logger.warning(
+                        "Final report persisted with error status after the original commit attempts failed."
+                    )
+            except Exception as fallback_exc:
+                with self.app.app_context():
+                    db.session.rollback()
+                self.logger.critical(
+                    "Final report persistence failed, including fallback error-state commit: %s",
+                    fallback_exc,
+                    exc_info=True,
+                )
 
-        # [V8 — RBVM] استنساخ الثغرات إلى جدول vulnerability لإدارة المخاطر والتتبع.
-        # فشل آمن: أي خطأ هنا لا يمس تقرير JSON المحفوظ في scan.results.
+        # [V8 — RBVM] Persist individual finding rows only after the report is committed.
         if save_success:
             self._persist_vulnerabilities(findings_snapshot)
 
         if redis_client:
-            redis_client.hset(f"scan:{self.scan_id}", 'status', status)
-            self._update_progress(100, f"Scan finalized. {vuln_count} findings found.")
-
-        # Set the finalized flag to True
-        self._finalized = True
+            try:
+                pipe = redis_client.pipeline()
+                pipe.hset(f"scan:{self.scan_id}", mapping={
+                    "status": status,
+                    "phase": "Finalized",
+                    "finished_at_epoch": time.time(),
+                    "report_persisted": "1" if save_success else "0",
+                })
+                if status == "completed" and save_success:
+                    pipe.hset(f"scan:{self.scan_id}", "progress", 100)
+                pipe.rpush(
+                    f"scan_log:{self.scan_id}",
+                    f"[{datetime.now().strftime('%H:%M:%S')}] Scan finalized as {status}; "
+                    f"{vuln_count} findings detected; report_persisted={save_success}."
+                )
+                pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
+                pipe.execute()
+            except Exception:
+                self.logger.exception("Unable to publish final scan status.")
 
     def _persist_vulnerabilities(self, findings: List[dict]):
         """[V8 — RBVM] حفظ الثغرات المكتشفة كصفوف قابلة للتتبع في جدول vulnerability.
@@ -401,91 +2114,204 @@ class EthicalSecurityScannerV7:
                 except Exception as e:
                     self.logger.error(f"Passive finalize failed for {type(p_mod).__name__}: {e}")
 
+    @staticmethod
+    def _normalize_severity(severity: Any) -> str:
+        """Map module labels to the scanner's canonical severity vocabulary."""
+        value = str(severity or "").strip().casefold()
+        aliases = {
+            "critical": "Critical",
+            "crit": "Critical",
+            "high": "High",
+            "medium": "Medium",
+            "moderate": "Medium",
+            "low": "Low",
+            "info": "Info",
+            "informational": "Info",
+            "none": "Info",
+        }
+        return aliases.get(value, "Info")
+
     def add_vulnerability(self, name, severity, description, cwe, remediation, evidence, cve=None, confidence=None):
-        """تسجيل الثغرة داخل الذاكرة مع منع التكرار.
+        """Add a normalized finding with evidence-aware confidence and deduplication.
 
-        [V8] معلمة confidence اختيارية (0..1): يقين الوحدة بكشفها. عند غيابها
-        يُقدَّر من اسم الثغرة (مؤكد/OOB = 0.95، محتمل = 0.55، كشف سلبِي = 0.75).
-        وتُرفق قيمة cvss_score تقريبية بكل نتيجة لتغذية RBVM والتقارير كمياً.
+        A module's confidence is treated as a claim, not ground truth: the
+        evidence assessment applies a transparent upper bound. Weakly evidenced
+        Critical/High findings remain visible but are explicitly flagged for review.
         """
+        finding_name = str(name or "Unclassified finding").strip()[:200]
+        if not finding_name:
+            finding_name = "Unclassified finding"
+
+        raw_severity = str(severity or "").strip()
+        normalized_severity = self._normalize_severity(raw_severity)
+        if raw_severity and raw_severity.casefold() not in {
+            "critical", "crit", "high", "medium", "moderate", "low",
+            "info", "informational", "none",
+        }:
+            self.logger.warning(
+                "Unknown finding severity %r from a module; normalizing to Info.",
+                raw_severity,
+            )
+
+        cwe_value = str(cwe)[:32] if cwe is not None else None
+        normalized_evidence = clean_for_json(evidence if evidence is not None else {})
+        if not isinstance(normalized_evidence, dict):
+            normalized_evidence = {"raw_evidence": normalized_evidence}
+
+        url_key = str(
+            normalized_evidence.get("url")
+            or normalized_evidence.get("vulnerable_url")
+            or normalized_evidence.get("source_url")
+            or normalized_evidence.get("checked_url")
+            or ""
+        ).strip()
+        param_key = str(normalized_evidence.get("parameter") or "").strip()
+        confidence_claim, confidence_source = normalize_confidence(confidence)
+        evidence_assessment = assess_evidence(normalized_evidence)
+        effective_confidence = round(
+            min(confidence_claim, evidence_assessment["confidence_cap"]), 2
+        )
+        needs_review = (
+            normalized_severity in {"Critical", "High"}
+            and (
+                evidence_assessment["strength"] in {"limited", "insufficient"}
+                or effective_confidence < 0.65
+            )
+        )
+
         with self.vulnerability_lock:
-            # بناء مفتاح فريد يعتمد على الاسم والمكان
-            url_key = evidence.get('url', evidence.get('vulnerable_url', ''))
-            param_key = evidence.get('parameter', '')
-            key = (name, url_key, param_key)
+            vulnerabilities = self.results.setdefault("vulnerabilities", [])
+            self.results.setdefault("risk_score", 0)
 
-            if any(key == (v['name'], v['evidence'].get('url', v['evidence'].get('vulnerable_url', '')),
-                           v['evidence'].get('parameter', ''))
-                   for v in self.results['vulnerabilities']):
-                return
+            # A malformed legacy entry must not abort the scan. CWE is part of
+            # identity: one endpoint/parameter can contain distinct weakness classes.
+            for existing in vulnerabilities:
+                if not isinstance(existing, dict):
+                    continue
+                existing_evidence = existing.get("evidence")
+                if not isinstance(existing_evidence, dict):
+                    existing_evidence = {}
+                existing_url = str(
+                    existing_evidence.get("url")
+                    or existing_evidence.get("vulnerable_url")
+                    or existing_evidence.get("source_url")
+                    or existing_evidence.get("checked_url")
+                    or ""
+                ).strip()
+                existing_param = str(existing_evidence.get("parameter") or "").strip()
+                existing_cwe = existing.get("cwe")
+                if (
+                    existing.get("name") == finding_name
+                    and existing_url == url_key
+                    and existing_param == param_key
+                    and str(existing_cwe or "").casefold() == str(cwe_value or "").casefold()
+                ):
+                    merged_evidence = merge_observation(
+                        existing_evidence, normalized_evidence
+                    )
+                    merged_assessment = assess_evidence(merged_evidence)
+                    prior_claim = existing.get(
+                        "confidence_before_evidence_cap",
+                        existing.get("confidence", DEFAULT_CONFIDENCE),
+                    )
+                    try:
+                        prior_claim = float(prior_claim)
+                    except (TypeError, ValueError, OverflowError):
+                        prior_claim = DEFAULT_CONFIDENCE
+                    if not math.isfinite(prior_claim) or not 0.0 <= prior_claim <= 1.0:
+                        prior_claim = DEFAULT_CONFIDENCE
 
-            self.results['vulnerabilities'].append({
-                'name': name, 'severity': severity, 'description': description,
-                'cwe': cwe, 'remediation': remediation, 'evidence': evidence, 'cve': cve,
-                'confidence': round(self._coerce_confidence(confidence, name), 2),
-                'cvss_score': APPROX_CVSS_SCORES.get(severity, 0.0),
-                'detected_at': datetime.now().isoformat()
+                    if confidence_claim > prior_claim:
+                        best_claim = confidence_claim
+                        best_source = confidence_source
+                    else:
+                        best_claim = prior_claim
+                        best_source = existing.get("confidence_source", confidence_source)
+
+                    merged_confidence = round(
+                        min(best_claim, merged_assessment["confidence_cap"]), 2
+                    )
+                    existing["evidence"] = merged_evidence
+                    existing["evidence_assessment"] = merged_assessment
+                    existing["confidence_before_evidence_cap"] = round(best_claim, 2)
+                    existing["confidence_source"] = best_source
+                    existing["confidence"] = merged_confidence
+                    existing["corroboration_count"] = merged_assessment["observation_count"]
+                    existing["evidence_review_required"] = (
+                        existing.get("severity") in {"Critical", "High"}
+                        and (
+                            merged_assessment["strength"] in {"limited", "insufficient"}
+                            or merged_confidence < 0.65
+                        )
+                    )
+                    return
+
+            self.results["vulnerabilities"].append({
+                "name": finding_name,
+                "severity": normalized_severity,
+                "description": str(description or ""),
+                "cwe": cwe_value,
+                "remediation": str(remediation or ""),
+                "evidence": normalized_evidence,
+                "cve": str(cve)[:64] if cve is not None else None,
+                "confidence": effective_confidence,
+                "confidence_before_evidence_cap": round(confidence_claim, 2),
+                "confidence_source": confidence_source,
+                "evidence_assessment": evidence_assessment,
+                "corroboration_count": 1,
+                "evidence_review_required": needs_review,
+                "cvss_score": APPROX_CVSS_SCORES[normalized_severity],
+                "cvss_is_estimate": True,
+                "cvss_estimate_method": "severity_bucket_not_official_cvss",
+                "detected_at": datetime.now(timezone.utc).isoformat(),
             })
-            self.results['risk_score'] += SEVERITY_SCORES.get(severity, 0)
-            if redis_client: redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
+            self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
+
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
+                except Exception:
+                    self.logger.exception("Unable to update Redis finding counter.")
 
     @staticmethod
-    def _coerce_confidence(confidence, name: str) -> float:
-        """[V8 — إصلاح ظهر في العرض الحي] يقبل اليقين رقماً (0..1) أو مستوى نصياً.
-
-        وحدات الموجة الأولى (NoSQL/OpenRedirect/ParameterMining/RaceCondition)
-        تمرر مستويات نصية ('High'/'Certain'/'Medium'/'Low') — كان float('High')
-        ينهار فتضيع نتيجة الكشف بالكامل (خطأ "could not convert string to float").
-        الآن: خريطة المستويات + الرقم مباشرة + الرجوع للتقدير من الاسم.
-        """
-        if confidence is None:
-            return EthicalSecurityScannerV7._estimate_confidence(name)
-        if isinstance(confidence, str):
-            level = {'Certain': 0.95, 'Confirmed': 0.95, 'High': 0.85,
-                     'Medium': 0.55, 'Low': 0.35, 'Info': 0.3}.get(confidence.strip().title())
-            if level is not None:
-                return level
-            try:
-                return float(confidence)
-            except (TypeError, ValueError):
-                return EthicalSecurityScannerV7._estimate_confidence(name)
-        return float(confidence)
+    def _coerce_confidence(confidence, name: str = "") -> float:
+        """Compatibility wrapper; confidence is no longer inferred from titles."""
+        return normalize_confidence(confidence)[0]
 
     @staticmethod
     def _estimate_confidence(name: str) -> float:
-        """[V8] تقدير يقين الكشف من اسم الثغرة حين لا تمرر الوحدة قيمة صريحة.
-
-        المسميات في قاعدة الشيفرة تتبع اصطلاحاً ثابتاً (Confirmed/OOB للقطعيات،
-        Potential للمؤشرات الوقتية...) فنستثمره بدون لمس أي وحدة قائمة.
-        """
-        n = (name or '').lower()
-        if 'confirmed' in n or 'interaction' in n or 'blind' in n:
-            return 0.95
-        if 'potential' in n or 'possible' in n or 'suspected' in n or 'time-based' in n:
-            return 0.6
-        if 'detected' in n or 'missing' in n or 'enabled' in n or 'exposed' in n or 'revealed' in n or 'weak' in n:
-            return 0.75
-        return 0.8
+        """Conservative fallback retained for callers of the previous API."""
+        return normalize_confidence(None)[0]
 
     def _update_progress(self, progress: int, message: str):
-        if not redis_client: return
+        if not redis_client:
+            return
         try:
             pipe = redis_client.pipeline()
-            if progress > -1: pipe.hset(f"scan:{self.scan_id}", 'progress', min(progress, 100))
+            if progress > -1:
+                pipe.hset(f"scan:{self.scan_id}", "progress", min(max(progress, 0), 100))
             log_msg = f"[{datetime.now().strftime('%H:%M:%S')}] {message}"
             pipe.rpush(f"scan_log:{self.scan_id}", log_msg)
+            pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
             pipe.execute()
-        except:
-            pass
+        except Exception:
+            self.logger.exception("Unable to publish scan progress.")
 
     def shutdown_selenium_driver(self):
         with self._driver_lock:
             if self._selenium_driver:
                 try:
                     self._selenium_driver.quit()
-                except:
-                    pass
+                except Exception:
+                    self.logger.exception("Unable to close Selenium driver cleanly.")
                 self._selenium_driver = None
+
+            if self._browser_proxy is not None:
+                try:
+                    self._browser_proxy.close()
+                except Exception:
+                    self.logger.exception("Unable to stop the scoped browser proxy cleanly.")
+                self._browser_proxy = None
 
     def _perform_automated_logins(self):
         """تسجيل الدخول للمستخدم والضحية لتفعيل فحص IDOR."""
@@ -527,7 +2353,16 @@ class EthicalSecurityScannerV7:
         return {
             "scan_id": self.scan_id, "target": self.target_url,
             "scan_time": datetime.now(timezone.utc).isoformat(), "vulnerabilities": [], "risk_score": 0,
-            "scan_stats": {"start_time": time.time(), "requests_made": 0, "requests_blocked": 0},
+            "scan_stats": {
+                "start_time": time.time(),
+                "requests_made": 0,
+                "requests_blocked": 0,
+                "errors_encountered": 0,
+                "network_operations": 0,
+                "network_operations_by_type": {},
+                "max_network_operations": self._max_network_operations,
+                "max_duration_seconds": self._max_duration_seconds,
+            },
             "context": {"urls_found": set(), "forms_found": [], "technologies": {}, "interesting_paths": set()}
         }
 

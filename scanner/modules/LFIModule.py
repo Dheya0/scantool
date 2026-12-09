@@ -1,10 +1,12 @@
 # /scanner/modules/LFIModule.py
 
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class LFIModule(ScannerModule):
@@ -19,7 +21,7 @@ class LFIModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 20))
+        self.max_workers = int(getattr(self.context, "options", {}).get('thread_count', 20))
 
         # رسائل خطأ تشير بقوة لاحتمالية ثغرة LFI/RFI (PHP & Java & ASP)
         self.error_signatures = [
@@ -33,6 +35,9 @@ class LFIModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Local File Inclusion (LFI) module...")
+        if is_safe_assessment(getattr(self.context, "options", {})):
+            self._run_operator_canary_assessment()
+            return
 
         all_lfi_payloads = self.context.payloads.get('lfi', [])
         if not all_lfi_payloads:
@@ -62,6 +67,149 @@ class LFIModule(ScannerModule):
                     self.logger.error(f"Error testing LFI point: {e}")
 
         self.logger.info("LFI module finished.")
+
+    @staticmethod
+    def _valid_operator_canary_path(value: str) -> bool:
+        value = str(value or "").strip()
+        if not value or len(value) > 240 or "\x00" in value:
+            return False
+        normalized = value.replace("\\", "/").lower()
+        segments = [part for part in normalized.split("/") if part]
+        if ".." in segments:
+            return False
+        if not segments or not re.search(r"(?i)(?:esscan|canary)", segments[-1]):
+            return False
+        if set(segments).intersection({"etc", "proc", "sys", "root", "windows", "system32"}):
+            return False
+        return value.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", value))
+
+    @staticmethod
+    def _is_read_only_file_route(point: Dict[str, Any]) -> bool:
+        method = str(point.get("method", "get")).lower()
+        if method == "get":
+            return True
+        if method != "post":
+            return False
+        path = __import__("urllib.parse", fromlist=["urlparse"]).urlparse(
+            str(point.get("url", ""))
+        ).path.lower()
+        tokens = set(re.split(r"[/_.\-]+", path))
+        mutating = {"create", "update", "delete", "remove", "upload", "submit", "save", "transfer"}
+        read_only = {"preview", "render", "view", "read", "download", "parse"}
+        return bool(tokens.intersection(read_only)) and not bool(tokens.intersection(mutating))
+
+    def _run_operator_canary_assessment(self):
+        """Confirm LFI only with a caller-provided canary file and known marker."""
+        canary_path = getattr(self.context, "options", {}).get("lfi_canary_path")
+        canary_marker = str(
+            getattr(self.context, "options", {}).get("lfi_canary_marker", "ESSCAN_LFI_CANARY")
+        )
+        points = []
+        for point in self._collect_injection_points():
+            name = str(point.get("param", ""))
+            field = (point.get("context", {}) or {}).get("field", {})
+            field_type = (
+                str(field.get("type", "")).lower() if isinstance(field, dict) else ""
+            )
+            field_format = (
+                str(field.get("format", "")).lower() if isinstance(field, dict) else ""
+            )
+            file_like = bool(re.search(
+                r"(?i)file|path|template|document|page|include|view|resource|filename",
+                name,
+            )) or field_format in {"file-path", "path"} or field_type == "file"
+            method = str(point.get("method", "get")).lower()
+            location = str(point.get("input_location", "query")).lower()
+            if file_like and method in {"get", "post"} and location in {"query", "body", "path"}:
+                if method == "post" and not self._is_read_only_file_route(point):
+                    continue
+                if method == "post":
+                    point.setdefault("context", {})["assessment_read_only"] = True
+                points.append(point)
+
+        summary = {
+            "mode": "operator_canary_only",
+            "points_discovered": len(points),
+            "points_tested": 0,
+            "lfi_confirmed": 0,
+            "operator_canary_configured": self._valid_operator_canary_path(canary_path),
+            "arbitrary_system_file_access_attempted": False,
+            "directory_traversal_catalog_used": False,
+        }
+        candidates = [
+            {
+                "url": point.get("url"),
+                "method": str(point.get("method", "GET")).upper(),
+                "parameter": point.get("param"),
+                "input_location": point.get("input_location", "query"),
+                "candidate_only": True,
+                "file_read_probe_sent": False,
+            }
+            for point in points
+        ]
+        self.context.set_shared_data("lfi_input_inventory", candidates)
+
+        if not summary["operator_canary_configured"]:
+            self.context.set_shared_data("lfi_adaptive_summary", summary)
+            self.logger.info(
+                "LFI inputs inventoried; set lfi_canary_path and lfi_canary_marker for controlled confirmation."
+            )
+            return
+
+        if not canary_marker or len(canary_marker) > 128:
+            summary["operator_canary_configured"] = False
+            summary["configuration_error"] = "invalid_canary_marker"
+            self.context.set_shared_data("lfi_adaptive_summary", summary)
+            return
+
+        for point, item in zip(points[:20], candidates[:20]):
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
+                item["skip_reason"] = "critical_route_requires_separate_operator_approval"
+                continue
+            baseline, _ = self._send_payload(point, self._baseline_value(point))
+            if not got_response(baseline):
+                continue
+            baseline_body = str(baseline.text or "")
+            response, test_url = self._send_payload(point, str(canary_path))
+            if not got_response(response) or not response.text:
+                continue
+            summary["points_tested"] += 1
+            observed_body = str(response.text or "")
+            if canary_marker not in observed_body or canary_marker in baseline_body:
+                continue
+
+            summary["lfi_confirmed"] += 1
+            item["file_read_probe_sent"] = True
+            item["canary_marker_observed"] = True
+            self.context.add_vulnerability(
+                name="Local File Inclusion (Operator Canary Confirmed)",
+                severity="High",
+                description=(
+                    "The application returned the unique marker from an operator-designated canary file. "
+                    "The test did not read operating-system credential files or other arbitrary server files."
+                ),
+                cwe="CWE-98",
+                remediation=(
+                    "Do not pass client-controlled paths to file APIs. Map approved logical identifiers to "
+                    "fixed server-side files and enforce canonical path containment."
+                ),
+                evidence={
+                    "url": test_url,
+                    "method": str(point.get("method", "GET")).upper(),
+                    "parameter": point.get("param"),
+                    "operator_canary_path": str(canary_path),
+                    "canary_marker_observed": True,
+                    "baseline_did_not_contain_marker": True,
+                    "arbitrary_system_file_access_attempted": False,
+                    "directory_traversal_catalog_used": False,
+                },
+                confidence=0.95,
+            )
+
+        self.context.set_shared_data("lfi_adaptive_summary", summary)
+        self.logger.info("Adaptive LFI canary summary: %s", summary)
 
     def _filter_payloads_by_os(self, all_payloads: list, target_os: Optional[str]) -> list:
         """يقلل عدد الطلبات باختيار الحمولات المتوافقة مع الخادم."""

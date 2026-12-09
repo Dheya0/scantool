@@ -1,32 +1,194 @@
 {% extends "base.html" %}
 
+{% block head_extra %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-workspace3">
+<style>
+    /* Keep scan tabs usable even if the Bootstrap CDN script is unavailable. */
+    #scanTabsContent > .tab-pane { display: none; }
+    #scanTabsContent > .tab-pane.show.active { display: block; opacity: 1; }
+</style>
+{% endblock %}
+
 {% block content %}
-<div class="container py-4">
-    {% if current_user.is_authenticated %}
-        <!-- ======================= واجهة المستخدم المسجل (نموذج الفحص) ======================= -->
-        <div class="row justify-content-center">
-            <div class="col-xl-11">
-                <div class="card shadow-lg border-0 rounded-4 overflow-hidden">
-                    <div class="card-header bg-primary bg-gradient py-3">
-                        <h4 class="mb-0 text-white text-center fw-bold">
-                            <i class="bi bi-radar me-2"></i> تهيئة فحص أمني جديد
+{% if current_user.is_authenticated %}
+<div class="chat-workspace" dir="rtl">
+    <aside class="chat-sidebar" aria-label="التنقل الرئيسي">
+        <a class="chat-brand" href="{{ url_for('main.index_route') }}">
+            <span class="chat-brand-mark"><i class="bi bi-shield-lock-fill"></i></span>
+            <span>Ethical Scanner</span>
+        </a>
+
+        <a class="chat-new-session" href="{{ url_for('main.index_route') }}">
+            <i class="bi bi-plus-lg"></i>
+            <span>فحص جديد</span>
+        </a>
+
+        <div class="chat-sidebar-label">مساحة العمل</div>
+        <nav class="chat-side-nav">
+            <a class="chat-side-link active" href="{{ url_for('main.index_route') }}">
+                <i class="bi bi-chat-square-text"></i><span>المحادثة الأمنية</span>
+            </a>
+            <a class="chat-side-link" href="{{ url_for('main.site_profiles_route') }}">
+                <i class="bi bi-diagram-3"></i><span>خرائط وذاكرة المواقع</span>
+            </a>
+            <a class="chat-side-link" href="{{ url_for('main.profile_route') }}">
+                <i class="bi bi-person-gear"></i><span>إعدادات الحساب</span>
+            </a>
+        </nav>
+
+        <div class="chat-sidebar-note">
+            <strong><i class="bi bi-shield-check me-1"></i> فحص مسؤول</strong>
+            <p>تعمل الوحدات ضمن النطاق المصرّح به، مع ضوابط مستقلة للمسارات الحساسة والعمليات التي تغيّر حالة التطبيق.</p>
+        </div>
+
+        <div class="chat-sidebar-user">
+            <span class="chat-user-avatar">{{ (current_user.username or 'U')[:1]|upper }}</span>
+            <div class="chat-user-meta">
+                <strong>{{ current_user.username }}</strong>
+                <span>حساب Ethical Scanner</span>
+            </div>
+            <form action="{{ url_for('main.logout_route') }}" method="POST" class="m-0">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-sm btn-link text-secondary p-1" aria-label="تسجيل الخروج" title="تسجيل الخروج">
+                    <i class="bi bi-box-arrow-left"></i>
+                </button>
+            </form>
+        </div>
+    </aside>
+
+    <section class="chat-main">
+        <header class="chat-topbar">
+            <div class="chat-topbar-title">
+                <i class="bi bi-stars" style="color:#69cbb0"></i>
+                <span>المساعد الأمني</span>
+                <span class="chat-model-pill">ESS Intelligence</span>
+            </div>
+            <div class="chat-topbar-actions">
+                <span class="chat-live-dot"></span>
+                <span>المحرك جاهز لاستقبال طلبك</span>
+            </div>
+        </header>
+
+        <div class="chat-thread">
+            <section class="chat-welcome">
+                <div class="chat-welcome-mark"><i class="bi bi-shield-lock"></i></div>
+                <div class="chat-eyebrow">ETHICAL SECURITY INTELLIGENCE</div>
+                <h1>ما الذي تريد فحصه اليوم؟</h1>
+                <p>أدخل عنوان التطبيق وسأجهّز تقييمًا أمنيًا ضمن النطاق الذي تملك صلاحية اختباره. يمكنك تخصيص الوحدات والقيود قبل بدء التنفيذ.</p>
+                <div class="chat-capabilities" aria-label="قدرات الفحص">
+                    <span class="chat-capability"><i class="bi bi-diagram-3"></i> فهم بنية التطبيق</span>
+                    <span class="chat-capability"><i class="bi bi-braces"></i> تحليل واجهات API</span>
+                    <span class="chat-capability"><i class="bi bi-shield-check"></i> تقييم ضوابط الوصول</span>
+                    <span class="chat-capability"><i class="bi bi-activity"></i> تحليل السلوك</span>
+                </div>
+            </section>
+
+            <section class="chat-history-panel" aria-labelledby="recent-scans-title">
+                <div class="chat-history-heading">
+                    <div>
+                        <span class="chat-history-eyebrow">SCAN WORKSPACE</span>
+                        <h2 id="recent-scans-title">آخر الفحوصات</h2>
+                        <p>تابع التقارير السابقة أو ارجع إلى فحص ما زال قيد التنفيذ.</p>
+                    </div>
+                    <span class="chat-history-count">{{ recent_scans|length }} / 8</span>
+                </div>
+                {% if recent_scans %}
+                    <div class="chat-history-list">
+                        {% for item in recent_scans %}
+                            {% set terminal = item.status in ('completed', 'error', 'aborted') %}
+                            <article class="chat-history-item">
+                                <div class="chat-history-status status-{{ item.status }}"></div>
+                                <div class="chat-history-main">
+                                    <div class="chat-history-target" title="{{ item.target_url }}">{{ item.target_url }}</div>
+                                    <div class="chat-history-meta">
+                                        <span>{{ item.created_at }}</span>
+                                        <span class="chat-history-separator">•</span>
+                                        <span>{{ item.finding_count }} نتيجة مرصودة</span>
+                                        {% if item.duration %}<span class="chat-history-separator">•</span><span>{{ item.duration }}</span>{% endif %}
+                                    </div>
+                                </div>
+                                <div class="chat-history-right">
+                                    <span class="chat-history-status-label status-label-{{ item.status }}">
+                                        {% if item.status == 'completed' %}اكتمل
+                                        {% elif item.status == 'error' %}تعذر الإكمال
+                                        {% elif item.status == 'aborted' %}أُوقف
+                                        {% elif item.status == 'running' or item.status == 'started' %}قيد التنفيذ
+                                        {% elif item.status == 'queued' or item.status == 'deferred' %}في الانتظار
+                                        {% else %}{{ item.status }}{% endif %}
+                                    </span>
+                                    <a class="chat-history-open" href="{% if terminal %}{{ url_for('main.results_route', scan_id=item.scan_id) }}{% else %}{{ url_for('main.scan_progress_route', scan_id=item.scan_id) }}{% endif %}">
+                                        {% if terminal %}عرض التقرير{% else %}متابعة{% endif %}
+                                        <i class="bi bi-arrow-up-left"></i>
+                                    </a>
+                                </div>
+                            </article>
+                        {% endfor %}
+                    </div>
+                {% else %}
+                    <div class="chat-history-empty">
+                        <i class="bi bi-clock-history"></i>
+                        <strong>لا توجد فحوصات محفوظة بعد</strong>
+                        <span>ستظهر هنا الجلسات التي تبدأها، مع حالة التنفيذ وملخص النتائج.</span>
+                    </div>
+                {% endif %}
+            </section>
+
+            <section class="chat-form-panel">
+                <div class="chat-form-intro">
+                    <h2>ابدأ محادثة فحص جديدة</h2>
+                    <span>الطلب سيُرسل إلى محرك الفحص بعد موافقتك</span>
+                </div>
+
+                <div class="card chat-scan-card">
+                    <div class="card-header">
+                        <h4 class="mb-0">
+                            <span><i class="bi bi-radar me-2"></i>جلسة تقييم أمني</span>
+                            <span class="chat-model-pill">جلسة جديدة</span>
                         </h4>
                     </div>
-                    <div class="card-body p-4 p-lg-5">
-                        <form id="scan-form" action="{{ url_for('main.scan_route') }}" method="post" novalidate>
+                    <div class="card-body">
+<form id="scan-form" data-persistence-key="ethical-scanner-options-v1:{{ current_user.id }}" action="{{ url_for('main.scan_route') }}" method="post" novalidate>
 
                             <input type="hidden" name="csrf_token" value="{{ csrf_token_for_form }}">
                             <input type="hidden" name="scan_verification_token" value="{{ scan_verification_token }}">
 
+                            <div class="chat-url-composer mb-3">
+                                <label for="target_url" class="form-label">عنوان الموقع أو التطبيق الذي تريد تقييمه</label>
+                                <div class="chat-url-input-row">
+                                    <span class="input-group-text"><i class="bi bi-link-45deg"></i></span>
+                                    <input type="url" class="form-control" id="target_url" name="target_url" placeholder="https://example.com" required autocomplete="url" inputmode="url">
+                                    <button class="btn btn-outline-light px-3" type="button" id="ai-recon-btn">
+                                        <i class="bi bi-stars me-1"></i> تحليل ذكي
+                                    </button>
+                                </div>
+                                <p class="chat-url-help">ابدأ بعنوان كامل يبدأ بـ http:// أو https://. لا تفحص إلا الأنظمة التي تملكها أو لديك تفويض مكتوب لاختبارها.</p>
+                            </div>
+
+                            <!-- [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص -->
+                            <div class="form-check form-switch chat-consent">
+                                <input class="form-check-input" type="checkbox" role="switch" name="authorization_confirmed" id="authorization_confirmed" required>
+                                <label class="form-check-label small text-muted" for="authorization_confirmed">
+                                    أقرّ بأنني مالك هذا الهدف أو أملك تصريحاً كتابياً ساري المفعول بفحصه أمنياً.
+                                </label>
+                            </div>
+
+                            <div class="chat-submit-row">
+                                <button type="submit" class="btn btn-primary chat-submit-button">
+                                    <i class="bi bi-rocket-takeoff-fill me-2"></i> إطلاق الفحص الشامل
+                                </button>
+                            </div>
+
+
+
                             <!-- تبويبات التحكم -->
                             <ul class="nav nav-pills nav-fill gap-2 p-1 small bg-dark rounded-5 shadow-sm mb-5" id="scanTabs" role="tablist">
                                 <li class="nav-item" role="presentation">
-                                    <button class="nav-link rounded-5 active fw-bold" id="basic-tab" data-bs-toggle="tab" data-bs-target="#basic-panel" type="button" role="tab">
+                                    <button class="nav-link rounded-5 active fw-bold" id="basic-tab" data-bs-toggle="tab" data-bs-target="#basic-panel" aria-controls="basic-panel" aria-selected="true" type="button" role="tab">
                                         <i class="bi bi-sliders me-1"></i> الإعدادات الأساسية
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
-                                    <button class="nav-link rounded-5 fw-bold" id="advanced-tab" data-bs-toggle="tab" data-bs-target="#advanced-panel" type="button" role="tab">
+                                    <button class="nav-link rounded-5 fw-bold" id="advanced-tab" data-bs-toggle="tab" data-bs-target="#advanced-panel" aria-controls="advanced-panel" aria-selected="false" type="button" role="tab">
                                         <i class="bi bi-gear-wide-connected me-1"></i> خيارات متقدمة
                                     </button>
                                 </li>
@@ -35,17 +197,7 @@
                             <div class="tab-content" id="scanTabsContent">
                                 <!-- لوحة الإعدادات الأساسية -->
                                 <div class="tab-pane fade show active" id="basic-panel" role="tabpanel">
-                                    <div class="mb-5 text-center">
-                                        <label for="target_url" class="form-label h5 fw-bold mb-3">رابط الهدف المستهدف (Target URL)</label>
-                                        <div class="input-group input-group-lg shadow-sm mx-auto" style="max-width: 800px;">
-                                            <span class="input-group-text bg-dark border-secondary text-primary"><i class="bi bi-link-45deg"></i></span>
-                                            <input type="url" class="form-control bg-dark border-secondary text-white" id="target_url" name="target_url" placeholder="https://example.com" required>
-                                            <button class="btn btn-primary px-4 fw-bold" type="button" id="ai-recon-btn">
-                                                <i class="bi bi-cpu-fill me-1"></i> تحليل ذكي
-                                            </button>
-                                        </div>
-                                        <div class="form-text mt-2 text-muted">تأكد من كتابة البروتوكول (http/https). استخدم التحليل الذكي لاكتشاف التقنيات تلقائياً.</div>
-                                    </div>
+
 
                                     <!-- نتائج تحليل الذكاء الاصطناعي -->
                                     <div id="ai-recon-result" class="card border-primary mb-5" style="display: none; background-color: rgba(13, 110, 253, 0.05);">
@@ -63,6 +215,9 @@
                                         </div>
                                     </div>
 
+                                    <details class="chat-settings-disclosure">
+                                        <summary><span><i class="bi bi-sliders"></i> وحدات الفحص ونطاق التغطية</span><small>تخصيص الوحدات النشطة والمتخصصة</small></summary>
+                                        <div class="chat-settings-content">
                                     <h5 class="fw-bold mb-4 border-bottom pb-2 text-secondary"><i class="bi bi-stack me-2"></i>وحدات الفحص النشطة</h5>
 
                                     <div class="row g-4 mb-4 text-start">
@@ -75,6 +230,7 @@
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="PortScanningModule" checked><label class="form-check-label">فحص المنافذ</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="DirectoryBruteforceModule" checked><label class="form-check-label">اكتشاف المجلدات</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="APIDiscoveryModule" checked><label class="form-check-label">اكتشاف الـ API</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="ModernAttackSurfaceModule" checked><label class="form-check-label">اكتشاف أسطح التطبيقات الحديثة</label></div>
                                                 </div>
                                             </div>
                                         </div>
@@ -120,7 +276,38 @@
                                             </div>
                                         </div>
                                     </div>
+                                    <div class="row g-4 mt-3">
+                                        <div class="col-md-6">
+                                            <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
+                                                <h6 class="text-info fw-bold mb-2">واجهات التطبيقات والهوية</h6>
+                                                <p class="small text-secondary mb-3">فحوص متخصصة لواجهات API وآليات المصادقة والعميل.</p>
+                                                <div class="vstack gap-2">
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="GraphQLSecurityModule"><label class="form-check-label">GraphQL Security</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="JWTSecurityModule"><label class="form-check-label">JWT Security</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="NoSQLInjectionModule"><label class="form-check-label">NoSQL Injection</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="OpenRedirectModule"><label class="form-check-label">Open Redirect</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="DOMXSSModule"><label class="form-check-label">DOM XSS</label></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
+                                                <h6 class="text-warning fw-bold mb-2">البروتوكولات وسلوك التطبيق</h6>
+                                                <p class="small text-secondary mb-3">اختبارات نشطة إضافية؛ قد تزيد عدد الطلبات ومدة الفحص.</p>
+                                                <div class="vstack gap-2">
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="CachePoisoningModule"><label class="form-check-label">Web Cache Poisoning / Deception</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="RequestSmugglingModule"><label class="form-check-label">HTTP Request Smuggling</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="RaceConditionModule"><label class="form-check-label">Race Condition / TOCTOU</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="ParameterMiningModule"><label class="form-check-label">Hidden Parameter Mining</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="DeepDiscoveryModule"><label class="form-check-label">Deep Asset Discovery</label></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
+
+                                        </div>
+                                    </details>
 
                                 <!-- لوحة الخيارات المتقدمة -->
                                 <div class="tab-pane fade" id="advanced-panel" role="tabpanel">
@@ -147,6 +334,15 @@
                                                     <input type="text" class="form-control bg-black border-secondary" name="scope_domains" placeholder="api.target.com, dev.target.com">
                                                 </div>
                                                 <div class="mb-3">
+                                                    <label class="form-label small">المنافذ المصرح بفحصها (اختياري)</label>
+                                                    <input type="text" class="form-control bg-black border-secondary" name="scope_ports" placeholder="80, 443, 8080">
+                                                    <div class="form-text">لن يتم فحص أي منفذ إضافي ما لم تدرجه صراحة وتفعّل التفويض أدناه.</div>
+                                                    <div class="form-check form-switch mt-2">
+                                                        <input class="form-check-input" type="checkbox" id="authorize_port_scan" name="authorize_port_scan">
+                                                        <label class="form-check-label small" for="authorize_port_scan">أفوّض فحص المنافذ المدرجة أعلاه</label>
+                                                    </div>
+                                                </div>
+                                                <div class="mb-3">
                                                     <label class="form-label small">OAST URL (للثغرات العمياء)</label>
                                                     <input type="text" class="form-control bg-black border-secondary" name="oob_url" placeholder="https://oast.pro">
                                                     <div class="form-text">عنوان خادم interactsh (مثل https://oast.pro) — يُترك فارغاً لتعطيل الكشف الأعمى بأمانة.</div>
@@ -171,8 +367,8 @@
                                             <div class="row g-3">
                                                 <div class="col-md-6">
                                                     <div class="form-check form-switch p-3 border border-secondary rounded-3">
-                                                        <input class="form-check-input ms-0 me-2" type="checkbox" id="dynamic_analysis" name="dynamic_analysis" checked>
-                                                        <label class="form-check-label fw-bold" for="dynamic_analysis">تحليل Selenium الديناميكي (تطبيقات JS)</label>
+                                                        <input class="form-check-input ms-0 me-2" type="checkbox" id="dynamic_analysis" name="dynamic_analysis">
+                                                        <label class="form-check-label fw-bold" for="dynamic_analysis">تحليل Selenium الديناميكي (عرض وقراءة فقط؛ دون نقر أو إرسال)</label>
                                                     </div>
                                                 </div>
                                                 <div class="col-md-6">
@@ -187,25 +383,49 @@
                                 </div>
                             </div>
 
-                            <!-- [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص -->
-                            <div class="form-check form-switch d-flex justify-content-center align-items-center gap-2 mt-4 mb-2">
-                                <input class="form-check-input" type="checkbox" role="switch" name="authorization_confirmed" id="authorization_confirmed" required>
-                                <label class="form-check-label small text-muted" for="authorization_confirmed">
-                                    أقرّ بأنني مالك هذا الهدف أو أملك تصريحاً كتابياً ساري المفعول بفحصه أمنياً.
-                                </label>
+                            <details class="chat-settings-disclosure">
+                                <summary><span><i class="bi bi-database-check"></i> ذاكرة الموقع والضوابط المتقدمة</span><small>حفظ المعرفة، إعادة التحقق، والنطاق</small></summary>
+                                <div class="chat-settings-content">
+                            <input type="hidden" name="site_intelligence_enabled" value="false">
+                            <div class="row g-3 mt-3 mb-3">
+                                <div class="col-12">
+                                    <div class="form-check form-switch p-3 border border-secondary rounded-3">
+                                        <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_intelligence_enabled" id="site_intelligence_enabled" value="true" checked>
+                                        <label class="form-check-label fw-bold" for="site_intelligence_enabled">تفعيل ذاكرة الموقع وخريطة التطبيق</label>
+                                        <div class="form-text">يحفظ بنية التطبيق وتاريخ الاختبارات المنقحة داخل حسابك. عند إيقافه، لا يتم تحميل أو تحديث الذاكرة الدائمة لهذا الفحص.</div>
+                                    </div>
+                                </div>
+                                <div class="col-lg-7">
+                                    <div class="form-check form-switch p-3 border border-secondary rounded-3 h-100">
+                                        <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_force_full_scan" id="site_force_full_scan" value="1">
+                                        <label class="form-check-label fw-bold" for="site_force_full_scan">تجاوز ذاكرة الموقع وتنفيذ فحص كامل</label>
+                                        <div class="form-text">عند تفعيله، لن يستخدم المحرك ذاكرة الوحدات لتخطي الاختبارات الحديثة.</div>
+                                    </div>
+                                </div>
+                                <div class="col-lg-5">
+                                    <label class="form-label small text-secondary" for="site_scan_cache_hours">فترة إعادة التحقق من الاختبارات المحفوظة</label>
+                                    <select class="form-select bg-dark border-secondary text-white" id="site_scan_cache_hours" name="site_scan_cache_hours">
+                                        <option value="6">كل 6 ساعات</option>
+                                        <option value="12">كل 12 ساعة</option>
+                                        <option value="24" selected>كل 24 ساعة (موصى به)</option>
+                                        <option value="48">كل 48 ساعة</option>
+                                        <option value="72">كل 3 أيام</option>
+                                    </select>
+                                </div>
                             </div>
+                                </div>
+                            </details>
 
-                            <div class="d-grid gap-2 mt-3">
-                                <button type="submit" class="btn btn-primary btn-lg py-3 rounded-3 shadow fw-bold border-0 bg-gradient">
-                                    <i class="bi bi-rocket-takeoff-fill me-2"></i> إطلاق الفحص الشامل
-                                </button>
-                            </div>
                         </form>
                     </div>
                 </div>
-            </div>
+            </section>
+            <p class="chat-footnote"><i class="bi bi-lock me-1"></i> لا تبدأ أي عملية فحص قبل تأكيد التفويض. اختبارات المسارات الحرجة تتطلب موافقة منفصلة ونطاقًا دقيقًا.</p>
         </div>
-    {% else %}
+    </section>
+</div>
+{% else %}
+<div class="container py-4">
         <!-- ======================= واجهة الزوار (Landing Page) ======================= -->
         <div class="text-center py-5">
             <div class="row justify-content-center">
@@ -226,12 +446,12 @@
                 </div>
             </div>
         </div>
-    {% endif %}
 </div>
+{% endif %}
 {% endblock %}
 
 {% block page_scripts %}
     {% if current_user.is_authenticated %}
-        <script src="{{ url_for('static', filename='js/index.js') }}" nonce="{{ g.csp_nonce }}"></script>
+        <script src="{{ url_for('static', filename='js/index.js') }}?v=20261209-2" nonce="{{ g.csp_nonce }}"></script>
     {% endif %}
 {% endblock %}

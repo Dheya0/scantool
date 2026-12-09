@@ -1,8 +1,9 @@
 # /scanner/__init__.py
 
+import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from scanner import utils
 import click
@@ -10,6 +11,7 @@ import redis
 from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 from flask import Flask, Blueprint
+from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager
@@ -35,8 +37,10 @@ csrf = CSRFProtect()
 # [فحص 2026-12 — نتيجة M7] يُنشأ كائن Limiter مرة واحدة هنا (وليس None) حتى تعمل
 # مُزخرِفات @limiter.limit في main_routes وapi_routes عند الاستيراد، ثم يُربط
 # بالتطبيق في _initialize_extensions (مع Redis إن توفر وإلا memory).
-limiter = Limiter(key_func=get_remote_address, storage_uri="memory://",
-                  default_limits=["200 per day", "50 per hour"])
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=["200 per day", "50 per hour"],
+)
 
 talisman = Talisman()
 redis_client = None
@@ -58,9 +62,32 @@ def create_app():
     """
     app = Flask(__name__, instance_relative_config=True)
 
+    # Docker Compose binds the web port to loopback and expects a trusted TLS
+    # reverse proxy in production. Trust exactly one proxy hop only when the
+    # operator explicitly enables it; direct clients cannot spoof request scheme.
+    trust_proxy = os.getenv("SCANNER_TRUST_PROXY", "0").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    if trust_proxy:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=1,
+            x_proto=1,
+            x_host=1,
+        )
+
     _load_configuration(app)
     _initialize_extensions(app)
     _register_app_components(app)
+
+    # Render's health checker must not hit the rate-limited homepage.
+    # The endpoint is intentionally lightweight and independent of the
+    # Redis-backed user rate limiter to avoid restarting a healthy instance.
+    @app.get("/healthz")
+    @limiter.exempt
+    def healthz():
+        return "ok", 200, {"Cache-Control": "no-store"}
+
     # [إصلاح 2026-12 — خطأ "no such table: user"] إنشاء الجداول تلقائياً في أول تشغيل
     _ensure_database_tables(app)
     _recover_orphaned_scans(app)
@@ -96,8 +123,12 @@ def _resolve_database_uri(app: Flask) -> str:
     if not raw:
         return default_uri
 
-    if raw.startswith('postgres://'):  # صيغة قديمة يرفضها SQLAlchemy 2.x
-        raw = 'postgresql://' + raw[len('postgres://'):]
+    # Render provides postgres:// URLs; select psycopg v3 explicitly because
+    # requirements install psycopg[binary], not the legacy psycopg2 driver.
+    if raw.startswith('postgres://'):
+        raw = 'postgresql+psycopg://' + raw[len('postgres://'):]
+    elif raw.startswith('postgresql://'):
+        raw = 'postgresql+psycopg://' + raw[len('postgresql://'):]
 
     try:
         # تحليل نحوي + قابلية تحميل المحرك (dialect): روابط مثل file:/... تعبر
@@ -115,9 +146,23 @@ def _load_configuration(app: Flask):
     os.makedirs(app.instance_path, exist_ok=True)  # Ensure instance folder exists
 
     is_production = os.getenv('FLASK_ENV') == 'production'
+    configured_secret = (os.getenv('FLASK_SECRET_KEY') or '').strip()
+    development_secret = 'a-super-secret-key-for-development'
+
+    if is_production:
+        if (
+            not configured_secret
+            or configured_secret == development_secret
+            or configured_secret.lower().startswith(("change-me", "replace-with", "your-secret"))
+            or len(configured_secret) < 32
+        ):
+            raise RuntimeError(
+                "Production startup refused: FLASK_SECRET_KEY must be a unique random value "
+                "of at least 32 characters. Generate one with secrets.token_urlsafe(48)."
+            )
 
     app.config.from_mapping(
-        SECRET_KEY=os.getenv('FLASK_SECRET_KEY', 'a-super-secret-key-for-development'),
+        SECRET_KEY=configured_secret or development_secret,
         SQLALCHEMY_DATABASE_URI=_resolve_database_uri(app),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         TEMPLATES_AUTO_RELOAD=not is_production,
@@ -152,13 +197,22 @@ def _initialize_extensions(app: Flask):
     _configure_login_manager()
     _connect_to_redis(app)
 
-    # [فحص 2026-12 — نتيجة M7] ربط الـ Limiter المشترك (مع Redis إن كان متاحاً)
-    if redis_client:
-        limiter.init_app(app, storage_uri=os.getenv('REDIS_URL'))
-    else:
-        limiter.init_app(app)
+    # Flask-Limiter reads storage from Flask config during init_app();
+    # storage_uri is a Limiter constructor argument, not an init_app argument.
+    # Configure it before initialization so each app instance gets its own
+    # Redis-backed storage without changing the shared decorator object.
+    app.config["RATELIMIT_STORAGE_URI"] = (
+        os.getenv("REDIS_URL") if redis_client else "memory://"
+    )
+    limiter.init_app(app)
 
     is_production = os.getenv('FLASK_ENV') == 'production'
+    force_https_setting = os.getenv("SCANNER_FORCE_HTTPS")
+    force_https = (
+        is_production
+        if force_https_setting is None
+        else force_https_setting.strip().lower() in {"1", "true", "yes", "on"}
+    )
 
     # تحديث سياسة أمان المحتوى (CSP) لتتوافق مع متطلبات الواجهة الحديثة
     csp = {
@@ -184,7 +238,7 @@ def _initialize_extensions(app: Flask):
 
     talisman.init_app(
         app,
-        force_https=is_production,
+        force_https=force_https,
         content_security_policy=csp,
         permissions_policy={},
         # في بيئة التطوير، قد لا نحتاج إلى فرض Nonce صارم لتسهيل العمل
@@ -305,18 +359,123 @@ def _ensure_database_tables(app: Flask):
 
 
 def _recover_orphaned_scans(app: Flask):
+    """Reconcile scan rows with durable RQ jobs on web-process startup.
+
+    Worker processes must never mark queued/running jobs as orphaned. The web
+    process also fails closed: when Redis is unavailable it does not rewrite
+    scan states because it cannot prove that the durable job is absent.
     """
-    [فحص 2026-12 — نتيجة H9] عند بدء التشغيل: أي فحص عالق في running/queued من
-    تشغيل سابق (خيط مات / إعادة تشغيل) يُعلَّم 'error' حتى لا تبقى سجلات وهمية —
-    والنتائج الوسيطة المحفوظة تدريجياً تبقى متاحة في صفحة التقرير.
-    """
+    recovery_stats = {
+        "status": "starting",
+        "candidate_count": 0,
+        "recovered": 0,
+        "inspection_errors": 0,
+    }
+    app.extensions["scan_recovery"] = recovery_stats
+
+    role = os.getenv("SCANNER_ROLE", "web").strip().lower()
+    if role == "worker":
+        recovery_stats.update({"status": "skipped", "reason": "worker_role"})
+        return 0
+    if redis_client is None:
+        recovery_stats.update({"status": "skipped", "reason": "redis_unavailable"})
+        app.logger.warning("Scan recovery skipped: Redis is unavailable; job ownership cannot be verified.")
+        return 0
+
     try:
+        from .queueing import get_scan_queue, payload_key, rq_status_value
+
+        queue = get_scan_queue()
         with app.app_context():
             from .models import Scan
-            affected = db.session.query(Scan).filter(Scan.status.in_(['running', 'queued'])).update(
-                {"status": "error"})
-            if affected:
+
+            candidates = db.session.query(Scan).filter(
+                Scan.status.in_(["queued", "running"])
+            ).all()
+            recovered = 0
+            recovered_ids = []
+            candidate_count = len(candidates)
+            recovery_stats["candidate_count"] = candidate_count
+            active_statuses = {"queued", "started", "deferred", "scheduled"}
+
+            for scan in candidates:
+                job = queue.fetch_job(scan.id)
+                job_status = None
+                if job is not None:
+                    try:
+                        job_status = rq_status_value(job.get_status(refresh=True))
+                    except Exception:
+                        # Unknown is not the same as missing. Preserve the row
+                        # and encrypted payload until RQ can be inspected again.
+                        recovery_stats["inspection_errors"] += 1
+                        app.logger.exception("Unable to inspect RQ job for scan %s", scan.id)
+                        continue
+
+                if job_status in active_statuses:
+                    continue
+
+                # No RQ job, a failed/stopped job, or a finished job whose scan
+                # row was never finalized means the row is stale.
+                scan.status = "error"
+                recovery_reason = "No active durable worker job was found at startup."
+                try:
+                    results = json.loads(scan.results or "{}")
+                    if not isinstance(results, dict):
+                        results = {}
+                except (json.JSONDecodeError, TypeError):
+                    results = {}
+
+                results.setdefault("scan_id", scan.id)
+                results.setdefault("target", scan.target_url)
+                results.setdefault("scan_time", datetime.now(timezone.utc).isoformat())
+                results.setdefault("vulnerabilities", [])
+                results.setdefault("risk_score", 0)
+                stats = results.get("scan_stats")
+                if not isinstance(stats, dict):
+                    stats = {}
+                stats["status"] = "error"
+                stats["recovery_reason"] = recovery_reason
+                results["scan_stats"] = stats
+                scan.results = json.dumps(results, ensure_ascii=False)
+                redis_client.hset(f"scan:{scan.id}", mapping={
+                    "status": "error",
+                    "phase": "Recovered After Worker Interruption",
+                })
+                redis_client.rpush(
+                    f"scan_log:{scan.id}",
+                    "[RECOVERY] No active durable worker job was found; scan marked as error."
+                )
+                redis_client.ltrim(f"scan_log:{scan.id}", -200, -1)
+                recovered += 1
+                recovered_ids.append(scan.id)
+
+            if recovered:
                 db.session.commit()
-                app.logger.warning(f"Startup recovery: marked {affected} orphaned scan(s) as 'error'.")
-    except Exception as e:
-        app.logger.debug(f"Orphan scan recovery skipped: {e}")
+                # Remove encrypted credentials for jobs that no longer have an
+                # active durable worker. Result snapshots remain in PostgreSQL.
+                redis_client.delete(*(payload_key(scan_id) for scan_id in recovered_ids))
+                app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
+            recovery_stats.update({
+                "status": "partial" if recovery_stats["inspection_errors"] else "completed",
+                "candidate_count": candidate_count,
+                "recovered": recovered,
+            })
+            app.logger.info(
+                "Startup scan recovery inspected %s queued/running row(s); recovered %s orphan(s).",
+                candidate_count,
+                recovered,
+            )
+            return recovered
+    except Exception as exc:
+        recovery_stats.update({
+            "status": "error",
+            "error_type": type(exc).__name__,
+            "error_name": getattr(exc, "name", None),
+        })
+        app.logger.exception("Durable scan recovery failed: %s", exc)
+        try:
+            with app.app_context():
+                db.session.rollback()
+        except Exception:
+            pass
+        return 0

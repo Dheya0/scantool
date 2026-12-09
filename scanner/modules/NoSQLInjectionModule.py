@@ -1,12 +1,16 @@
 # /scanner/modules/NoSQLInjectionModule.py
 
 import re
+import json
+import uuid
+from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class NoSQLInjectionModule(ScannerModule):
@@ -36,11 +40,14 @@ class NoSQLInjectionModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = min(12, int(self.context.options.get('thread_count', 10)))
+        self.max_workers = min(12, int(getattr(self.context, "options", {}).get('thread_count', 10)))
         self.length_ratio = 0.05
 
     def run(self):
         self.logger.info("Starting NoSQL Injection module...")
+        if is_safe_assessment(getattr(self.context, "options", {})):
+            self._run_adaptive_type_checks()
+            return
 
         payloads = self.context.payloads.get('nosql', [])
         if not payloads:
@@ -62,6 +69,193 @@ class NoSQLInjectionModule(ScannerModule):
                     self.logger.error(f"NoSQL test error: {e}")
 
         self.logger.info("NoSQL module finished.")
+
+
+    @staticmethod
+    def _is_read_only_query_point(point):
+        method = str(point.get("method", "get")).lower()
+        if method == "get":
+            return True
+        if method != "post":
+            return False
+        path = urlparse(str(point.get("url", ""))).path.lower()
+        return bool(re.search(
+            r"/(?:graphql|search|query|filter|lookup|preview|validate|calculate)(?:/|$)",
+            path,
+        ))
+
+    def _send_structured_probe(self, point, value):
+        """Send a JSON-shaped value only to a query-style endpoint."""
+        method = str(point.get("method", "get")).lower()
+        location = str(point.get("input_location", "query")).lower()
+        context = point.get("context", {}) or {}
+        if method == "get":
+            return self._send_payload(point, json.dumps(value, separators=(",", ":")))
+        if method != "post" or location != "body" or not self._is_read_only_query_point(point):
+            return None, str(point.get("url", ""))
+
+        body_kind = str(point.get("body_kind", "form")).lower()
+        if body_kind != "json":
+            return None, str(point.get("url", ""))
+
+        body = deepcopy(context.get("body_template", {}))
+        json_path = context.get("json_path") or [point.get("param")]
+        cursor = body
+        try:
+            for key in json_path[:-1]:
+                cursor = cursor[key]
+            cursor[json_path[-1]] = value
+        except (KeyError, TypeError, IndexError):
+            return None, str(point.get("url", ""))
+
+        response = self.context.make_request(
+            "post",
+            point["url"],
+            json=body,
+            headers={"Content-Type": context.get("body_content_type") or "application/json"},
+            assessment_read_only=True,
+        )
+        return response, point["url"]
+
+    def _run_adaptive_type_checks(self):
+        """Compare scalar and structured input handling without changing query semantics."""
+        candidates = []
+        for point in self._collect_injection_points():
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
+                continue
+            method = str(point.get("method", "get")).lower()
+            location = str(point.get("input_location", "query")).lower()
+            if method not in {"get", "post"} or location not in {"query", "body"}:
+                continue
+            if method == "post" and not self._is_read_only_query_point(point):
+                continue
+            name = str(point.get("param", ""))
+            field = (point.get("context", {}) or {}).get("field", {})
+            schema_type = (
+                str(field.get("type", "")).lower() if isinstance(field, dict) else ""
+            )
+            name_hint = bool(re.search(
+                r"(?i)filter|query|where|criteria|selector|condition|sort|order|aggregate|pipeline|projection",
+                name,
+            ))
+            if name_hint or schema_type in {"object", "array", "json"}:
+                if method == "post":
+                    point.setdefault("context", {})["assessment_read_only"] = True
+                candidates.append(point)
+
+        summary = {
+            "mode": "adaptive_type_differential",
+            "points_discovered": len(candidates),
+            "points_tested": 0,
+            "structured_values_tested": 0,
+            "parser_differential_candidates": 0,
+            "operator_injection_attempted": False,
+            "javascript_expression_attempted": False,
+            "data_extraction_attempted": False,
+            "state_change_attempted": False,
+        }
+        findings = []
+        seen = set()
+
+        for point in candidates[:30]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            key = (
+                str(point.get("url", "")),
+                str(point.get("method", "GET")).upper(),
+                str(point.get("param", "")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+
+            baseline_value = self._baseline_value(point)
+            baseline, _ = self._send_payload(point, baseline_value)
+            if not got_response(baseline):
+                continue
+            summary["points_tested"] += 1
+            baseline_body = str(baseline.text or "")[:12000]
+            baseline_errors = [
+                pattern.pattern for pattern in self.MONGO_ERROR_PATTERNS
+                if pattern.search(baseline_body)
+            ]
+
+            marker = "esscan" + uuid.uuid4().hex[:12]
+            probes = [
+                ({"esscan_probe": marker}, "object_shape"),
+                ([marker], "array_shape"),
+                (None, "null_shape"),
+            ]
+            for structured, shape in probes:
+                if self.context.remaining_scan_seconds <= 0:
+                    break
+                response, test_url = self._send_structured_probe(point, structured)
+                if not got_response(response):
+                    continue
+                summary["structured_values_tested"] += 1
+                body = str(response.text or "")[:12000]
+                new_errors = [
+                    pattern.pattern for pattern in self.MONGO_ERROR_PATTERNS
+                    if pattern.search(body) and pattern.pattern not in baseline_errors
+                ]
+                status_changed = response.status_code != baseline.status_code
+                content_type_base = str(
+                    getattr(baseline, "headers", {}).get("Content-Type", "")
+                ).split(";", 1)[0].lower()
+                content_type_probe = str(
+                    getattr(response, "headers", {}).get("Content-Type", "")
+                ).split(";", 1)[0].lower()
+                content_type_changed = bool(
+                    content_type_base and content_type_probe
+                    and content_type_base != content_type_probe
+                )
+
+                # Report parser errors as a higher-quality candidate. General
+                # response deltas remain low-confidence observations only.
+                if new_errors or status_changed or content_type_changed:
+                    summary["parser_differential_candidates"] += 1
+                    evidence = {
+                        "url": test_url,
+                        "method": str(point.get("method", "GET")).upper(),
+                        "parameter": point.get("param"),
+                        "input_location": point.get("input_location", "query"),
+                        "structured_shape": shape,
+                        "baseline_status": baseline.status_code,
+                        "probe_status": response.status_code,
+                        "baseline_content_type": content_type_base,
+                        "probe_content_type": content_type_probe,
+                        "new_database_error_signatures": new_errors[:3],
+                        "unique_marker_present_in_response": marker in body,
+                        "operator_injection_attempted": False,
+                        "data_extraction_attempted": False,
+                        "state_change_attempted": False,
+                    }
+                    finding = {
+                        "name": (
+                            "NoSQL Query Parser Differential Candidate"
+                            if new_errors else "Structured Query Input Differential Candidate"
+                        ),
+                        "severity": "Info",
+                        "description": (
+                            "A type-shape change produced a response characteristic absent from the baseline. "
+                            "This can reveal a structured query parser or input-coercion boundary, but does not "
+                            "prove operator injection or unauthorized data access."
+                        ),
+                        "cwe": "CWE-943",
+                        "remediation": (
+                            "Enforce typed request schemas and allowlisted query fields. Avoid accepting raw "
+                            "client-supplied query objects; map approved filters to server-defined query operators."
+                        ),
+                        "evidence": evidence,
+                        "confidence": 0.55 if new_errors else 0.35,
+                    }
+                    findings.append(finding)
+                    break
+
+        for finding in findings:
+            self.context.add_vulnerability(**finding)
+        self.context.set_shared_data("nosql_adaptive_summary", summary)
+        self.logger.info("Adaptive NoSQL type differential summary: %s", summary)
 
     def _test_point(self, point: Dict[str, Any], payloads: List[Dict]):
         base_resp, _ = self._send_payload(point, self._baseline_value(point) or 'test')

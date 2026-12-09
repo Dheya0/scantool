@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 # --- 2. Third-Party Imports ---
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from flask import current_app, render_template, url_for
 from flask_mail import Message
@@ -196,7 +196,147 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
     except (ValueError, TypeError):
         raise ValueError("Numeric settings (threads, depth, timeout) must be valid numbers.")
 
+    # Per-scan resource limits are client-lowerable but never client-expandable.
+    try:
+        hard_network_ops = min(
+            max(int(os.getenv("SCAN_HARD_MAX_NETWORK_OPERATIONS", "5000")), 100),
+            10000,
+        )
+        hard_duration = min(
+            max(int(os.getenv("SCAN_HARD_MAX_DURATION_SECONDS", "5400")), 60),
+            86100,
+        )
+        default_network_ops = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_NETWORK_OPERATIONS", "2000")), 1),
+            hard_network_ops,
+        )
+        default_duration = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_DURATION_SECONDS", "3600")), 60),
+            hard_duration,
+        )
+        options['max_network_operations'] = min(
+            max(int(form_data.get('max_network_operations', default_network_ops)), 1),
+            hard_network_ops,
+        )
+        options['max_duration_seconds'] = min(
+            max(int(form_data.get('max_duration_seconds', default_duration)), 60),
+            hard_duration,
+        )
+    except (ValueError, TypeError):
+        raise ValueError("Resource budgets must be valid integer values.")
+
+    # Per-job process resource ceilings. The UI/API can lower the budget,
+    # but the operator's hard ceiling always wins.
+    try:
+        hard_cpu_seconds = min(
+            max(int(os.getenv("SCAN_HARD_MAX_CPU_SECONDS", "900")), 1),
+            24 * 60 * 60,
+        )
+        hard_memory_mb = min(
+            max(int(os.getenv("SCAN_HARD_MAX_MEMORY_MB", "1024")), 64),
+            16 * 1024,
+        )
+        default_cpu_seconds = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_CPU_SECONDS", "600")), 1),
+            hard_cpu_seconds,
+        )
+        default_memory_mb = min(
+            max(int(os.getenv("SCAN_DEFAULT_MAX_MEMORY_MB", "512")), 64),
+            hard_memory_mb,
+        )
+        options['max_cpu_seconds'] = min(
+            max(int(form_data.get('max_cpu_seconds', default_cpu_seconds)), 1),
+            hard_cpu_seconds,
+        )
+        options['max_memory_mb'] = min(
+            max(int(form_data.get('max_memory_mb', default_memory_mb)), 64),
+            hard_memory_mb,
+        )
+    except (ValueError, TypeError):
+        raise ValueError("CPU and memory resource budgets must be valid integer values.")
+
     options['scope_domains'] = form_data.get('scope_domains', '').strip()
+
+    raw_scope_paths = form_data.get('scope_paths', [])
+    if isinstance(raw_scope_paths, str):
+        raw_scope_paths = [item.strip() for item in raw_scope_paths.splitlines() if item.strip()]
+    if not isinstance(raw_scope_paths, (list, tuple, set)):
+        raise ValueError("scope_paths must be a list of exact absolute URL paths.")
+    scope_paths = set()
+    for raw_path in raw_scope_paths:
+        path = str(raw_path or "").strip()
+        decoded_path = unquote(path)
+        if (
+            not path.startswith("/")
+            or len(path) > 2048
+            or "?" in path
+            or "#" in path
+            or "\\" in path
+            or any(part in {".", ".."} for part in decoded_path.split("/"))
+            or "\\" in decoded_path
+        ):
+            raise ValueError("Every scope_paths entry must be a safe exact absolute URL path.")
+        scope_paths.add(path)
+    if len(scope_paths) > 10:
+        raise ValueError("A maximum of 10 exact paths may be authorized for a targeted assessment.")
+    options["scope_paths"] = sorted(scope_paths)
+
+    # Persistent site intelligence is enabled by default. The cache never
+    # substitutes for a changed-surface scan and has a bounded revalidation TTL.
+    get_site_values = getattr(form_data, "getlist", None)
+    if callable(get_site_values):
+        site_values = get_site_values("site_intelligence_enabled")
+    else:
+        raw_value = form_data.get("site_intelligence_enabled", True)
+        site_values = raw_value if isinstance(raw_value, (list, tuple)) else [raw_value]
+    if not site_values:
+        options["site_intelligence_enabled"] = True
+    else:
+        truthy_site_values = {"1", "true", "yes", "on"}
+        options["site_intelligence_enabled"] = any(
+            (value is True) or str(value).strip().lower() in truthy_site_values
+            for value in site_values
+        )
+    raw_force_full = form_data.get("site_force_full_scan", False)
+    options["site_force_full_scan"] = str(raw_force_full).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    try:
+        options["site_scan_cache_hours"] = max(
+            1, min(int(form_data.get("site_scan_cache_hours", 24)), 168)
+        )
+    except (TypeError, ValueError):
+        raise ValueError("site_scan_cache_hours must be an integer between 1 and 168.")
+
+    # Port scanning is a separate, explicit authorization. Merely selecting the
+    # module must never expand the network scope to a default port list.
+    raw_scope_ports = form_data.get('scope_ports', '')
+    if isinstance(raw_scope_ports, (list, tuple, set)):
+        port_tokens = list(raw_scope_ports)
+    else:
+        port_tokens = str(raw_scope_ports or '').replace(';', ',').split(',')
+    scope_ports = set()
+    for token in port_tokens:
+        token = str(token).strip()
+        if not token:
+            continue
+        try:
+            port = int(token)
+        except (TypeError, ValueError):
+            raise ValueError("scope_ports must contain comma-separated integer port numbers.")
+        if not 1 <= port <= 65535:
+            raise ValueError("Every scope port must be between 1 and 65535.")
+        scope_ports.add(port)
+    if len(scope_ports) > 64:
+        raise ValueError("A maximum of 64 explicitly authorized scan ports is allowed.")
+
+    raw_port_scan_auth = form_data.get('authorize_port_scan') or form_data.get('port_scan_authorized')
+    port_scan_auth = str(raw_port_scan_auth or '').strip().lower() not in ('', '0', 'false', 'off', 'no', 'none')
+    if port_scan_auth and not scope_ports:
+        raise ValueError("List the authorized ports before enabling port scanning.")
+    options['scope_ports'] = sorted(scope_ports)
+    options['port_scan_authorized'] = bool(port_scan_auth and scope_ports)
+
     # [فحص 2026-12] OOB: من النموذج أو من OOB_URL في البيئة — عنوان خادم interactsh
     options['oob_url'] = (form_data.get('oob_url') or os.getenv('OOB_URL') or '').strip()
 
@@ -217,7 +357,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         options['modules'] = [v for k, v in form_data.items() if k == 'modules[]']
     if not options['modules']:
         # Set default modules if none selected
-        options['modules'] = ['FingerprintModule', 'SecurityHeadersModule', 'SQLInjectionModuleV5']
+        options['modules'] = ['FingerprintModule', 'SecurityHeadersModule', 'SQLInjectionModuleV5', 'ModernAttackSurfaceModule']
 
     options['dynamic_analysis'] = 'on' if form_data.get('dynamic_analysis') else 'off'
     options['ai_enhanced_scan'] = 'on' if form_data.get('ai_enhanced_scan') else 'off'
@@ -260,24 +400,42 @@ def send_confirmation_email(user_email: str):
         logger.error(f"Failed to send confirmation email to {user_email}: {e}", exc_info=True)
 
 
-def send_password_reset_email(user_email: str):
-    """Sends a password reset email."""
+def send_password_reset_email(user_email: str) -> bool:
+    """Send a password-reset link only through a configured mailbox channel."""
     from . import mail
     from .models import User
-    user = User.query.filter_by(email=user_email).first()
-    if not user: return
 
-    token = generate_token(user_email, salt='password-reset-salt')
-    reset_url = url_for('main.reset_password_route', token=token, _external=True)
-    html = render_template('email/reset_password.html', reset_url=reset_url, user=user)
-    msg = Message('Password Reset Request - Ethical Scanner',
-                  sender=current_app.config['MAIL_USERNAME'],
-                  recipients=[user_email],
-                  html=html)
+    if hasattr(user_email, "email"):
+        user_email = user_email.email
+    user_email = str(user_email or "").strip().lower()
+    if not user_email:
+        return False
+
+    required_mail_settings = ("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")
+    if not all(current_app.config.get(key) for key in required_mail_settings):
+        logger.warning("Password reset email is unavailable because SMTP is not configured.")
+        return False
+
     try:
+        user = User.query.filter_by(email=user_email).first()
+        if not user:
+            return False
+
+        token = generate_token(user_email, salt="password-reset-salt")
+        reset_url = url_for("main.reset_password_route", token=token, _external=True)
+        html = render_template("email/reset_password.html", reset_url=reset_url, user=user)
+        sender = current_app.config.get("MAIL_DEFAULT_SENDER") or current_app.config.get("MAIL_USERNAME")
+        msg = Message(
+            "Password Reset Request - Ethical Scanner",
+            sender=sender,
+            recipients=[user_email],
+            html=html,
+        )
         mail.send(msg)
-    except Exception as e:
-        logger.error(f"Failed to send password reset email to {user.email}: {e}", exc_info=True)
+        return True
+    except Exception:
+        logger.exception("Failed to send password reset email.")
+        return False
 
 
 # ========================================================================

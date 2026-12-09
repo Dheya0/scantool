@@ -25,19 +25,20 @@ class PortScanningModule(ScannerModule):
         # [إصلاح 1] الحصول على المهلة الزمنية من إعدادات السياق بأمان
         self.timeout = float(self.context.options.get('port_scan_timeout', 1.5))
 
-        # [إصلاح 4] توسيع قائمة المنافذ لتشمل قواعد البيانات والخدمات الشائعة
-        self.ports_to_scan = [
-            21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445,
-            465, 587, 993, 995, 1433, 1521, 3306, 3389, 5432, 5900,
-            6379, 8000, 8008, 8080, 8443, 8888, 9000, 9200, 27017, 27018
-        ]
+        # Port scanning is disabled unless the operator explicitly authorizes
+        # a concrete list of ports in the scan scope.
+        self.ports_to_scan = list(self.context.port_scan_ports)
 
     async def _scan_port_async(self, target_ip: str, port: int) -> int | None:
         """Coroutine يفحص منفذًا واحدًا ويرجع رقمه إذا كان مفتوحًا."""
+        if not self.context.consume_network_operation("port_scan_tcp"):
+            return None
         try:
+            remaining = self.context.remaining_scan_seconds
+            connect_timeout = max(0.05, min(self.timeout, remaining))
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(target_ip, port),
-                timeout=self.timeout
+                timeout=connect_timeout
             )
             writer.close()
             await writer.wait_closed()
@@ -49,16 +50,19 @@ class PortScanningModule(ScannerModule):
             self.logger.debug(f"Unexpected error scanning port {port}: {e}")
             return None
 
-    async def _run_async_scan(self, target_ip: str) -> List[int]:
-        """يُنشئ ويدير جميع مهام فحص المنافذ بالتوازي."""
+    async def _run_async_scan(self, target_ip: str, authorized_ports: List[int]) -> List[int]:
+        """Scan only ports that were individually authorized by NetworkScopePolicy."""
         self.logger.info(
-            f"Asynchronously scanning {len(self.ports_to_scan)} ports on {target_ip} (Timeout: {self.timeout}s)...")
+            "Asynchronously scanning %s explicitly authorized ports on %s (Timeout: %ss)...",
+            len(authorized_ports), target_ip, self.timeout
+        )
 
-        tasks = [self._scan_port_async(target_ip, port) for port in self.ports_to_scan]
+        tasks = [
+            self._scan_port_async(target_ip, port)
+            for port in authorized_ports
+        ]
         results = await asyncio.gather(*tasks)
-
-        open_ports = [port for port in results if port is not None]
-        return open_ports
+        return [port for port in results if port is not None]
 
     def _execute_async_safely(self, coro):
         """
@@ -91,25 +95,51 @@ class PortScanningModule(ScannerModule):
 
     def run(self):
         """نقطة الدخول الرئيسية للوحدة."""
-        self.logger.info("Starting Port Scanning module...")
-        self.context.update_progress("Scanning for open network ports...", -1)
+        self.logger.info("Starting explicitly authorized port scan...")
+        self.context.update_progress("Checking explicitly authorized ports...", -1)
 
-        try:
-            # [فحص 2026-12 — نتيجة C13] استخراج المضيف فقط: domain كان netloc شاملاً
-            # المنفذ ('127.0.0.1:8080') فيفشل gethostbyname دائماً لأي هدف بمنفذ صريح.
-            host = (urlparse(self.context.target_url).hostname or self.context.domain).lower()
-            target_ip = socket.gethostbyname(host)
-        except socket.gaierror:
-            self.logger.error(f"Cannot resolve hostname for '{self.context.domain}'. Port scanning aborted.")
+        if not self.ports_to_scan:
+            self.logger.info(
+                "Port scanning skipped: explicitly authorize port scanning and list approved ports."
+            )
             return
 
-        # [إصلاح 3] استخدام الدالة الآمنة لتشغيل الكود غير المتزامن
-        open_ports = self._execute_async_safely(self._run_async_scan(target_ip))
+        parsed = urlparse(self.context.target_url)
+        host = (parsed.hostname or '').lower()
+        scheme = parsed.scheme.lower()
+        target_port = parsed.port or (443 if scheme == 'https' else 80)
+
+        # Authorize every (host, port) pair through the same policy before
+        # opening any socket. The actual TCP connection uses the returned
+        # numeric IP, so asyncio cannot perform a second DNS lookup.
+        approved_ports_by_ip = {}
+        for port in self.ports_to_scan:
+            try:
+                endpoint = self.context.resolve_outbound_endpoint(
+                    host, port, scheme, "port_scan"
+                )
+            except Exception as exc:
+                self.logger.warning("Port %s blocked by scope policy: %s", port, exc)
+                continue
+            for approved_ip in endpoint.addresses:
+                approved_ports_by_ip.setdefault(approved_ip, set()).add(port)
+
+        if not approved_ports_by_ip:
+            self.logger.warning("No explicitly authorized host/port pairs passed the scope policy.")
+            return
+
+        open_ports = []
+        scanned_addresses = sorted(approved_ports_by_ip)
+        for target_ip, approved_ports in approved_ports_by_ip.items():
+            open_ports.extend(
+                self._execute_async_safely(
+                    self._run_async_scan(target_ip, sorted(approved_ports))
+                )
+            )
+
+        open_ports = sorted(set(open_ports))
 
         if open_ports:
-            open_ports.sort()
-
-            # [إصلاح 5] تحديث السياق المشترك ليراه الجميع
             techs = self.context.get_shared_data('technologies', {})
             techs['open_ports'] = open_ports
             self.context.set_shared_data('technologies', techs)
@@ -117,15 +147,26 @@ class PortScanningModule(ScannerModule):
             self.context.add_vulnerability(
                 name="Network Ports Exposed",
                 severity="Info",
-                description=f"The host has common network ports open. Open ports expose services to the internet, significantly increasing the attack surface if these services are vulnerable or misconfigured.",
+                description=(
+                    "The host has explicitly authorized network ports open. Review whether "
+                    "each exposed service is required and appropriately restricted."
+                ),
                 cwe="CWE-200",
-                remediation="Apply the principle of least privilege. Review all open ports and use a firewall to close or restrict access to any port that is not strictly required for public application functionality.",
+                remediation=(
+                    "Apply least privilege. Restrict or close any port that is not required "
+                    "for the approved application or service."
+                ),
                 evidence={
                     'host': host,
-                    'resolved_ip': target_ip,
+                    'resolved_ips': scanned_addresses,
+                    'ports_authorized': self.ports_to_scan,
                     'open_ports_discovered': open_ports
                 }
             )
-            self.logger.info(f"Port scanning completed. Found open ports: {open_ports}")
+            self.logger.info(
+                f"Port scanning completed. Found open ports: {open_ports} across {scanned_addresses}"
+            )
         else:
-            self.logger.info(f"Port scanning completed. No common open ports found on {target_ip}.")
+            self.logger.info(
+                f"Port scanning completed. No approved open ports found on {scanned_addresses}."
+            )

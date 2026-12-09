@@ -5,15 +5,15 @@
 غير مسجلة أبداً (تعارض بادئة /api/1 مقابل /api/v1 + Limiter محلي غير مربوط).
 """
 
-import threading
 import uuid
 import json
 
 from flask import request, jsonify, current_app, url_for
 
 from . import db, redis_client, limiter, api_bp
-from .models import Scan, User
-from .scanner_core import EthicalSecurityScannerV7
+from .models import Scan, User, SiteProfile
+from .site_intelligence import get_site_profile_for_owner
+from .queueing import enqueue_scan, reconcile_scan_state, cancel_queued_scan, ScanQueueError
 from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
 
@@ -32,52 +32,50 @@ def create_scan(user):
     if not redis_client:
         return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
 
-    # Validate scanner options (يشمل إلزامية تأكيد التفويض ومنع الأهداف الداخلية)
-    options = data.get('options', {})
+    # The API contract keeps target_url at the top level; authorization is an
+    # explicit caller assertion, never inferred from API-key authentication.
+    options_input = data.get('options') or {}
+    if not isinstance(options_input, dict):
+        return jsonify({'code': 'INVALID_OPTIONS', 'message': '"options" must be an object.'}), 400
+    options_input = dict(options_input)
+    options_input['target_url'] = target_url
+    if 'authorization' not in options_input and 'authorization' in data:
+        options_input['authorization'] = data.get('authorization')
+
     try:
-        options = validate_scan_options(options)
-    except ValueError as e:
-        return jsonify({'code': 'INVALID_OPTIONS', 'message': str(e)}), 400
+        options = validate_scan_options(options_input)
+    except ValueError as exc:
+        return jsonify({'code': 'INVALID_OPTIONS', 'message': str(exc)}), 400
 
     scan_id = str(uuid.uuid4())
-    secure_token = uuid.uuid4().hex  # Optional extra token for Redis access
-
     try:
         new_scan = Scan(id=scan_id, target_url=target_url, user_id=user.id, status='queued')
         db.session.add(new_scan)
         db.session.commit()
 
-        scanner = EthicalSecurityScannerV7(current_app._get_current_object(), target_url, scan_id, options)
-
-        # Redis: Initialize scan data safely
-        try:
-            pipe = redis_client.pipeline()
-            pipe.hset(f"scan:{scan_id}", mapping={
-                "status": "queued",
-                "progress": 0,
-                "target_url": target_url,
-                "owner": user.username,
-                "token": secure_token,
-                "phase": "Initialization"
-            })
-            pipe.expire(f"scan:{scan_id}", 60*60*24)  # 24h expiration
-            pipe.execute()
-        except Exception as e:
-            current_app.logger.error(f"Redis write failed for scan {scan_id}: {e}")
-            return jsonify({'code': 'QUEUE_ERROR', 'message': 'Failed to enqueue scan.'}), 500
-
-        thread = threading.Thread(target=scanner.start, name=f"ScannerAPI-{scan_id[:6]}")
-        thread.daemon = True
-        thread.start()
+        enqueue_scan(scan_id, target_url, str(user.id), options)
 
         return jsonify({
-            'message': 'Scan initiated successfully.',
+            'message': 'Scan accepted by the durable worker queue.',
             'scan_id': scan_id,
+            'status': 'queued',
             'status_url': url_for('api_v1.get_scan_status', scan_id=scan_id, _external=True)
         }), 202
 
-    except Exception as e:
-        current_app.logger.error(f"API scan creation failed for user {user.id}: {e}", exc_info=True)
+    except ScanQueueError as exc:
+        db.session.rollback()
+        scan = db.session.get(Scan, scan_id)
+        if scan:
+            scan.status = 'error'
+            db.session.commit()
+        current_app.logger.error("API scan queueing failed for %s: %s", scan_id, exc)
+        return jsonify({
+            'code': 'QUEUE_UNAVAILABLE',
+            'message': 'The scan could not be safely queued. Verify Redis and the scan payload encryption key.'
+        }), 503
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.error("API scan creation failed for user %s: %s", user.id, exc, exc_info=True)
         return jsonify({'code': 'INTERNAL_ERROR', 'message': 'Unexpected error occurred.'}), 500
 
 
@@ -87,6 +85,8 @@ def get_scan_status(user, scan_id):
     scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first()
     if not scan:
         return jsonify({'code': 'NOT_FOUND', 'message': 'Scan not found or access denied.'}), 404
+
+    reconcile_scan_state(scan)
 
     info = {}
     try:
@@ -107,30 +107,137 @@ def get_scan_status(user, scan_id):
         'target_url': scan.target_url,
         'status': status,
         'progress': progress,
-        'phase': info.get('phase', 'Finalized' if status in ['completed', 'error'] else 'N/A'),
+        'phase': info.get('phase', 'Finalized' if status in ['completed', 'error', 'aborted'] else 'N/A'),
+        'live_stats': {
+            'requests_made': int(info.get('requests_made', 0) or 0),
+            'requests_blocked': int(info.get('requests_blocked', 0) or 0),
+            'vulnerabilities_found': int(info.get('vulnerabilities_found', 0) or 0),
+            'errors_encountered': int(info.get('errors_encountered', 0) or 0),
+            'modules_total': int(info.get('modules_total', 0) or 0),
+            'modules_completed': int(info.get('modules_completed', 0) or 0),
+            'modules_cached': int(info.get('modules_cached', 0) or 0),
+            'modules_failed': int(info.get('modules_failed', 0) or 0),
+            'modules_active': int(info.get('modules_active', 0) or 0),
+            'network_operations': int(info.get('network_operations', 0) or 0),
+            'max_network_operations': int(info.get('max_network_operations', 0) or 0),
+            'max_duration_seconds': int(info.get('max_duration_seconds', 0) or 0),
+            'network_rate_per_second': float(info.get('network_rate_per_second', 5) or 5),
+            'network_rate_burst': int(info.get('network_rate_burst', 10) or 10),
+            'rate_limit_waits': int(info.get('rate_limit_waits', 0) or 0),
+            'resource_budget_exhausted': info.get('resource_budget_exhausted', ''),
+            'job_cpu_seconds': float(info.get('job_cpu_seconds', 0) or 0),
+            'job_memory_delta_mb': float(info.get('job_memory_delta_mb', 0) or 0),
+            'job_memory_peak_delta_mb': float(info.get('job_memory_peak_delta_mb', 0) or 0),
+            'max_job_cpu_seconds': int(info.get('max_job_cpu_seconds', 0) or 0),
+            'max_job_memory_mb': int(info.get('max_job_memory_mb', 0) or 0),
+            'job_resource_limit_exceeded': info.get('job_resource_limit_exceeded', ''),
+            'retry_pending': info.get('retry_pending') == '1',
+            'retry_reason': info.get('retry_reason', ''),
+        },
+        'module_states': json.loads(info.get('module_states', '{}') or '{}'),
     }
 
-    if status == 'completed':
+    if status in ('completed', 'error', 'aborted'):
+        response_data['full_report_url'] = url_for(
+            'api_v1.get_scan_report', scan_id=scan_id, _external=True
+        )
         try:
             results = json.loads(scan.results or '{}')
             response_data['summary'] = {
                 'risk_score': results.get('risk_score', 0),
                 'vulnerability_count': len(results.get('vulnerabilities', [])),
-                'duration': results.get('scan_stats', {}).get('duration')
+                'duration': results.get('scan_stats', {}).get('duration'),
+                'scan_status': status,
             }
-            response_data['full_report_url'] = url_for('api_v1.get_scan_report', scan_id=scan_id, _external=True)
         except (json.JSONDecodeError, TypeError):
             response_data['error'] = 'Failed to parse results.'
 
     return jsonify(response_data)
 
 
+@api_bp.route('/sites', methods=['GET'])
+@api_auth_required
+def list_site_profiles(user):
+    """List only the authenticated tenant's learned site profiles."""
+    profiles = (
+        SiteProfile.query
+        .filter_by(owner_id=user.id)
+        .order_by(SiteProfile.updated_at.desc())
+        .limit(200)
+        .all()
+    )
+    items = []
+    for profile in profiles:
+        try:
+            graph = json.loads(profile.graph_json or "{}")
+        except (TypeError, ValueError):
+            graph = {}
+        items.append({
+            "profile_id": profile.id,
+            "origin": profile.canonical_origin,
+            "scan_count": profile.scan_count,
+            "last_scan_at": profile.last_scan_at.isoformat() if profile.last_scan_at else None,
+            "graph_fingerprint": profile.graph_fingerprint,
+            "summary": graph.get("summary", {}) if isinstance(graph, dict) else {},
+            "map_url": url_for("api_v1.get_site_map", profile_id=profile.id, _external=True),
+        })
+    return jsonify({"count": len(items), "sites": items})
+
+
+@api_bp.route('/sites/<int:profile_id>/map', methods=['GET'])
+@api_auth_required
+def get_site_map(user, profile_id):
+    """Return a sanitized graph and learning summary for an owner-scoped site."""
+    profile = get_site_profile_for_owner(user.id, profile_id)
+    if profile is None:
+        return jsonify({"code": "NOT_FOUND", "message": "Site profile not found."}), 404
+    return jsonify(profile)
+
+
+@api_bp.route('/scans/<scan_id>/abort', methods=['POST'])
+@api_auth_required
+def abort_scan(user, scan_id):
+    scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first()
+    if not scan:
+        return jsonify({'code': 'NOT_FOUND', 'message': 'Scan not found or access denied.'}), 404
+    if scan.status in ('completed', 'error', 'aborted'):
+        return jsonify({'code': 'ALREADY_FINISHED', 'status': scan.status}), 409
+    if not redis_client:
+        return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
+
+    try:
+        if cancel_queued_scan(scan_id):
+            scan.status = 'aborted'
+            scan.results = json.dumps({
+                'scan_id': scan_id,
+                'target': scan.target_url,
+                'vulnerabilities': [],
+                'risk_score': 0,
+                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+            })
+            db.session.commit()
+            redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+            return jsonify({'scan_id': scan_id, 'status': 'aborted'})
+
+        redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+        redis_client.rpush(
+            f"scan_log:{scan_id}",
+            "[API ACTION] Cooperative cancellation requested."
+        )
+        redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+        return jsonify({'scan_id': scan_id, 'status': 'aborting'})
+    except Exception as exc:
+        current_app.logger.exception("API abort request failed for %s: %s", scan_id, exc)
+        return jsonify({'code': 'ABORT_FAILED', 'message': 'Unable to request cancellation.'}), 503
+
+
 @api_bp.route('/scans/<scan_id>/report', methods=['GET'])
 @api_auth_required
 def get_scan_report(user, scan_id):
     scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first_or_404()
+    reconcile_scan_state(scan)
 
-    if scan.status not in ['completed', 'error']:
+    if scan.status not in ['completed', 'error', 'aborted']:
         return jsonify({
             'code': 'NOT_READY',
             'message': f'Report is not ready. Current scan status is "{scan.status}".'
@@ -143,6 +250,8 @@ def get_scan_report(user, scan_id):
             'target': results.get('target'),
             'scan_time': results.get('scan_time'),
             'scan_stats': results.get('scan_stats'),
+            'scan_coverage': results.get('scan_coverage', {}),
+            'site_intelligence': results.get('site_intelligence', {}),
             'vulnerabilities': results.get('vulnerabilities', [])
         }
         return jsonify(report_data)

@@ -1,0 +1,45 @@
+# Temporary evaluation deployment; all compute remains on the Free plan.
+# The Postgres and Key Value resources are existing Free resources in the same workspace.
+services:
+  - type: web
+    name: ethical-security-scanner-preview
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: release/hardening-v1
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python preview_supervisor.py
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: FLASK_ENV
+        value: production
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: SCANNER_JOB_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ethical-security-scanner-preview-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: ethical-security-scanner-preview-queue
+          type: keyvalue
+          property: connectionString
+      - key: SCANNER_PREVIEW_AUTO_CONFIRM
+        value: "1"
+      # Render terminates TLS at its edge and redirects HTTP there. Do not\n      # force a second HTTPS redirect inside the app (Talisman) or browsers loop.\n      - key: SCANNER_FORCE_HTTPS
+        value: "0"
+      - key: SCANNER_TRUST_PROXY
+        value: "1"
+      - key: SCANNER_ALLOW_INTERNAL_TARGETS
+        value: "0"
+      - key: SCAN_QUEUE_NAME
+        value: scans
+      - key: SCAN_JOB_TIMEOUT_SECONDS
+        value: "6000"
+
+previews:
+  generation: off

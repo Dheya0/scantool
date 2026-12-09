@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment
 
 
 class XXEModule(ScannerModule):
@@ -25,6 +26,9 @@ class XXEModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting XML External Entity (XXE) Injection module...")
+        if is_safe_assessment(self.context.options):
+            self._run_oast_canary_checks()
+            return
 
         all_xxe_payloads = self.context.payloads.get('xxe', [])
         if not all_xxe_payloads:
@@ -50,6 +54,107 @@ class XXEModule(ScannerModule):
 
         self.logger.info("XXE module finished.")
 
+    def _run_oast_canary_checks(self):
+        """Confirm external entity resolution with an operator-owned OAST host only."""
+        points = self._collect_xxe_points()
+        manager = self.context.oob_manager
+        oast_enabled = bool(manager and getattr(manager, "enabled", False))
+        summary = {
+            "mode": "oast_only_external_entity_canary",
+            "xml_endpoints_discovered": len(points),
+            "oast_enabled": oast_enabled,
+            "points_tested": 0,
+            "external_entity_callbacks_confirmed": 0,
+            "local_file_access_attempted": False,
+            "internal_network_access_attempted": False,
+            "arbitrary_payload_catalog_used": False,
+        }
+
+        if not oast_enabled:
+            inventory = [
+                {
+                    "url": point.get("url"),
+                    "method": str(point.get("method", "POST")).upper(),
+                    "xml_content_type_observed": True,
+                    "callback_probe_sent": False,
+                }
+                for point in points
+            ]
+            self.context.set_shared_data("xxe_endpoint_inventory", inventory)
+            self.context.set_shared_data("xxe_adaptive_summary", summary)
+            self.logger.info(
+                "XXE candidate inventory completed; configure an operator-owned OAST endpoint for confirmation."
+            )
+            return
+
+        seen = set()
+        for point in points[:20]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            method = str(point.get("method", "post")).lower()
+            if method != "post":
+                continue
+            endpoint = str(point.get("url", ""))
+            if not endpoint or endpoint in seen:
+                continue
+            seen.add(endpoint)
+
+            interaction_id, host = manager.generate_payload_url(
+                prefix="xxe-canary",
+                param=str(point.get("param", "xml_body")),
+            )
+            if interaction_id == "oob-disabled" or not host:
+                continue
+
+            # This entity references exactly one unique OAST host. It does not
+            # reference local files, metadata services, or any internal address.
+            xml_payload = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<!DOCTYPE esscan ['
+                f'<!ENTITY esscan SYSTEM "https://{host}/xxe-canary">'
+                ']>'
+                '<esscan>&esscan;</esscan>'
+            )
+            response, _ = self._send_xml_payload(
+                point,
+                xml_payload,
+                assessment_probe_kind="xxe_oast",
+                assessment_oast_host=host,
+            )
+            if response is None:
+                continue
+            summary["points_tested"] += 1
+            if manager.check_interaction(interaction_id):
+                summary["external_entity_callbacks_confirmed"] += 1
+                self.context.add_vulnerability(
+                    name="XML External Entity Resolution (OAST Confirmed)",
+                    severity="High",
+                    description=(
+                        "The XML endpoint resolved an external entity and generated a callback to the "
+                        "scanner's unique, operator-configured OAST hostname. The probe referenced no "
+                        "local files, metadata services, or internal network destinations."
+                    ),
+                    cwe="CWE-611",
+                    remediation=(
+                        "Disable external general and parameter entities, external DTD loading, and "
+                        "XInclude unless explicitly required. Use a hardened XML parser configuration."
+                    ),
+                    evidence={
+                        "url": endpoint,
+                        "method": "POST",
+                        "probe_type": "single_external_oast_entity",
+                        "callback_received": True,
+                        "oast_host": host,
+                        "local_file_access_attempted": False,
+                        "internal_network_access_attempted": False,
+                        "arbitrary_payload_catalog_used": False,
+                    },
+                    confidence=0.98,
+                )
+
+        self.context.set_shared_data("xxe_adaptive_summary", summary)
+        self.logger.info("Adaptive XXE summary: %s", summary)
+
     def _collect_xxe_points(self) -> list:
         """يبحث عن الروابط والنماذج التي يبدو أنها تتعامل مع XML."""
         points = []
@@ -72,8 +177,15 @@ class XXEModule(ScannerModule):
 
         return points
 
-    def _send_xml_payload(self, point: dict, xml_payload: str):
-        """يرسل الـ Payload كجسم (Body) كامل للطلب بـ Content-Type مناسب."""
+    def _send_xml_payload(
+        self,
+        point: dict,
+        xml_payload: str,
+        *,
+        assessment_probe_kind: str | None = None,
+        assessment_oast_host: str | None = None,
+    ):
+        """Send an XML body, optionally using the constrained OAST-only probe contract."""
         url = point['url']
         method = point['method']
 
@@ -81,7 +193,14 @@ class XXEModule(ScannerModule):
 
         try:
             # نرسل XML كـ data (raw string) وليس json
-            response = self.context.make_request(method, url, data=xml_payload, headers=headers, timeout=10)
+            request_metadata = {}
+            if assessment_probe_kind:
+                request_metadata["assessment_probe_kind"] = assessment_probe_kind
+                request_metadata["assessment_oast_host"] = assessment_oast_host
+            response = self.context.make_request(
+                method, url, data=xml_payload, headers=headers, timeout=10,
+                **request_metadata,
+            )
             return response, url
         except Exception as e:
             self.logger.debug(f"XML request failed to {url}: {e}")

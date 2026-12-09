@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-report1">
 <style>
     /* تحسينات بصرية لصفحة النتائج */
     .stat-card { background: #1a1d29; border-radius: 15px; padding: 20px; border: 1px solid #2d2f3f; transition: transform 0.2s; }
@@ -23,6 +24,28 @@
 
 {% block content %}
 <div class="container py-4" id="report-container">
+    {% set report_status = scan_status|default(results.get('scan_stats', {}).get('status', 'completed')) %}
+    <section class="report-state-banner state-{{ report_status }}" role="status" aria-live="polite">
+        <div class="report-state-icon">
+            {% if report_status == 'completed' %}<i class="bi bi-check2-circle"></i>
+            {% elif report_status == 'aborted' %}<i class="bi bi-pause-circle"></i>
+            {% else %}<i class="bi bi-exclamation-triangle"></i>{% endif %}
+        </div>
+        <div class="report-state-copy">
+            <strong>
+                {% if report_status == 'completed' %}اكتمل التقييم الأمني
+                {% elif report_status == 'aborted' %}تم إيقاف التقييم قبل اكتماله
+                {% else %}تعذر إكمال التقييم الأمني{% endif %}
+            </strong>
+            <span>
+                {% if report_status == 'completed' %}يعرض التقرير ما رصده المحرك ضمن النطاق والاختبارات المنفذة لهذه الجلسة.
+                {% elif report_status == 'aborted' %}قد تكون النتائج جزئية؛ لا تعتبر غياب النتائج دليلاً على خلو التطبيق من الثغرات.
+                {% else %}قد تكون بعض الوحدات أو مراحل الفحص لم تنفذ؛ راجع الأخطاء وتغطية الوحدات قبل اتخاذ قرار أمني.{% endif %}
+                {% if report_warning %} {{ report_warning }}{% endif %}
+            </span>
+        </div>
+        <span class="report-state-tag">{{ report_status|upper }}</span>
+    </section>
 
     <!-- ======================= رأس التقرير والتحكم ======================= -->
     <div class="row align-items-center mb-5 print-hide">
@@ -151,6 +174,42 @@
         </div>
     </div>
 
+    {% set site_intel = results.get('site_intelligence', {}) %}
+    {% if site_intel and site_intel.get('persisted') %}
+    {% set site_delta = site_intel.get('delta', {}) %}
+    {% set delta_plan = site_intel.get('delta_plan', {}) %}
+    <div class="card recon-card shadow-sm mb-5 text-start">
+        <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span class="text-primary fw-bold"><i class="bi bi-diagram-3 me-2"></i>خريطة التطبيق وذاكرة الفحص</span>
+            <span class="badge bg-success bg-opacity-25 text-success">تم حفظ ذاكرة الموقع</span>
+        </div>
+        <div class="card-body">
+            <div class="row g-3 mb-3">
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عدد الفحوصات المحفوظة</div><div class="stat-value">{{ site_intel.get('scan_count', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر جديدة</div><div class="stat-value text-info">{{ site_delta.get('new_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر تغيرت</div><div class="stat-value text-warning">{{ site_delta.get('changed_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر ثابتة</div><div class="stat-value">{{ site_delta.get('unchanged_assets', 0) }}</div></div></div>
+            </div>
+            <p class="text-secondary small mb-3">
+                {% if delta_plan.get('mode') == 'unchanged_surface_incremental' %}
+                    لم يتغير السطح البنيوي؛ أعاد المحرك استخدام ذاكرة الوحدات التي لم تنتهِ صلاحية إعادة التحقق منها، وأبقى الوحدات المستثناة أو المستحقة مجدولة.
+                {% elif delta_plan.get('mode') == 'surface_changed_full_assessment' %}
+                    اكتُشفت تغييرات في بنية التطبيق؛ لذلك نفذ المحرك تقييم الوحدات المحددة بدلاً من الاعتماد على نتائج قديمة.
+                {% elif delta_plan.get('mode') == 'forced_full_scan' %}
+                    تم تنفيذ فحص كامل بناءً على طلب المشغّل.
+                {% else %}
+                    هذه أول خريطة محفوظة لهذا النطاق أو أن إعادة التحقق الكامل كانت مستحقة.
+                {% endif %}
+            </p>
+            <div class="d-flex flex-wrap gap-2">
+                <a class="btn btn-primary" href="{{ url_for('main.site_map_route', profile_id=site_intel.get('profile_id')) }}"><i class="bi bi-diagram-3 me-2"></i>استعراض خريطة التطبيق</a>
+                <a class="btn btn-outline-light" href="{{ url_for('main.site_profiles_route') }}"><i class="bi bi-collection me-2"></i>مكتبة المواقع المحفوظة</a>
+            </div>
+            <div class="small text-muted mt-3">الذاكرة تحفظ البنية والنتائج ومواعيد إعادة التحقق فقط؛ لا تحفظ حمولات الاختبار أو أجسام الطلبات أو قيم بيانات الاعتماد.</div>
+        </div>
+    </div>
+    {% endif %}
+
     <!-- ======================= قائمة الثغرات التفصيلية ======================= -->
     <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>النتائج الفنية التفصيلية</h3>
 
@@ -204,8 +263,20 @@
             </div>
             {% endfor %}
         {% else %}
-             <div class="card p-5 text-center bg-dark border-secondary">
-                 <h2 class="fw-bold">لم يتم العثور على ثغرات</h2>
+             <div class="card p-5 text-center bg-dark border-secondary report-empty-state">
+                 {% if report_status == 'completed' %}
+                     <i class="bi bi-shield-check"></i>
+                     <h2 class="fw-bold">لم تُرصد ثغرات ضمن الاختبارات المنفذة</h2>
+                     <p>هذه النتيجة تخص النطاق والمدخلات والوحدات التي نُفذت فقط؛ هذا لا يثبت خلو التطبيق بالكامل. قد توجد ثغرات لم تغطها هذه الجلسة، لذلك راجع تغطية الفحص وفجواته قبل اعتبار التطبيق آمنًا.</p>
+                 {% elif report_status == 'aborted' %}
+                     <i class="bi bi-pause-circle"></i>
+                     <h2 class="fw-bold">أُوقف الفحص قبل اكتماله</h2>
+                     <p>لا توجد نتائج مؤكدة محفوظة حتى الآن. أعد الفحص لاستكمال التقييم بعد مراجعة سبب الإيقاف.</p>
+                 {% else %}
+                     <i class="bi bi-exclamation-triangle"></i>
+                     <h2 class="fw-bold">لا تتوفر نتائج مكتملة</h2>
+                     <p>انتهت المهمة بخطأ أو تعذر تحميل تقريرها بالكامل. لا يمكن استنتاج سلامة التطبيق من هذه الجلسة.</p>
+                 {% endif %}
              </div>
         {% endif %}
     </div>

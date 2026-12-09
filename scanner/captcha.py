@@ -10,12 +10,19 @@ logger = logging.getLogger(__name__)
 # [أمان] المفتاح يجب أن يأتي من البيئة. عند غيابه نولّد مفتاحًا عشوائيًا خاصًا بهذه
 # العملية حتى لا يكون التوقيع قابلاً للتزوير بمفتاح افتراضي معروف (كان
 # 'super_secret_key_change_me' يسمح بتزوير توقيعات صالحة).
-_env_secret = os.getenv('CAPTCHA_SECRET_KEY')
-if not _env_secret:
-    logger.warning("CAPTCHA_SECRET_KEY is not set. Using a per-process random secret "
-                   "(captcha signatures will not survive restarts). Set CAPTCHA_SECRET_KEY in .env.")
-    _env_secret = secrets.token_urlsafe(32)
-SECRET_KEY = _env_secret.encode()
+_env_secret = os.getenv("CAPTCHA_SECRET_KEY")
+_base_secret = _env_secret or os.getenv("FLASK_SECRET_KEY")
+if _base_secret:
+    # Derive a dedicated CAPTCHA key from the stable Flask secret using domain separation.
+    SECRET_KEY = hmac.new(
+        _base_secret.encode("utf-8"),
+        b"ethical-scanner/captcha-signing/v1",
+        hashlib.sha256,
+    ).digest()
+else:
+    # Development-only fallback. Production already refuses to start without FLASK_SECRET_KEY.
+    logger.warning("No stable Flask/CAPTCHA secret is configured; using a temporary development key.")
+    SECRET_KEY = secrets.token_bytes(32)
 
 
 def calculate_captcha(num1, operator, num2):

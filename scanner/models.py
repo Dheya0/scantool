@@ -34,6 +34,9 @@ class User(db.Model, UserMixin):
 
     # --- Relationships ---
     scans: Mapped[List["Scan"]] = relationship('Scan', back_populates='owner', cascade='all, delete-orphan')
+    site_profiles: Mapped[List["SiteProfile"]] = relationship(
+        "SiteProfile", back_populates="owner", cascade="all, delete-orphan"
+    )
 
     def __repr__(self):
         return f"<User id={self.id} username='{self.username}'>"
@@ -114,3 +117,141 @@ class Vulnerability(db.Model):
 
     def __repr__(self):
         return f"<Vulnerability id={self.id} name='{self.name}' status='{self.status}'>"
+
+
+
+class SiteProfile(db.Model):
+    """Tenant-isolated, persistent inventory for one explicitly authorized site scope."""
+    __tablename__ = "site_profile"
+    __table_args__ = (
+        db.UniqueConstraint("owner_id", "profile_key", name="uq_site_profile_owner_key"),
+        db.Index("ix_site_profile_origin", "canonical_origin"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    profile_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    canonical_origin: Mapped[str] = mapped_column(String(512), nullable=False)
+    scope_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    graph_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    graph_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    scan_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_scan_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("scan.id", ondelete="SET NULL"), nullable=True
+    )
+    last_scan_status: Mapped[Optional[str]] = mapped_column(String(20))
+    last_scan_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    owner: Mapped["User"] = relationship("User", back_populates="site_profiles")
+    assets: Mapped[List["SiteAsset"]] = relationship(
+        "SiteAsset", back_populates="profile", cascade="all, delete-orphan"
+    )
+    relations: Mapped[List["SiteRelation"]] = relationship(
+        "SiteRelation", back_populates="profile", cascade="all, delete-orphan"
+    )
+    test_memories: Mapped[List["SiteTestMemory"]] = relationship(
+        "SiteTestMemory", back_populates="profile", cascade="all, delete-orphan"
+    )
+
+
+class SiteAsset(db.Model):
+    """Sanitized node in the application's persistent attack-surface graph."""
+    __tablename__ = "site_asset"
+    __table_args__ = (
+        db.UniqueConstraint("profile_id", "asset_key", name="uq_site_asset_profile_key"),
+        db.Index("ix_site_asset_profile_type", "profile_id", "asset_type"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("site_profile.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    asset_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    locator: Mapped[str] = mapped_column(String(2048), nullable=False, default="")
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    attributes_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    profile: Mapped["SiteProfile"] = relationship("SiteProfile", back_populates="assets")
+
+
+class SiteRelation(db.Model):
+    """Typed, persistent relationship between two graph assets."""
+    __tablename__ = "site_relation"
+    __table_args__ = (
+        db.UniqueConstraint("profile_id", "relation_key", name="uq_site_relation_profile_key"),
+        db.Index("ix_site_relation_profile_type", "profile_id", "relation_type"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("site_profile.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    relation_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_asset_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_asset_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    relation_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    attributes_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    profile: Mapped["SiteProfile"] = relationship("SiteProfile", back_populates="relations")
+
+
+class SiteTestMemory(db.Model):
+    """Evidence-free test history used to plan delta scans without storing payloads or secrets."""
+    __tablename__ = "site_test_memory"
+    __table_args__ = (
+        db.UniqueConstraint("profile_id", "memory_key", name="uq_site_memory_profile_key"),
+        db.Index("ix_site_memory_profile_module", "profile_id", "module_name"),
+        db.Index("ix_site_memory_review", "profile_id", "next_review_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("site_profile.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    memory_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    memory_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    module_name: Mapped[str] = mapped_column(String(96), nullable=False, default="")
+    asset_key: Mapped[Optional[str]] = mapped_column(String(64))
+    result_state: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    evidence_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    observation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    next_review_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_scan_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("scan.id", ondelete="SET NULL"), nullable=True
+    )
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    first_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc)
+    )
+
+    profile: Mapped["SiteProfile"] = relationship("SiteProfile", back_populates="test_memories")

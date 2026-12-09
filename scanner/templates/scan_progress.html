@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-workspace3">
 <style>
     /* تحسينات بصرية إضافية لصفحة التقدم */
     .scan-progress-page { background-color: #0b0e14; overflow-x: hidden; }
@@ -54,6 +55,7 @@
 {% block content %}
 <div class="row g-0" id="scan-progress-page"
      data-scan-id="{{ scan_id }}"
+     data-initial-status="{{ initial_status or 'queued' }}"
      data-status-url="{{ url_for('main.scan_status_route', scan_id=scan_id) }}">
 
     <!-- المنطقة الرئيسية (اليسرى) -->
@@ -62,7 +64,7 @@
             <header class="mb-5">
                 <div class="d-flex justify-content-between align-items-start mb-4">
                     <div>
-                        <h2 class="fw-bold text-white mb-1">Scanning System...</h2>
+                        <h2 class="fw-bold text-white mb-1">المساعد ينفّذ التقييم الأمني</h2>
                         <div class="d-flex align-items-center gap-2">
                             <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25">ID: {{ scan_id[:8] }}</span>
                             <code class="text-muted">{{ target_url }}</code>
@@ -89,13 +91,10 @@
                     <div class="terminal-dot dot-red"></div>
                     <div class="terminal-dot dot-yellow"></div>
                     <div class="terminal-dot dot-green"></div>
-                    <small class="ms-2 text-muted fw-bold">SCANNER_LOGS</small>
+                    <small class="ms-2 text-muted fw-bold">رسائل تنفيذ المحرك</small>
                 </div>
-                <div id="log-terminal" class="log-terminal">
-                    <div class="log-line">
-                        <span class="timestamp">[{{ datetime.now().strftime('%H:%M:%S') }}]</span>
-                        <span class="text-info">System: Kernel ready. Awaiting data...</span>
-                    </div>
+                <div id="log-terminal" class="log-terminal" aria-live="polite">
+                    <div class="log-line text-info">Waiting for the scan worker to claim this job...</div>
                 </div>
             </div>
         </div>
@@ -105,20 +104,18 @@
     <div class="col-lg-3">
         <div class="status-sidebar shadow-lg">
             <h5 class="text-white fw-bold mb-4 border-bottom border-secondary pb-3">
-                <i class="bi bi-cpu-fill me-2 text-primary"></i>Live Engine
+                <i class="bi bi-cpu-fill me-2 text-primary"></i>حالة المحرك الحية
             </h5>
 
             <div class="vstack gap-4">
                 <div class="status-item">
                     <label class="text-muted small fw-bold d-block mb-1">CURRENT STATUS</label>
-                    <div id="scan-status" class="h5 fw-bold text-success">
-                        <span class="pulsing-indicator me-2"></span>RUNNING
-                    </div>
+                    <div id="scan-status" class="h5 fw-bold text-info">{{ (initial_status or 'queued')|upper }}</div>
                 </div>
 
                 <div class="status-item">
                     <label class="text-muted small fw-bold d-block mb-1">ELAPSED TIME</label>
-                    <div id="elapsed-time" class="h4 fw-bold text-white">0s</div>
+                    <div id="elapsed-time" class="h4 fw-bold text-white">Queue: 0s</div>
                 </div>
 
                 <div class="row g-3 mt-2">
@@ -142,15 +139,39 @@
                     </div>
                 </div>
 
-                <div class="mt-4 p-3 rounded bg-dark border border-secondary border-opacity-25">
-                    <small class="text-muted d-block mb-2 fw-bold">ENGINE INFO</small>
-                    <div class="d-flex justify-content-between small mb-1">
-                        <span>Concurrency</span>
-                        <span class="text-white">Active</span>
+                <div class="mt-3 p-3 rounded bg-dark border border-secondary border-opacity-25" id="scan-budget-card">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <small class="text-muted fw-bold">NETWORK RESOURCE BUDGET</small>
+                        <span id="network-budget-text" class="small text-white fw-bold">0 / 0</span>
                     </div>
-                    <div class="d-flex justify-content-between small">
-                        <span>OOB Service</span>
-                        <span class="text-success">Connected</span>
+                    <div class="progress mb-3" style="height: 7px;">
+                        <div id="network-budget-bar" class="progress-bar" role="progressbar"
+                             aria-label="Network operation budget" aria-valuemin="0" aria-valuemax="100"
+                             aria-valuenow="0" style="width: 0%"></div>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">Blocked requests</span>
+                        <span id="stat-blocked" class="text-white">0</span>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">Modules completed / cached / active / failed</span>
+                        <span id="stat-module-summary" class="text-white">0 / 0 / 0</span>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-2">
+                        <span class="text-muted">Rate limit / throttle waits</span>
+                        <span id="network-rate-text" class="text-white">5 req/s · 0</span>
+                    </div>
+                    <div id="resource-budget-alert" class="small text-warning" role="status"
+                         aria-live="polite" hidden></div>
+                </div>
+
+                <div class="mt-4 p-3 rounded bg-dark border border-secondary border-opacity-25">
+                    <small class="text-muted d-block mb-2 fw-bold">ENGINE CONTROLS</small>
+                    <div class="small text-secondary mb-2">
+                        التزامن محكوم بعدد الخيوط وميزانية الموارد المحددة لهذه الجلسة؛ لا يعني أن جميع الوحدات تعمل في اللحظة نفسها.
+                    </div>
+                    <div class="small text-secondary">
+                        خدمات OAST اختيارية وتُستخدم فقط عند إعدادها لهذه الجلسة. لا تُعرض هنا حالة اتصال غير متحقق منها.
                     </div>
                 </div>
             </div>
@@ -160,5 +181,13 @@
 {% endblock %}
 
 {% block page_scripts %}
-    <script src="{{ url_for('static', filename='js/scan_progress.js') }}" nonce="{{ g.csp_nonce }}"></script>
+    <script nonce="{{ g.csp_nonce }}">
+        window.__ethicalScanProgressLoaded = false;
+        window.__ethicalScanProgressWatchdog = window.setTimeout(function () {
+            if (!window.__ethicalScanProgressLoaded) {
+                window.location.reload();
+            }
+        }, 12000);
+    </script>
+    <script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-3&ui=chat2" nonce="{{ g.csp_nonce }}"></script>
 {% endblock %}

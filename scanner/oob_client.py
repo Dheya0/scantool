@@ -17,6 +17,10 @@ import time
 import uuid
 
 import requests
+from urllib.parse import urlsplit
+from requests.adapters import HTTPAdapter
+
+from .network_policy import NetworkScopePolicy, PinnedScopeHTTPAdapter
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -29,7 +33,24 @@ class InteractshClient:
         self.server = server_url.rstrip('/')
         self.timeout = timeout
         self.logger = logger or logging.getLogger(self.__class__.__name__)
+
+        # OAST is a separately authorized external integration, not part of the
+        # target scope. It is still restricted to the configured public endpoint.
+        parsed = urlsplit(self.server)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise ValueError("Interactsh endpoint must be an absolute HTTP(S) URL.")
+        scope_ports = [parsed.port] if parsed.port else []
+        self.network_policy = NetworkScopePolicy(
+            target_url=self.server,
+            allowed_hosts=[parsed.hostname],
+            scope_ports=scope_ports,
+            allow_internal=False,
+        )
         self.session = requests.Session()
+        self.session.trust_env = False
+        adapter = PinnedScopeHTTPAdapter(self.network_policy, max_retries=0)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
         self.correlation_id = None
         self.correlation_domain = None
         self._secret = None

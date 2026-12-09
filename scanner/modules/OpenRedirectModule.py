@@ -8,6 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class OpenRedirectModule(ScannerModule):
@@ -34,11 +35,14 @@ class OpenRedirectModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = min(10, int(self.context.options.get('thread_count', 10)))
+        self.max_workers = min(10, int(getattr(self.context, "options", {}).get('thread_count', 10)))
         self.external_host = 'example.org'  # نطاق تجريبي خارجي آمن للإبلاغ فقط
 
     def run(self):
         self.logger.info("Starting Open Redirect module...")
+        if is_safe_assessment(getattr(self.context, "options", {})):
+            self._run_inert_redirect_checks()
+            return
         payloads = self.context.payloads.get('open_redirect', [])
         if not payloads:
             self.logger.warning("No open_redirect payloads. Skipping.")
@@ -59,6 +63,81 @@ class OpenRedirectModule(ScannerModule):
                     self.logger.error(f"Open redirect test error: {e}")
 
         self.logger.info("Open Redirect module finished.")
+
+
+    def _run_inert_redirect_checks(self):
+        """Use an unroutable .invalid destination and never follow the redirect."""
+        points = [
+            point for point in self._collect_redirect_points()
+            if str(point.get("method", "get")).lower() == "get"
+            and str(point.get("input_location", "query")).lower() == "query"
+            and is_critical_route_active_test_allowed(
+                str(point.get("url") or ""), getattr(self.context, "options", {})
+            )
+        ]
+        summary = {
+            "mode": "adaptive_no_follow",
+            "points_discovered": len(points),
+            "points_tested": 0,
+            "open_redirects_confirmed": 0,
+            "external_redirect_followed": False,
+        }
+
+        for point in points[:30]:
+            if self.context.remaining_scan_seconds <= 0:
+                break
+            point.setdefault("context", {})["allow_redirects"] = False
+            baseline_value = self._baseline_value(point) or "home"
+            baseline, _ = self._send_payload(point, baseline_value)
+            baseline_location = (
+                str(baseline.headers.get("Location", "") or "")
+                if got_response(baseline) else ""
+            )
+
+            nonce = uuid.uuid4().hex[:16]
+            host = f"esscan-{nonce}.invalid"
+            canary = f"https://{host}/assessment-probe"
+            response, test_url = self._send_payload(point, canary)
+            if not got_response(response):
+                continue
+            summary["points_tested"] += 1
+
+            location = str(response.headers.get("Location", "") or "")
+            parsed_location = urlparse(location)
+            if (
+                response.status_code in (301, 302, 303, 307, 308)
+                and parsed_location.hostname == host
+                and location != baseline_location
+            ):
+                summary["open_redirects_confirmed"] += 1
+                self.context.add_vulnerability(
+                    name="Unvalidated Open Redirect (No-Follow Confirmed)",
+                    severity="Medium",
+                    description=(
+                        "The endpoint returned a redirect to a unique external canary destination "
+                        "controlled by the scanner. Redirect following was disabled, so no external "
+                        "site was contacted."
+                    ),
+                    cwe="CWE-601",
+                    remediation=(
+                        "Allow only relative destinations or validate absolute destinations against "
+                        "a strict server-side allowlist. Prefer opaque destination identifiers."
+                    ),
+                    evidence={
+                        "url": test_url,
+                        "method": "GET",
+                        "parameter": point.get("param"),
+                        "status_code": response.status_code,
+                        "location_host": parsed_location.hostname,
+                        "baseline_location_present": bool(baseline_location),
+                        "external_redirect_followed": False,
+                        "canary_domain": ".invalid",
+                    },
+                    confidence=0.95,
+                )
+
+        self.context.set_shared_data("open_redirect_adaptive_summary", summary)
+        self.logger.info("Adaptive open-redirect summary: %s", summary)
 
     def _collect_redirect_points(self) -> List[Dict[str, Any]]:
         """كل نقاط الحقن (روابط + نماذج + بارامترات معدّنة) التي يبدو اسمها توجيهاً."""

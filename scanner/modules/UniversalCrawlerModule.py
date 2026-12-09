@@ -1,13 +1,15 @@
 # /scanner/modules/UniversalCrawlerModule.py
 
 import asyncio
+import hashlib
 import json
 import random
 import re
 import time
+import uuid
 from collections import deque
 from typing import Dict, Optional, Set, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
@@ -28,9 +30,19 @@ except ImportError:
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
+from ..network_policy import AiohttpScopeResolver
+from ..safe_assessment import (
+    is_critical_route_active_test_allowed,
+    is_stateful_request_target,
+)
 
 # --- Module Constants ---
-TEXT_MIME_PREFIXES = ("text/", "application/javascript", "application/json", "application/xml")
+TEXT_MIME_PREFIXES = (
+    "text/", "application/javascript", "application/json", "application/xml",
+    "application/graphql", "application/yaml", "application/x-yaml",
+)
+CSS_URL_RE = re.compile(r"""url\(\s*['"]?(?P<url>[^)'"]+)""", re.I)
+CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?['"](?P<url>[^'"]+)""", re.I)
 BINARY_EXT_BLACKLIST = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".mp4", ".mp3", ".wav", ".pdf",
                         ".zip", ".rar", ".woff", ".woff2", ".ttf"}
 JS_ENDPOINT_REGEXES = [
@@ -59,16 +71,34 @@ class UniversalCrawlerModule(ScannerModule):
         self.max_depth: int = int(self.context.options.get('max_depth', 3))
         self.polite_delay: float = float(self.context.options.get('polite_delay', 0.1))
         self.dynamic_analysis: bool = self.context.options.get('dynamic_analysis') == 'on'
+        if self.dynamic_analysis:
+            # The browser's HTTPS CONNECT tunnel cannot inspect URL paths. It
+            # therefore cannot enforce exact-path critical-route consent for
+            # XHR/fetch requests initiated by page scripts. Keep this mode off
+            # until request-level interception is available.
+            self.logger.warning(
+                "Dynamic browser crawling is disabled because the HTTPS tunnel "
+                "cannot enforce critical-route path approval."
+            )
+            self.dynamic_analysis = False
         self.async_enabled: bool = self.context.options.get('async_crawl', True) and aiohttp is not None
 
         # [إصلاح المحتمل 2] الاعتماد الآمن على domain
         target_parsed = urlparse(self.context.target_url)
-        self.domain = getattr(self.context, 'domain', target_parsed.netloc)
+        self.domain = (target_parsed.hostname or '').lower()
 
+        # Normalize explicit scope entries to hostnames. Do not compare netloc,
+        # because netloc may include a port and would reject valid in-scope links.
         scope_str = self.context.options.get('scope_domains', '')
-        self.allowed_domains: Set[str] = {self.domain}
-        if scope_str:
-            self.allowed_domains.update({d.strip().lower() for d in scope_str.split(',')})
+        self.allowed_domains: Set[str] = {self.domain} if self.domain else set()
+        for entry in scope_str.split(','):
+            entry = entry.strip()
+            if not entry:
+                continue
+            parsed_scope = urlparse(entry if '://' in entry else f'//{entry}')
+            scope_host = (parsed_scope.hostname or '').lower().rstrip('.')
+            if scope_host:
+                self.allowed_domains.add(scope_host)
 
         self.robot_parsers: Dict[str, RobotFileParser] = {}
 
@@ -77,7 +107,14 @@ class UniversalCrawlerModule(ScannerModule):
         self.forms_found: list = self.context.get_shared_data('forms_found', [])
         self.js_endpoints: Set[str] = self.context.get_shared_data('js_endpoints', set())
         self.apis_found: Set[str] = self.context.get_shared_data('apis_found', set())
+        self.assets_found: Set[str] = self.context.get_shared_data('asset_references', set())
         self.scripts_parsed: Set[str] = set()
+        self._browser_inflight_requests: Dict[str, int] = {}
+        self._browser_websocket_requests: Dict[str, int] = {}
+        self._browser_observation_sequence = 0
+        self._browser_session_id = uuid.uuid4().hex
+        self._browser_frame_pages: Dict[str, str] = {}
+        self._browser_frame_loaders: Dict[str, str] = {}
 
     def run(self):
         self.logger.info(f"Starting Universal Crawler (Dynamic: {self.dynamic_analysis}, Async: {self.async_enabled})")
@@ -111,6 +148,7 @@ class UniversalCrawlerModule(ScannerModule):
         self.context.set_shared_data('forms_found', self.forms_found)
         self.context.set_shared_data('js_endpoints', self.js_endpoints)
         self.context.set_shared_data('apis_found', self.apis_found)
+        self.context.set_shared_data('asset_references', self.assets_found)
 
     # ==========================================
     #             DYNAMIC CRAWLING
@@ -124,6 +162,11 @@ class UniversalCrawlerModule(ScannerModule):
             current_url, depth = q.popleft()
             if depth > self.max_depth or not self._is_valid_target(current_url): continue
 
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                continue
+
             self.urls_found.add(current_url)
             self.logger.info(f"Dynamic Crawling [Depth {depth}]: {current_url}")
 
@@ -131,15 +174,35 @@ class UniversalCrawlerModule(ScannerModule):
             if self.polite_delay > 0: time.sleep(self.polite_delay)
 
             try:
+                parsed_browser_url = urlparse(current_url)
+                self.context.resolve_outbound_endpoint(
+                    parsed_browser_url.hostname or "",
+                    parsed_browser_url.port or (443 if parsed_browser_url.scheme == "https" else 80),
+                    parsed_browser_url.scheme,
+                    "http",
+                )
+                if not self.context.consume_network_operation("browser_navigation"):
+                    return
+                driver.set_page_load_timeout(
+                    max(0.05, min(30.0, self.context.remaining_scan_seconds))
+                )
                 driver.get(current_url)
                 # [إصلاح النقص 9] استخدام WebDriverWait بشكل صحيح
                 WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.TAG_NAME, 'body')))
 
+                # Capture passive DOM state on both sides of loading more content.
+                # These snapshots contain structure and digests only, never form values.
+                dom_before = self._capture_dom_state(driver, current_url, "before_scroll")
+
                 # 1. التمرير العميق [إصلاح النقص 7]
                 self._scroll_to_bottom(driver)
+                dom_after = self._capture_dom_state(driver, current_url, "after_scroll")
+                self._record_dom_transition(current_url, dom_before, dom_after)
 
-                # 2. التفاعل العميق (Shadow DOM & Recursion) [إصلاح النقص 1 و 6]
-                self._click_and_explore_recursively(driver, current_url)
+                # 2. Safe dynamic discovery: never click controls or submit forms.
+                # Buttons may perform purchases, deletions, transfers, or other state changes.
+                # Page rendering, scrolling, DOM parsing, and passive network-log inspection
+                # remain enabled; active interactions require a separate, explicit test workflow.
 
                 # 3. تحليل Iframes [إصلاح النقص 2]
                 self._analyze_iframes(driver, current_url)
@@ -160,47 +223,6 @@ class UniversalCrawlerModule(ScannerModule):
             for link in new_unseen:
                 q.append((link, depth + 1))
             seen.update(new_unseen)
-
-    def _click_and_explore_recursively(self, driver, base_url: str):
-        """[إصلاح النقص 1 و 5 و 6] تفاعل ذكي مع العناصر بما فيها Shadow DOM."""
-        try:
-            script = """
-            const getAllClickableElements = (root) => {
-                let elements = Array.from(root.querySelectorAll('a, button, [onclick], [role=button]'));
-                const shadowRoots = Array.from(root.querySelectorAll('*')).filter(el => el.shadowRoot);
-                for (const root of shadowRoots) {
-                    elements = elements.concat(getAllClickableElements(root.shadowRoot));
-                }
-                return elements;
-            };
-            return getAllClickableElements(document.body);
-            """
-
-            # نحصل على مسارات العناصر (xpaths/selectors) بدلاً من العناصر نفسها لتجنب StaleElement
-            elements_count = len(driver.execute_script(script) or [])
-
-            for i in range(min(elements_count, 15)):
-                try:
-                    # إعادة تقييم العناصر في كل دورة
-                    elements = driver.execute_script(script)
-                    if i >= len(elements): break
-                    element = elements[i]
-
-                    if element and element.is_displayed() and element.is_enabled():
-                        driver.execute_script("arguments[0].click();", element)
-                        time.sleep(1)  # وقت قصير لمعالجة الـ JS
-
-                        # التقط ما استجد في الصفحة
-                        self._parse_and_store_from_content(driver.page_source, driver.current_url, 'text/html')
-
-                        # إذا انتقلنا بعيداً، نعود
-                        if self._normalize_url(driver.current_url, base_url) != self._normalize_url(base_url, base_url):
-                            driver.back()
-                            WebDriverWait(driver, 10).until(EC.presence_of_element_located((By.TAG_NAME, 'body')))
-                except (StaleElementReferenceException, Exception):
-                    continue
-        except Exception as e:
-            self.logger.debug(f"Error exploring elements: {e}")
 
     def _scroll_to_bottom(self, driver):
         """[إصلاح النقص 7] تمرير أكثر ذكاءً للمحتوى اللانهائي."""
@@ -226,22 +248,596 @@ class UniversalCrawlerModule(ScannerModule):
         except Exception:
             pass
 
-    def _extract_network_logs(self, driver, base_url: str):
-        """[إصلاح الخطأ 3 و النقص 8] استخراج بأمان بعد اكتمال التفاعل."""
+    NETWORK_OBSERVATION_LIMIT = 500
+    BROWSER_FORM_LIMIT = 150
+    MAX_BROWSER_POST_DATA = 65536
+
+    @classmethod
+    def _sanitize_browser_url(cls, raw_url, base_url=None):
+        """Redact sensitive query values and remove URL-embedded credentials."""
         try:
-            logs = driver.get_log('performance')
-            if not logs: return
+            full_url = urljoin(base_url or "", str(raw_url or "").strip())
+            parsed = urlparse(full_url)
+            if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname:
+                return ""
+            host = parsed.hostname.lower().rstrip(".")
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            netloc = host
+            if parsed.port:
+                netloc = f"{netloc}:{parsed.port}"
+            safe_query = [
+                (key, "[REDACTED]" if cls._is_sensitive_browser_field(key) else value)
+                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            ]
+            return urlunparse(parsed._replace(
+                netloc=netloc,
+                query=urlencode(safe_query, doseq=True),
+                fragment="",
+            ))
+        except (TypeError, ValueError):
+            return ""
+
+    @staticmethod
+    def _is_sensitive_browser_field(name):
+        normalized = re.sub(r"[^a-z0-9]", "", str(name).lower())
+        sensitive = (
+            "password", "passwd", "secret", "token", "csrf", "xsrf",
+            "session", "authorization", "credential", "apikey",
+            "privatekey", "signature", "otp", "mfa", "totp", "email", "phone", "address", "dob", "ssn", "accesskey", "userid", "customerid",
+        )
+        return any(part in normalized for part in sensitive)
+
+    @classmethod
+    def _contains_sensitive_browser_field(cls, value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if cls._is_sensitive_browser_field(key):
+                    return True
+                if cls._contains_sensitive_browser_field(item):
+                    return True
+        elif isinstance(value, list):
+            return any(cls._contains_sensitive_browser_field(item) for item in value)
+        return False
+
+    @classmethod
+    def _flatten_browser_json(cls, value, path=None, output=None, max_fields=80, max_depth=5):
+        """Convert JSON leaves to typed input points; never descend without bounds."""
+        path = list(path or [])
+        output = output if output is not None else []
+        if len(output) >= max_fields or len(path) > max_depth:
+            return output
+
+        if isinstance(value, dict):
+            for key, child in list(value.items())[:40]:
+                if cls._is_sensitive_browser_field(key):
+                    continue
+                cls._flatten_browser_json(
+                    child, path + [str(key)], output, max_fields, max_depth
+                )
+                if len(output) >= max_fields:
+                    break
+        elif isinstance(value, list):
+            for index, child in enumerate(value[:20]):
+                cls._flatten_browser_json(
+                    child, path + [index], output, max_fields, max_depth
+                )
+                if len(output) >= max_fields:
+                    break
+        elif path:
+            name = ".".join(str(part) for part in path)
+            if not cls._is_sensitive_browser_field(name):
+                if isinstance(value, bool):
+                    field_type = "boolean"
+                elif isinstance(value, (int, float)):
+                    field_type = "number"
+                elif isinstance(value, str):
+                    field_type = "string"
+                else:
+                    return output
+                output.append({
+                    "name": name,
+                    "type": "api_json",
+                    "in": "body",
+                    "value": value,
+                    "json_path": path,
+                })
+        return output
+
+    @staticmethod
+    def _is_graphql_browser_request(request, content_type="") -> bool:
+        """Classify GraphQL traffic from protocol metadata without retaining query text."""
+        media_type = str(content_type or "").split(";", 1)[0].strip().lower()
+        if media_type in {
+            "application/graphql",
+            "application/graphql+json",
+            "application/graphql-response+json",
+        }:
+            return True
+
+        post_data = request.get("postData")
+        if not isinstance(post_data, str) or not post_data or len(post_data) > 262_144:
+            return False
+        if "json" not in media_type:
+            return False
+        try:
+            body = json.loads(post_data)
+        except (TypeError, ValueError):
+            return False
+
+        def has_graphql_operation(item):
+            if isinstance(item, list):
+                return any(has_graphql_operation(child) for child in item[:20])
+            if not isinstance(item, dict):
+                return False
+            query = item.get("query")
+            if isinstance(query, str):
+                normalized = query.lstrip()
+                if normalized.startswith("{") or re.match(
+                    r"^(?:query|mutation|subscription|fragment)\b", normalized, re.I
+                ):
+                    return True
+            extensions = item.get("extensions")
+            if isinstance(extensions, dict) and isinstance(
+                extensions.get("persistedQuery"), dict
+            ):
+                return True
+            return False
+
+        return has_graphql_operation(body)
+
+    def _store_browser_request_form(self, url, method, request, source_page=""):
+        """Split public field metadata from transient values used only during this scan."""
+        method = str(method or "").upper()
+        if method not in {"POST", "PUT", "PATCH"}:
+            return
+        headers = request.get("headers") or {}
+        headers = {str(key).lower(): value for key, value in headers.items()}
+        content_type = str(headers.get("content-type", "")).split(";", 1)[0].strip().lower()
+        post_data = request.get("postData")
+        if not isinstance(post_data, str) or not post_data or len(post_data) > self.MAX_BROWSER_POST_DATA:
+            return
+        # GraphQL operations have their own schema-aware assessment path. Do not
+        # retain query text as a generic parameter value or replay it as a form.
+        if self._is_graphql_browser_request(request, content_type):
+            return
+
+        body_template = {}
+        inputs = []
+        body_kind = None
+
+        if content_type == "application/json" or content_type.endswith("+json"):
+            try:
+                body_template = json.loads(post_data)
+            except (TypeError, ValueError):
+                return
+            if self._contains_sensitive_browser_field(body_template):
+                return
+            inputs = self._flatten_browser_json(body_template)
+            body_kind = "json"
+        elif content_type == "application/x-www-form-urlencoded":
+            parsed = parse_qs(post_data, keep_blank_values=True, max_num_fields=100)
+            if any(self._is_sensitive_browser_field(key) for key in parsed):
+                return
+            for name, values in parsed.items():
+                if not self._is_sensitive_browser_field(name):
+                    inputs.append({
+                        "name": name,
+                        "type": "api_form",
+                        "in": "body",
+                        "value": values[0] if values else "",
+                    })
+            body_kind = "form"
+        else:
+            return
+
+        if not inputs:
+            return
+
+        transient_form = {
+            "url": url,
+            "method": method.lower(),
+            "inputs": inputs,
+            "source": "browser_network",
+            "source_page": source_page,
+            "content_type": body_kind,
+            "body_content_type": content_type,
+            "body_template": body_template,
+        }
+        if not self.context.add_browser_replay_form(transient_form):
+            return
+
+        # Persist field names/types only. The raw request body remains worker-memory-only.
+        public_form = {
+            "url": url,
+            "method": method.lower(),
+            "source": "browser_network",
+            "source_page": source_page,
+            "content_type": body_kind,
+            "body_content_type": content_type,
+            "inputs": [
+                {
+                    "name": field.get("name"),
+                    "type": field.get("type"),
+                    "in": field.get("in"),
+                    **({"json_path": field["json_path"]} if "json_path" in field else {}),
+                }
+                for field in inputs
+            ],
+            "values_redacted": True,
+        }
+        browser_forms = [
+            item for item in self.forms_found
+            if isinstance(item, dict) and item.get("source") == "browser_network"
+        ]
+        if len(browser_forms) < self.BROWSER_FORM_LIMIT:
+            self.forms_found.append(public_form)
+
+    def _capture_dom_state(self, driver, page_url, stage):
+        """Capture low-sensitivity DOM structure and a digest of visible text."""
+        script = r"""
+            const forms = Array.from(document.forms || []).slice(0, 25).map(form => ({
+                method: (form.method || 'get').toLowerCase(),
+                action: (() => { try { return new URL(form.action || location.href, location.href).pathname; } catch (_) { return ''; } })(),
+                fields: Array.from(form.elements || []).slice(0, 20).map(field => ({
+                    name: String(field.name || '').slice(0, 100),
+                    type: String(field.type || field.tagName || '').toLowerCase().slice(0, 40)
+                }))
+            }));
+            return {
+                title: String(document.title || '').slice(0, 160),
+                ready_state: document.readyState,
+                element_count: document.getElementsByTagName('*').length,
+                link_count: document.querySelectorAll('a[href]').length,
+                form_count: (document.forms || []).length,
+                control_count: document.querySelectorAll('input,textarea,select,button').length,
+                forms: forms,
+                visible_text: document.body ? String(document.body.innerText || '').slice(0, 8000) : ''
+            };
+        """
+        try:
+            raw = driver.execute_script(script)
+            if not isinstance(raw, dict):
+                return None
+            safe_forms = []
+            for form in raw.get("forms", [])[:25]:
+                if not isinstance(form, dict):
+                    continue
+                safe_forms.append({
+                    "method": str(form.get("method", "get"))[:12],
+                    "action": str(form.get("action", ""))[:200],
+                    "fields": [
+                        {
+                            "name": str(field.get("name", ""))[:100],
+                            "type": str(field.get("type", ""))[:40],
+                        }
+                        for field in form.get("fields", [])[:20]
+                        if isinstance(field, dict)
+                    ],
+                })
+            visible_text = str(raw.get("visible_text", ""))[:8000]
+            return {
+                "url": page_url,
+                "stage": stage,
+                "title": str(raw.get("title", ""))[:160],
+                "ready_state": str(raw.get("ready_state", ""))[:20],
+                "element_count": int(raw.get("element_count", 0) or 0),
+                "link_count": int(raw.get("link_count", 0) or 0),
+                "form_count": int(raw.get("form_count", 0) or 0),
+                "control_count": int(raw.get("control_count", 0) or 0),
+                "forms": safe_forms,
+                "visible_text_sha256": hashlib.sha256(
+                    visible_text.encode("utf-8", "replace")
+                ).hexdigest(),
+            }
+        except Exception as exc:
+            self.logger.debug("DOM state capture unavailable: %s", type(exc).__name__)
+            return None
+
+    def _record_dom_transition(self, page_url, before, after):
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return
+        tracked = (
+            "title", "ready_state", "element_count", "link_count",
+            "form_count", "control_count", "forms", "visible_text_sha256",
+        )
+        changed = [key for key in tracked if before.get(key) != after.get(key)]
+        if not changed:
+            return
+
+        transitions = self.context.get_shared_data("browser_dom_transitions", [])
+        if not isinstance(transitions, list):
+            transitions = []
+        if len(transitions) < 250:
+            transitions.append({
+                "url": page_url,
+                "from_stage": before.get("stage"),
+                "to_stage": after.get("stage"),
+                "changed_features": changed,
+                "before": {key: before.get(key) for key in tracked},
+                "after": {key: after.get(key) for key in tracked},
+            })
+            self.context.set_shared_data("browser_dom_transitions", transitions)
+
+    def _sanitize_browser_websocket_url(self, raw_url, base_url):
+        """Validate WebSocket host/port against HTTP(S) scope without opening a socket."""
+        normalized = self._normalize_url(str(raw_url or ""), base_url)
+        parsed = urlparse(normalized or "")
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+            return ""
+        scope_scheme = "https" if parsed.scheme == "wss" else "http"
+        scope_url = urlunparse(parsed._replace(scheme=scope_scheme))
+        if not self.context.is_in_scope(scope_url):
+            return ""
+        return self._sanitize_browser_url(normalized, base_url)
+
+    def _record_browser_navigation(self, raw_url, frame_id, loader_id, event_type, timestamp=0.0):
+        """Record an in-scope main-frame navigation with redacted URL values."""
+        normalized = self._normalize_url(str(raw_url or ""), self.context.target_url)
+        safe_url = self._sanitize_browser_url(normalized, self.context.target_url)
+        if not safe_url or not self._is_valid_target(safe_url):
+            return
+
+        frame_key = str(frame_id or "main-frame")[:160]
+        previous_url = self._browser_frame_pages.get(frame_key, "")
+        previous_loader_id = self._browser_frame_loaders.get(frame_key, "")
+        effective_loader_id = str(loader_id or previous_loader_id)[:160]
+        if previous_url == safe_url:
+            if loader_id:
+                self._browser_frame_loaders[frame_key] = str(loader_id)[:160]
+            return
+
+        self._browser_observation_sequence += 1
+        event = {
+            "sequence_index": self._browser_observation_sequence,
+            "timestamp": float(timestamp or 0.0),
+            "browser_session_id": self._browser_session_id,
+            "frame_id": frame_key,
+            "loader_id": effective_loader_id,
+            "from_page": previous_url,
+            "to_page": safe_url,
+            "event_type": str(event_type)[:40],
+            "relationship": "observed_navigation",
+            "causality_proven": False,
+        }
+        events = self.context.get_shared_data("browser_navigation_events", [])
+        if not isinstance(events, list):
+            events = []
+        if len(events) < 500:
+            events.append(event)
+        self.context.set_shared_data("browser_navigation_events", events)
+        self._browser_frame_pages[frame_key] = safe_url
+        if effective_loader_id:
+            self._browser_frame_loaders[frame_key] = effective_loader_id
+
+    def _extract_network_logs(self, driver, base_url: str):
+        """Capture navigation and scoped XHR/Fetch events across browser log drains."""
+        try:
+            logs = driver.get_log("performance")
+            if not logs:
+                return
+
+            observations = self.context.get_shared_data("browser_network_observations", [])
+            if not isinstance(observations, list):
+                observations = []
 
             for entry in logs:
-                message = json.loads(entry['message'])['message']
-                if message['method'] == 'Network.requestWillBeSent':
-                    req_url = message['params']['request']['url']
-                    if self._is_valid_target(req_url):
-                        norm_url = self._normalize_url(req_url, base_url)
-                        if norm_url:
-                            self.urls_found.add(norm_url)
-                            if message['params'].get('type') in ['XHR', 'Fetch']:
-                                self.apis_found.add(norm_url)
+                try:
+                    message = json.loads(entry["message"]).get("message", {})
+                    method = message.get("method")
+                    params = message.get("params") or {}
+                    request_id = str(params.get("requestId", ""))
+
+                    if method == "Page.frameNavigated":
+                        frame = params.get("frame") or {}
+                        if not frame.get("parentId"):
+                            self._record_browser_navigation(
+                                frame.get("url"),
+                                frame.get("id"),
+                                frame.get("loaderId"),
+                                "document",
+                                params.get("timestamp", 0.0),
+                            )
+
+                    elif method == "Page.navigatedWithinDocument":
+                        frame_id = str(params.get("frameId", ""))
+                        if frame_id in self._browser_frame_pages:
+                            self._record_browser_navigation(
+                                params.get("url"),
+                                frame_id,
+                                "",
+                                "same_document",
+                                params.get("timestamp", 0.0),
+                            )
+
+                    elif method == "Network.requestWillBeSent":
+                        request = params.get("request") or {}
+                        req_url = str(request.get("url", ""))
+                        resource_type = str(params.get("type", ""))
+                        if resource_type not in {"XHR", "Fetch", "EventSource"} or not self._is_valid_target(req_url):
+                            continue
+
+                        normalized_url = self._normalize_url(req_url, base_url)
+                        safe_url = self._sanitize_browser_url(normalized_url, base_url)
+                        if not safe_url or not self._is_valid_target(safe_url):
+                            continue
+
+                        document_url = str(params.get("documentURL") or base_url)
+                        if self._is_valid_target(document_url):
+                            source_page = self._sanitize_browser_url(
+                                self._normalize_url(document_url, base_url), base_url
+                            )
+                        else:
+                            source_page = self._sanitize_browser_url(base_url, base_url)
+
+                        redirect_response = params.get("redirectResponse") or {}
+                        previous_index = self._browser_inflight_requests.get(request_id)
+                        if previous_index is not None and previous_index < len(observations):
+                            observations[previous_index]["redirected"] = True
+                            observations[previous_index]["redirect_status"] = int(
+                                redirect_response.get("status", 0) or 0
+                            )
+
+                        self._browser_observation_sequence += 1
+                        request_headers = request.get("headers") or {}
+                        request_content_type = ""
+                        for key, value in request_headers.items():
+                            if str(key).lower() == "content-type":
+                                request_content_type = str(value)[:120]
+                                break
+                        is_graphql = self._is_graphql_browser_request(
+                            request, request_content_type
+                        )
+
+                        initiator = params.get("initiator") or {}
+                        record = {
+                            "sequence_index": self._browser_observation_sequence,
+                            "timestamp": float(params.get("timestamp", 0.0) or 0.0),
+                            "browser_session_id": self._browser_session_id,
+                            "source_page": source_page,
+                            "url": safe_url,
+                            "method": str(request.get("method", "GET")).upper()[:12],
+                            "resource_type": resource_type,
+                            "protocol": (
+                                "server_sent_events" if resource_type == "EventSource"
+                                else "graphql" if is_graphql
+                                else "http_api"
+                            ),
+                            "graphql_operation_present": bool(is_graphql),
+                            "eventsource_messages_seen": 0,
+                            "initiator_type": str(initiator.get("type", ""))[:40],
+                            "frame_id": str(params.get("frameId", ""))[:160],
+                            "loader_id": str(params.get("loaderId", ""))[:160],
+                            "request_content_type": request_content_type,
+                            "response_status": None,
+                            "response_mime_type": "",
+                            "failed": False,
+                            "loading_finished": False,
+                        }
+                        self.urls_found.add(safe_url)
+                        self.apis_found.add(safe_url)
+                        observations.append(record)
+                        if request_id:
+                            self._browser_inflight_requests[request_id] = len(observations) - 1
+
+                        self._store_browser_request_form(
+                            safe_url, request.get("method"), request, source_page=source_page
+                        )
+
+                    elif method == "Network.webSocketCreated":
+                        ws_url = self._sanitize_browser_websocket_url(
+                            params.get("url"), base_url
+                        )
+                        if not ws_url:
+                            continue
+                        frame_id = next(reversed(self._browser_frame_pages), "unknown-frame")
+                        source_page = self._browser_frame_pages.get(
+                            frame_id, self._sanitize_browser_url(base_url, base_url)
+                        )
+                        loader_id = self._browser_frame_loaders.get(frame_id, "")
+                        self._browser_observation_sequence += 1
+                        ws_record = {
+                            "sequence_index": self._browser_observation_sequence,
+                            "timestamp": float(params.get("timestamp", 0.0) or 0.0),
+                            "browser_session_id": self._browser_session_id,
+                            "source_page": source_page,
+                            "url": ws_url,
+                            "method": "WEBSOCKET",
+                            "resource_type": "WebSocket",
+                            "protocol": "websocket",
+                            "initiator_type": str((params.get("initiator") or {}).get("type", ""))[:40],
+                            "frame_id": frame_id,
+                            "loader_id": loader_id,
+                            "response_status": None,
+                            "response_mime_type": "",
+                            "failed": False,
+                            "loading_finished": False,
+                            "websocket_frames_recorded": False,
+                        }
+                        observations.append(ws_record)
+                        if request_id:
+                            self._browser_websocket_requests[request_id] = len(observations) - 1
+
+                    elif method == "Network.webSocketHandshakeResponseReceived":
+                        index = self._browser_websocket_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            handshake = params.get("response") or {}
+                            observations[index]["response_status"] = int(
+                                handshake.get("status", 0) or 0
+                            )
+                            observations[index]["handshake_observed"] = True
+
+                    elif method == "Network.webSocketClosed":
+                        index = self._browser_websocket_requests.pop(request_id, None)
+                        if index is not None and index < len(observations):
+                            observations[index]["closed"] = True
+                            observations[index]["loading_finished"] = True
+
+                    elif method == "Network.eventSourceMessageReceived":
+                        index = self._browser_inflight_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            record = observations[index]
+                            if record.get("resource_type") == "EventSource":
+                                record["eventsource_messages_seen"] = min(
+                                    10000, int(record.get("eventsource_messages_seen", 0)) + 1
+                                )
+                                record["last_event_timestamp"] = float(
+                                    params.get("timestamp", 0.0) or 0.0
+                                )
+                                # Event name, ID, and data are deliberately not persisted.
+
+                    elif method == "Network.responseReceived":
+                        index = self._browser_inflight_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            response = params.get("response") or {}
+                            record = observations[index]
+                            record["response_status"] = int(response.get("status", 0) or 0)
+                            record["response_mime_type"] = str(response.get("mimeType", ""))[:120]
+                            response_mime = record["response_mime_type"].lower()
+                            if "graphql" in response_mime:
+                                record["protocol"] = "graphql"
+                            record["from_service_worker"] = bool(response.get("fromServiceWorker", False))
+
+                    elif method == "Network.loadingFinished":
+                        index = self._browser_inflight_requests.pop(request_id, None)
+                        if index is not None and index < len(observations):
+                            observations[index]["loading_finished"] = True
+                            observations[index]["encoded_data_length"] = int(
+                                params.get("encodedDataLength", 0) or 0
+                            )
+
+                    elif method == "Network.loadingFailed":
+                        index = self._browser_inflight_requests.pop(request_id, None)
+                        if index is not None and index < len(observations):
+                            observations[index]["failed"] = True
+                            observations[index]["failure_reason"] = str(
+                                params.get("blockedReason") or params.get("errorText") or ""
+                            )[:120]
+
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+
+            if len(observations) > self.NETWORK_OBSERVATION_LIMIT:
+                trim_count = len(observations) - self.NETWORK_OBSERVATION_LIMIT
+                observations = observations[trim_count:]
+                self._browser_inflight_requests = {
+                    request_id: index - trim_count
+                    for request_id, index in self._browser_inflight_requests.items()
+                    if index >= trim_count
+                }
+                self._browser_websocket_requests = {
+                    request_id: index - trim_count
+                    for request_id, index in self._browser_websocket_requests.items()
+                    if index >= trim_count
+                }
+
+            self.context.set_shared_data("browser_network_observations", observations)
+            self.context.set_shared_data("browser_network_sequence", self._browser_observation_sequence)
+            self.context.set_shared_data("browser_session_id", self._browser_session_id)
+            self.context.set_shared_data("forms_found", self.forms_found)
+            self.context.set_shared_data("urls_found", self.urls_found)
+            self.context.set_shared_data("apis_found", self.apis_found)
+
         except Exception as e:
             self.logger.debug(f"Performance logging not available or failed: {e}")
 
@@ -253,7 +849,15 @@ class UniversalCrawlerModule(ScannerModule):
         seen = {start_url}
         limit = int(self.context.options.get('thread_count', 20))
 
-        conn = aiohttp.TCPConnector(ssl=False, limit_per_host=limit)
+        # DNS is resolved by the central policy and the connector receives
+        # only approved numeric addresses. No independent aiohttp DNS lookup.
+        resolver = AiohttpScopeResolver(self.context._scanner.network_policy)
+        conn = aiohttp.TCPConnector(
+            ssl=True,
+            resolver=resolver,
+            use_dns_cache=False,
+            limit_per_host=min(max(1, limit), 16),
+        )
         async with aiohttp.ClientSession(connector=conn) as session:
             tasks = set()
             while q or tasks:
@@ -309,17 +913,81 @@ class UniversalCrawlerModule(ScannerModule):
         if content:
             self.js_endpoints.update(self._extract_js_endpoints(content, script_url))
 
+    def _resolve_scoped_redirect(self, current_url: str, location: str) -> Optional[str]:
+        """Resolve a redirect only when its destination remains in the approved crawl scope."""
+        candidate = self._normalize_url(urljoin(current_url, location), current_url)
+        if not candidate or not self._is_valid_target(candidate):
+            self.logger.warning("Blocked crawler redirect outside approved scope: %s", location)
+            return None
+        return candidate
+
     async def _fetch_async(self, session, url: str) -> Tuple[Optional[str], str]:
-        if self.polite_delay > 0: await asyncio.sleep(self.polite_delay)
+        if self.polite_delay > 0:
+            await asyncio.sleep(self.polite_delay)
+
         headers = {'User-Agent': random.choice(USER_AGENTS)}
-        try:
-            timeout = aiohttp.ClientTimeout(total=int(self.context.options.get('timeout', 10)))
-            async with session.get(url, allow_redirects=True, timeout=timeout, headers=headers) as r:
-                ct = r.headers.get('Content-Type', '')
-                if r.status == 200 and any(ct.startswith(p) for p in TEXT_MIME_PREFIXES):
-                    return await r.text(encoding='utf-8', errors='ignore'), ct
-        except Exception:
-            pass
+        current_url = url
+
+        # Follow redirects manually. The connector's resolver independently
+        # validates and pins each destination immediately before connect().
+        for _ in range(6):
+            if is_stateful_request_target(current_url):
+                self.logger.info("Skipped crawler request to a state-changing route.")
+                return None, ""
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                self.logger.info("Skipped crawler redirect to a critical route without exact-path consent.")
+                return None, ""
+            try:
+                parsed = urlparse(current_url)
+                self.context.resolve_outbound_endpoint(
+                    parsed.hostname or "",
+                    parsed.port or (443 if parsed.scheme == "https" else 80),
+                    parsed.scheme,
+                    "http",
+                )
+                if not self.context.consume_network_operation("crawler_http"):
+                    return None, ""
+                request_timeout = aiohttp.ClientTimeout(
+                    total=max(
+                        0.05,
+                        min(
+                            float(self.context.options.get('timeout', 10)),
+                            self.context.remaining_scan_seconds(),
+                        ),
+                    )
+                )
+                async with session.get(
+                    current_url,
+                    allow_redirects=False,
+                    timeout=request_timeout,
+                    headers=headers
+                ) as response:
+                    if response.status in (301, 302, 303, 307, 308):
+                        location = response.headers.get('Location')
+                        if not location:
+                            return None, ""
+                        next_url = self._resolve_scoped_redirect(current_url, location)
+                        if not next_url:
+                            return None, ""
+                        current_url = next_url
+                        continue
+
+                    content_type = response.headers.get('Content-Type', '')
+                    if response.status == 200 and self._is_textual_content_type(content_type):
+                        # Let aiohttp honor the response charset (including non-UTF-8 pages).
+                        try:
+                            body = await response.text()
+                        except (UnicodeDecodeError, LookupError):
+                            body = await response.text(encoding="utf-8", errors="replace")
+                        return body, content_type
+                    return None, ""
+            except Exception as exc:
+                self.logger.debug("Async fetch blocked or failed for %s: %s", current_url, exc)
+                return None, ""
+
+        self.logger.warning("Crawler redirect limit reached for %s", url)
         return None, ""
 
     def _crawl_static_sync(self, start_url: str):
@@ -339,8 +1007,8 @@ class UniversalCrawlerModule(ScannerModule):
 
             # [فحص 2026-12 — C4] got_response: استجابة 4xx قد تحمل روابط تستحق التحليل
             if got_response(response) and response.text:
-                ct = response.headers.get('Content-Type', '')
-                if any(ct.startswith(p) for p in TEXT_MIME_PREFIXES):
+                ct = response.headers.get('Content-Type', '').lower()
+                if self._is_textual_content_type(ct):
                     new_links, _ = self._extract_from_content(response.text, current_url, ct)
                     self.urls_found.update(new_links)
 
@@ -354,6 +1022,14 @@ class UniversalCrawlerModule(ScannerModule):
     # ==========================================
     #             UTILITY & PARSING
     # ==========================================
+    @staticmethod
+    def _is_textual_content_type(content_type: str) -> bool:
+        value = str(content_type or "").lower().split(";", 1)[0].strip()
+        return (
+            any(value.startswith(prefix) for prefix in TEXT_MIME_PREFIXES)
+                        or bool(re.match(r"application/[^/;]+\+(?:json|xml|yaml)$", value))
+        )
+
     def _parse_and_store_from_content(self, content: str, base_url: str, content_type: str):
         """وظيفة مركزية لتحليل المحتوى وتخزين البيانات في الوحدة."""
         links, scripts = self._extract_from_content(content, base_url, content_type)
@@ -363,7 +1039,27 @@ class UniversalCrawlerModule(ScannerModule):
         """[إصلاح النقص 4] يستخرج البيانات ويعيدها دون تعديل الحالة العامة مباشرة."""
         links, scripts = set(), set()
 
-        # [إصلاح النقص 4] التعامل مع JSON
+        content_type = str(content_type or "").lower()
+        if "css" in content_type:
+            # CSS assets are inventoried separately; they are not queued as pages
+            # and never cause the crawler to fetch external font/image URLs.
+            references = set()
+            for match in CSS_URL_RE.finditer(content):
+                reference = (match.group("url") or "").strip()
+                if reference and not reference.lower().startswith(("data:", "blob:", "javascript:", "#")):
+                    references.add(reference)
+            for match in CSS_IMPORT_RE.finditer(content):
+                reference = (match.group("url") or "").strip()
+                if reference and not reference.lower().startswith(("data:", "blob:", "javascript:", "#")):
+                    references.add(reference)
+            for reference in list(references)[:200]:
+                normalized = self._normalize_url(reference, base_url)
+                if normalized and self.context.is_in_scope(normalized) and len(self.assets_found) < 500:
+                    self.assets_found.add(normalized)
+            self.context.set_shared_data("asset_references", self.assets_found)
+            return set(), set()
+
+        # JSON, JSON:API, GraphQL JSON and vendor +json documents.
         if 'json' in content_type:
             try:
                 self._extract_apis_from_json(json.loads(content), base_url)
@@ -458,9 +1154,13 @@ class UniversalCrawlerModule(ScannerModule):
         if not url: return False
         try:
             p = urlparse(url)
-            if p.scheme not in ('http', 'https'): return False
-            if p.netloc.lower() not in self.allowed_domains: return False
-            if any(p.path.lower().endswith(ext) for ext in BINARY_EXT_BLACKLIST): return False
+            host = (p.hostname or '').lower().rstrip('.')
+            if p.scheme not in ('http', 'https') or not host:
+                return False
+            if not self.context.is_in_scope(url):
+                return False
+            if any(p.path.lower().endswith(ext) for ext in BINARY_EXT_BLACKLIST):
+                return False
             return self._respect_robots(url)
         except Exception:
             return False
@@ -468,11 +1168,18 @@ class UniversalCrawlerModule(ScannerModule):
     def _respect_robots(self, url: str) -> bool:
         domain = urlparse(url).netloc
         if domain not in self.robot_parsers:
-            rp = RobotFileParser(urljoin(url, '/robots.txt'))
+            robots_url = urljoin(url, '/robots.txt')
+            rp = RobotFileParser(robots_url)
             try:
-                rp.read()
-            except Exception:
-                rp = RobotFileParser()
+                # Do not let RobotFileParser.read() open its own unguarded socket.
+                response = self.context.make_request('get', robots_url)
+                if response is not None and response.status_code == 200:
+                    rp.parse(response.text.splitlines())
+                else:
+                    rp.parse([])
+            except Exception as exc:
+                self.logger.debug("robots.txt retrieval failed for %s: %s", domain, exc)
+                rp.parse([])
             self.robot_parsers[domain] = rp
 
         ua = random.choice(USER_AGENTS)

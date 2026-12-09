@@ -16,12 +16,12 @@ logger = logging.getLogger('alembic.env')
 
 
 def get_engine():
-    try:
-        # this works with Flask-SQLAlchemy<3 and Alchemical
-        return current_app.extensions['migrate'].db.get_engine()
-    except (TypeError, AttributeError):
-        # this works with Flask-SQLAlchemy>=3
-        return current_app.extensions['migrate'].db.engine
+    migrate_db = current_app.extensions['migrate'].db
+    # Flask-SQLAlchemy >=3 exposes the active bind through the engine property.
+    # Older releases use get_engine(); prefer the property to avoid deprecation.
+    if hasattr(migrate_db, "engine"):
+        return migrate_db.engine
+    return migrate_db.get_engine()
 
 
 def get_engine_url():

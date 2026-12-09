@@ -10,7 +10,6 @@ import logging
 import os
 import random
 import secrets
-import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -24,6 +23,7 @@ from flask import (Blueprint, Response, current_app, flash, jsonify,
                    url_for, abort)
 from flask_login import current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import generate_csrf
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 # [الإصلاح الحرج 1] استيراد Message الصحيح الخاص بـ Flask-Mail
 from flask_mail import Message
@@ -34,9 +34,15 @@ from .decorators import api_auth_required
 from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
                     LoginForm, RegistrationForm, RequestResetForm,
                     ResetPasswordForm, TwoFaForm)
-from .models import Scan, User
+from .models import Scan, User, SiteProfile
+from .site_intelligence import get_site_profile_for_owner
+from .critical_route_testing import (
+    CriticalRouteTestError,
+    validate_critical_route_test_target,
+)
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
+from .queueing import enqueue_scan, cancel_queued_scan, reconcile_scan_state, ScanQueueError
 from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
                     logger, send_password_reset_email, confirm_token,
                     send_confirmation_email, validate_scan_options)
@@ -48,6 +54,7 @@ from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
 # الذي يدير سره بشكل صحيح من البيئة).
 
 @main_bp.route('/')
+@limiter.exempt
 def index_route():
     context = {"current_year": datetime.now().year}
     if current_user.is_authenticated:
@@ -55,6 +62,47 @@ def index_route():
         session['scan_verification_token'] = scan_verification_token
         context['scan_verification_token'] = scan_verification_token
         context['csrf_token_for_form'] = generate_csrf()
+
+        # The dashboard history is strictly tenant-scoped and intentionally
+        # bounded; report JSON is read only to build safe summary metadata.
+        recent_scans = (
+            Scan.query
+            .filter_by(user_id=current_user.id)
+            .order_by(Scan.created_at.desc())
+            .limit(8)
+            .all()
+        )
+        history = []
+        for item in recent_scans:
+            try:
+                report = json.loads(item.results or "{}")
+                if not isinstance(report, dict):
+                    report = {}
+            except (TypeError, ValueError, json.JSONDecodeError):
+                report = {}
+            findings = report.get("vulnerabilities")
+            if not isinstance(findings, list):
+                findings = []
+            stats = report.get("scan_stats")
+            if not isinstance(stats, dict):
+                stats = {}
+            status = str(item.status or "queued").strip().lower()
+            status = {
+                "finished": "completed",
+                "failed": "error",
+                "cancelled": "aborted",
+                "canceled": "aborted",
+            }.get(status, status)
+            history.append({
+                "scan_id": item.id,
+                "target_url": item.target_url,
+                "status": status,
+                "created_at": item.created_at.strftime("%Y-%m-%d %H:%M") if item.created_at else "—",
+                "finding_count": len(findings),
+                "risk_score": report.get("risk_score", 0) or 0,
+                "duration": stats.get("duration"),
+            })
+        context["recent_scans"] = history
     return render_template('index.html', title="Home", **context)
 
 
@@ -100,12 +148,24 @@ def register_route():
 
     form = RegistrationForm()
     if form.validate_on_submit():
-        user = User(username=form.username.data, email=form.email.data)
+        # Temporary free preview has no SMTP delivery. This flag is opt-in and
+        # must remain disabled in normal deployments.
+        preview_auto_confirm = os.getenv("SCANNER_PREVIEW_AUTO_CONFIRM", "0").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        user = User(
+            username=form.username.data,
+            email=form.email.data.strip().lower(),
+            is_email_confirmed=preview_auto_confirm,
+        )
         user.set_password(form.password.data)
         db.session.add(user)
         db.session.commit()
-        send_confirmation_email(user.email)
-        flash('تم إنشاء حسابك بنجاح! الرجاء مراجعة بريدك الإلكتروني للتفعيل.', 'success')
+        if preview_auto_confirm:
+            flash('تم تفعيل حسابك في وضع العرض المؤقت دون تأكيد البريد الإلكتروني.', 'warning')
+        else:
+            send_confirmation_email(user.email)
+            flash('تم إنشاء حسابك بنجاح! الرجاء مراجعة بريدك الإلكتروني للتفعيل.', 'success')
         return redirect(url_for('main.login_route'))
 
     return render_template('register.html', title='إنشاء حساب', form=form)
@@ -168,8 +228,19 @@ def login_route():
                 flash('إجابة التحقق غير صحيحة.', 'danger')
                 return redirect(url_for('main.login_route'))
 
-        user = User.query.filter_by(email=form.email.data).first()
+        login_identifier = form.identifier.data.strip()
+        normalized_identifier = login_identifier.casefold()
+        user = User.query.filter(
+            or_(
+                func.lower(User.email) == normalized_identifier,
+                func.lower(User.username) == normalized_identifier,
+            )
+        ).first()
         if user and user.check_password(form.password.data):
+            if not user.is_email_confirmed:
+                flash('يرجى تأكيد بريدك الإلكتروني قبل تسجيل الدخول.', 'warning')
+                return redirect(url_for('main.login_route'))
+
             session.pop('login_attempts', None)
             session.pop('captcha_sig', None)
             session.pop('captcha_ts', None)
@@ -183,14 +254,14 @@ def login_route():
             return redirect(url_for('main.index_route'))
 
         session['login_attempts'] = attempts + 1
-        flash('البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
+        flash('اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
         return redirect(url_for('main.login_route'))
 
     return render_template('login.html', title='تسجيل الدخول', form=form,
                            show_captcha=show_captcha, captcha_question=captcha_question)
 
 
-@main_bp.route('/logout')
+@main_bp.route('/logout', methods=['POST'])
 @login_required
 def logout_route():
     logout_user()
@@ -302,10 +373,26 @@ def verify_2fa_route():
 @main_bp.route('/disable-2fa', methods=['POST'])
 @login_required
 def disable_2fa_route():
+    # Disabling a second factor is a sensitive account-security action.
+    password = request.form.get('current_password', '')
+    otp = request.form.get('otp', '').strip()
+
+    if not current_user.is_2fa_enabled or not current_user.otp_secret:
+        flash('المصادقة الثنائية غير مفعّلة على هذا الحساب.', 'info')
+        return redirect(url_for('main.profile_route'))
+
+    if not current_user.check_password(password):
+        flash('كلمة المرور الحالية غير صحيحة؛ لم يتم تعطيل المصادقة الثنائية.', 'danger')
+        return redirect(url_for('main.profile_route'))
+
+    if not otp or not pyotp.TOTP(current_user.otp_secret).verify(otp, valid_window=1):
+        flash('رمز المصادقة الحالي غير صحيح؛ لم يتم تعطيل المصادقة الثنائية.', 'danger')
+        return redirect(url_for('main.profile_route'))
+
     current_user.is_2fa_enabled = False
     current_user.otp_secret = None
     db.session.commit()
-    flash('تم تعطيل المصادقة الثنائية.', 'success')
+    flash('تم تعطيل المصادقة الثنائية بعد إعادة التحقق من هويتك.', 'success')
     return redirect(url_for('main.profile_route'))
 
 
@@ -317,13 +404,34 @@ def request_reset_route():
     if current_user.is_authenticated:
         return redirect(url_for('main.index_route'))
     form = RequestResetForm()
+    mail_available = all(
+        current_app.config.get(key)
+        for key in ("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")
+    )
     if form.validate_on_submit():
-        user = User.query.filter_by(email=form.email.data).first()
-        if user:
-            send_password_reset_email(user)
-        flash('إذا كان حسابك موجودًا، فقد تم إرسال بريد إلكتروني يحتوي على تعليمات لإعادة تعيين كلمة المرور.', 'info')
+        email = (form.email.data or "").strip().lower()
+        user = User.query.filter_by(email=email).first()
+        if not mail_available:
+            # Do not generate or reveal reset links in a public preview without
+            # mailbox verification. The preview must fail closed.
+            flash(
+                "استعادة كلمة المرور غير متاحة حاليًا: خدمة البريد SMTP غير مهيأة على النسخة التجريبية.",
+                "warning",
+            )
+        else:
+            if user:
+                send_password_reset_email(user.email)
+            flash(
+                "إذا كان الحساب موجودًا، فستصل تعليمات إعادة التعيين إلى بريده الإلكتروني.",
+                "info",
+            )
         return redirect(url_for('main.login_route'))
-    return render_template('request_reset.html', title='طلب إعادة تعيين كلمة المرور', form=form)
+    return render_template(
+        'request_reset.html',
+        title='طلب إعادة تعيين كلمة المرور',
+        form=form,
+        mail_available=mail_available,
+    )
 
 
 @main_bp.route("/reset-password/<token>", methods=['GET', 'POST'])
@@ -353,83 +461,239 @@ def reset_password_route(token):
 @login_required
 @limiter.limit("5 per 10 minutes")
 def scan_route():
+    is_async_request = request.headers.get("X-Requested-With", "").lower() == "xmlhttprequest"
 
+    def scan_error(message, status_code=400):
+        if is_async_request:
+            return jsonify({"status": "error", "message": message}), status_code
+        flash(message, "danger")
+        return redirect(url_for('main.index_route'))
 
     try:
         options = validate_scan_options(request.form)
         target_url = options['target_url']
-    except ValueError as e:
-        flash(str(e), "danger")
-        return redirect(url_for('main.index_route'))
+    except ValueError as exc:
+        return scan_error(str(exc), 400)
 
+    scan_id = str(uuid.uuid4())
     try:
-        scan_id = str(uuid.uuid4())
-        new_scan = Scan(id=scan_id, target_url=target_url, user_id=current_user.id, status='queued')
+        new_scan = Scan(
+            id=scan_id,
+            target_url=target_url,
+            user_id=current_user.id,
+            status='queued'
+        )
         db.session.add(new_scan)
         db.session.commit()
 
-        app_instance = current_app._get_current_object()
-        scanner = EthicalSecurityScannerV7(app_instance, target_url, scan_id, options)
+        # Scan execution is owned by the durable RQ worker, never by a Flask
+        # request/daemon thread. Secrets in options are Fernet-encrypted in Redis.
+        enqueue_scan(scan_id, target_url, str(current_user.id), options)
 
-        scan_thread = threading.Thread(
-            target=scanner.start,
-            name=f"ScannerThread-{scan_id[:8]}",
-            daemon=True
-        )
-        scan_thread.start()
+        progress_url = url_for('main.scan_progress_route', scan_id=scan_id)
+        if is_async_request:
+            return jsonify({
+                "status": "queued",
+                "scan_id": scan_id,
+                "progress_url": progress_url,
+            }), 202
+        flash(f"تم إرسال الفحص إلى طابور التنفيذ: {target_url}", "success")
+        return redirect(progress_url)
 
-        flash(f"تم بدء الفحص بنجاح للهدف: {target_url}", "success")
-        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
-
-    except Exception as e:
+    except ScanQueueError as exc:
         db.session.rollback()
-        logger.critical(f"فشل بدء الفحص لـ {target_url}: {e}", exc_info=True)
-        flash("حدث خطأ غير متوقع أثناء تهيئة الفحص.", "danger")
+        scan = db.session.get(Scan, scan_id)
+        if scan:
+            scan.status = 'error'
+            db.session.commit()
+        logger.error("Unable to queue scan %s: %s", scan_id, exc)
+        message = "تعذر إرسال الفحص إلى عامل التنفيذ. تحقق من Redis ومفتاح تشفير مهام الفحص."
+        if is_async_request:
+            return jsonify({"status": "error", "message": message}), 503
+        flash(message, "danger")
         return redirect(url_for('main.index_route'))
+    except Exception as exc:
+        db.session.rollback()
+        logger.critical("Failed to create scan %s for %s: %s", scan_id, target_url, exc, exc_info=True)
+        message = "حدث خطأ غير متوقع أثناء إنشاء مهمة الفحص. راجع سجلات الخادم."
+        if is_async_request:
+            return jsonify({"status": "error", "message": message}), 500
+        flash(message, "danger")
+        return redirect(url_for('main.index_route'))
+
+
+def _resolve_scan_status(database_status, redis_status):
+    """Resolve stale queue cache state against the authoritative persisted scan row."""
+    aliases = {
+        "finished": "completed",
+        "failed": "error",
+        "canceled": "aborted",
+        "cancelled": "aborted",
+    }
+
+    def normalize(value):
+        normalized = str(value or "").strip().lower()
+        return aliases.get(normalized, normalized)
+
+    database_state = normalize(database_status)
+    redis_state = normalize(redis_status)
+    terminal_states = {"completed", "error", "aborted"}
+
+    # The database is committed before the worker publishes its terminal Redis
+    # event. If Redis is left at "queued"/"running", never hide the final report.
+    if database_state in terminal_states:
+        return database_state
+    if redis_state in terminal_states:
+        return redis_state
+
+    rank = {
+        "": -1,
+        "queued": 0,
+        "deferred": 1,
+        "scheduled": 1,
+        "started": 2,
+        "running": 2,
+    }
+    if rank.get(redis_state, -1) > rank.get(database_state, -1):
+        return redis_state
+    return database_state or redis_state or "queued"
 
 
 @main_bp.route('/scan_status/<scan_id>')
 @login_required
 @limiter.limit("200 per minute")
 def scan_status_route(scan_id):
-    """نقطة نهاية لجلب الحالة الحية من Redis مع معالجة أخطاء قوية."""
-    # [إصلاح 1] تهيئة المتغيرات فوراً لمنع UnboundLocalError
-    info = {}
-    log = []
-
+    """Return reconciled scan status; the persisted report wins over stale cache state."""
     scan = db.session.get(Scan, scan_id)
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error', 'message': 'Access denied'}), 403
 
+    reconcile_scan_state(scan)
+
+    # Resolve the connection dynamically. Flask's app factory may reconnect
+    # Redis after blueprints were imported in long-lived worker/web processes.
+    import scanner as scanner_package
+    status_redis = scanner_package.redis_client or redis_client
+
+    info = {}
+    log = []
     try:
-        if redis_client:
-            pipe = redis_client.pipeline()
+        if status_redis is not None:
+            pipe = status_redis.pipeline()
             pipe.hgetall(f"scan:{scan_id}")
-            pipe.lrange(f"scan_log:{scan_id}", -15, -1)
+            pipe.lrange(f"scan_log:{scan_id}", -200, -1)
             redis_data, log = pipe.execute()
             if redis_data:
                 info = redis_data
-    except Exception as e:
-        logger.error(f"Redis fetch error: {e}")
-        info = {'status': scan.status}
+    except Exception:
+        logger.exception("Redis status read failed for scan %s; falling back to PostgreSQL.", scan_id)
 
-    # تحديد الحالة (الريديس أولاً ثم قاعدة البيانات)
-    status = info.get('status') or scan.status or 'queued'
+    database_status = str(scan.status or "queued").strip().lower()
+    redis_status = info.get("status", "")
+    status = _resolve_scan_status(database_status, redis_status)
+    is_finished = status in {"completed", "error", "aborted"}
 
-    # [مهم] تأكد أن رابط النتائج يظهر في كل حالات النهاية
-    is_finished = status in ['completed', 'error', 'aborted']
+    # Repair stale Redis state from the committed Scan row. This keeps other
+    # clients and subsequent progress reads consistent after a worker succeeds.
+    if is_finished and redis_status != status and status_redis is not None:
+        try:
+            cache_update = {
+                "status": status,
+                "phase": "Finalized" if status != "error" else "Worker Error",
+                "finished_at_epoch": info.get("finished_at_epoch") or time.time(),
+            }
+            if status == "completed":
+                cache_update["progress"] = 100
+            status_redis.hset(f"scan:{scan_id}", mapping=cache_update)
+            info.update(cache_update)
+            terminal_note = (
+                f"[STATE SYNC] Persisted scan state reconciled as {status}; "
+                "the cached queue state was stale."
+            )
+            if terminal_note not in log:
+                log = list(log or []) + [terminal_note]
+        except Exception:
+            logger.exception("Unable to repair stale Redis state for scan %s.", scan_id)
+
     results_url = url_for('main.results_route', scan_id=scan_id) if is_finished else None
+
+    try:
+        report = json.loads(scan.results or "{}")
+        if not isinstance(report, dict):
+            report = {}
+    except (json.JSONDecodeError, TypeError):
+        report = {}
+    scan_stats = report.get("scan_stats")
+    if not isinstance(scan_stats, dict):
+        scan_stats = {}
+
+    def integer_metric(cache_key, report_key, default=0):
+        value = info.get(cache_key)
+        if value in (None, ""):
+            value = scan_stats.get(report_key, default)
+        try:
+            return max(0, int(float(value or 0)))
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+    try:
+        started_at = float(info.get("started_at_epoch") or scan_stats.get("start_time") or 0)
+        queued_at = float(info.get("queued_at_epoch") or 0)
+        finished_at = float(info.get("finished_at_epoch") or scan_stats.get("end_time") or 0)
+    except (TypeError, ValueError, OverflowError):
+        started_at = queued_at = finished_at = 0.0
+
+    if started_at > 0 and is_finished and finished_at <= 0:
+        finished_at = started_at
+    elapsed_end = finished_at if is_finished and finished_at > 0 else time.time()
+    elapsed_seconds = max(0, int(elapsed_end - started_at)) if started_at > 0 else 0
+    if elapsed_seconds == 0 and is_finished:
+        duration = scan_stats.get("duration")
+        if isinstance(duration, str):
+            try:
+                elapsed_seconds = max(0, int(float(duration.strip().split()[0])))
+            except (ValueError, IndexError):
+                pass
+
+    queue_wait_seconds = (
+        max(0, int((started_at or time.time()) - queued_at))
+        if queued_at > 0 else 0
+    )
+
+    vulnerabilities = report.get("vulnerabilities")
+    if not isinstance(vulnerabilities, list):
+        vulnerabilities = []
+    progress = 100 if status == "completed" else integer_metric("progress", "progress", 0)
+    phase = "Finalized" if is_finished else info.get("phase", "Queued" if status == "queued" else "Processing")
+
+    if is_finished and not log:
+        log = [f"[STATE] Scan finished with status {status}; persisted report is available."]
 
     return jsonify({
         'status': status,
-        'progress': int(info.get('progress', 0)),
-        'phase': info.get('phase', 'Processing'),
+        'progress': progress,
+        'elapsed_seconds': elapsed_seconds,
+        'queue_wait_seconds': queue_wait_seconds,
+        'phase': phase,
         'log': log,
         'results_url': results_url,
         'live_stats': {
-            'requests_made': info.get('requests_made', '0'),
-            'vulnerabilities_found': info.get('vulnerabilities_found', '0'),
-            'errors_encountered': info.get('errors_encountered', '0')
+            'requests_made': integer_metric('requests_made', 'requests_made'),
+            'requests_blocked': integer_metric('requests_blocked', 'requests_blocked'),
+            'network_operations': integer_metric('network_operations', 'network_operations'),
+            'max_network_operations': integer_metric('max_network_operations', 'max_network_operations'),
+            'max_duration_seconds': integer_metric('max_duration_seconds', 'max_duration_seconds'),
+            'network_rate_per_second': info.get('network_rate_per_second', '5'),
+            'network_rate_burst': info.get('network_rate_burst', '10'),
+            'rate_limit_waits': integer_metric('rate_limit_waits', 'rate_limit_waits'),
+            'resource_budget_exhausted': info.get('resource_budget_exhausted', scan_stats.get('resource_budget_exhausted', '')),
+            'modules_total': integer_metric('modules_total', 'modules_total'),
+            'modules_completed': integer_metric('modules_completed', 'modules_completed'),
+            'modules_cached': integer_metric('modules_cached', 'modules_cached'),
+            'modules_failed': integer_metric('modules_failed', 'modules_failed'),
+            'modules_active': integer_metric('modules_active', 'modules_active'),
+            'vulnerabilities_found': integer_metric('vulnerabilities_found', 'vulnerabilities_found', len(vulnerabilities)) or len(vulnerabilities),
+            'errors_encountered': integer_metric('errors_encountered', 'errors_encountered')
         }
     })
 
@@ -437,71 +701,360 @@ def scan_status_route(scan_id):
 @main_bp.route('/abort_scan/<scan_id>', methods=['POST'])
 @login_required
 def abort_scan_route(scan_id):
-    """يرسل إشارة إيقاف عبر Redis ويترك المحرك يتولى حفظ البيانات المكتشفة."""
+    """Cancel a queued job immediately or signal cooperative cancellation to a running worker."""
     scan = db.session.get(Scan, scan_id)
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error'}), 403
 
-    # [إصلاح حاسم] لا نغير حالة قاعدة البيانات هنا!
-    # نكتفي بإرسال الإشارة لـ Redis، والمحرك (Thread) هو من سيحفظ النتائج ويغير الحالة في قاعدة البيانات.
-    if redis_client:
-        redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
-        redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Abort signal sent. Finalizing collected data...")
-        return jsonify({'status': 'success'})
+    if scan.status in ('completed', 'error', 'aborted'):
+        return jsonify({'status': 'already_finished', 'scan_status': scan.status}), 409
 
-    else:
-        scan.status = 'aborted'
-        db.session.commit()
-        return jsonify({'status': 'success'})
+    if redis_client is None:
+        return jsonify({'status': 'error', 'message': 'Queue service unavailable.'}), 503
+
+    try:
+        cancelled_before_start = cancel_queued_scan(scan_id)
+        if cancelled_before_start:
+            try:
+                previous_results = json.loads(scan.results or "{}")
+            except (json.JSONDecodeError, TypeError):
+                previous_results = {}
+            consent_metadata = (
+                previous_results.get("critical_route_test")
+                if isinstance(previous_results, dict) else None
+            )
+            scan.status = 'aborted'
+            aborted_results = {
+                'scan_id': scan_id,
+                'target': scan.target_url,
+                'scan_time': datetime.now(timezone.utc).isoformat(),
+                'vulnerabilities': [],
+                'risk_score': 0,
+                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+            }
+            if isinstance(consent_metadata, dict):
+                aborted_results["critical_route_test"] = consent_metadata
+            scan.results = json.dumps(aborted_results, ensure_ascii=False)
+            db.session.commit()
+            if isinstance(consent_metadata, dict):
+                from .tasks import _update_critical_route_audit
+                _update_critical_route_audit(
+                    current_app._get_current_object(),
+                    scan_id,
+                    {
+                        "critical_route_parent_scan_id": consent_metadata.get("parent_scan_id"),
+                        "critical_route_asset_key": consent_metadata.get("route_asset_key"),
+                    },
+                    "aborted",
+                )
+            redis_client.hset(f"scan:{scan_id}", "status", "aborted")
+            redis_client.rpush(f"scan_log:{scan_id}", "[USER ACTION] Cancelled before worker start.")
+            redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+            return jsonify({'status': 'success', 'scan_status': 'aborted'})
+
+        redis_client.hset(f"scan:{scan_id}", 'status', 'aborted')
+        redis_client.rpush(
+            f"scan_log:{scan_id}",
+            "[USER ACTION] Cooperative cancellation requested; worker will persist collected results."
+        )
+        redis_client.ltrim(f"scan_log:{scan_id}", -200, -1)
+        return jsonify({'status': 'success', 'scan_status': 'aborting'})
+    except Exception as exc:
+        current_app.logger.exception("Unable to abort scan %s: %s", scan_id, exc)
+        return jsonify({'status': 'error', 'message': 'Unable to request scan cancellation.'}), 503
 
 
 @main_bp.route('/results/<scan_id>')
 @login_required
 def results_route(scan_id):
-    """يعرض صفحة النتائج مع حل مشكلة التزامن."""
+    """Render the persisted report without blocking a web worker while waiting for data."""
     scan = db.session.get(Scan, scan_id)
     if not scan or scan.user_id != current_user.id:
         abort(404)
 
-    # 1. جلب الحالة "الحقيقية" من Redis
-    live_status = scan.status
-    if redis_client:
-        redis_status = redis_client.hget(f"scan:{scan_id}", 'status')
-        if redis_status: live_status = redis_status
+    # Reconcile the durable job first. A committed terminal database state wins
+    # over stale Redis state, matching the live-status endpoint.
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+    redis_status = ""
+    try:
+        if redis_client is not None:
+            redis_status = redis_client.hget(f"scan:{scan_id}", "status") or ""
+    except Exception:
+        logger.debug("Unable to read cached status for report %s; using PostgreSQL.", scan_id, exc_info=True)
 
-    # 2. إذا كان الفحص يعمل، أعده لصفحة التقدم
-    if live_status not in ['completed', 'error', 'aborted']:
-        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
+    status = _resolve_scan_status(scan.status, redis_status)
+    if status not in {"completed", "error", "aborted"}:
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 
-    # 3. [حل مشكلة اختفاء النتائج] الانتظار الذكي للحفظ
-    # إذا كانت الحالة منتهية ولكن الحقل فارغ، ننتظر المحرك قليلاً ليقوم بـ Commit
-    results = {}
-    max_wait = 5  # انتظر حتى 5 ثانية للتجريب
-    waited = 0
-    while waited < max_wait:
-        if scan.results and scan.results != '{}' and scan.results != 'null':
-            try:
-                results = json.loads(scan.results)
-                # إذا فعلاً فيه ثغرات، اخرج فورًا
-                if results.get('vulnerabilities'):
-                    break
-            except Exception:
-                pass
-        time.sleep(1)
-        waited += 1
-        db.session.refresh(scan)
+    report_warning = None
+    try:
+        results = json.loads(scan.results or "{}")
+        if not isinstance(results, dict):
+            raise ValueError("Persisted report is not a JSON object.")
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.error("Results Parse Error for scan %s: %s", scan_id, exc)
+        results = {}
+
+    if not results:
+        report_warning = "تعذر تحميل التقرير المحفوظ بالكامل. البيانات المعروضة أدناه قد تكون غير مكتملة."
+        results = {
+            "scan_id": scan.id,
+            "target": scan.target_url,
+            "scan_time": scan.created_at.isoformat() if scan.created_at else datetime.now(timezone.utc).isoformat(),
+            "risk_score": 0,
+            "vulnerabilities": [],
+            "scan_stats": {},
+        }
+
+    vulnerabilities = results.get("vulnerabilities")
+    if not isinstance(vulnerabilities, list):
+        vulnerabilities = []
+        report_warning = report_warning or "قائمة النتائج الفنية غير صالحة في التقرير المحفوظ."
+    results["vulnerabilities"] = [item for item in vulnerabilities if isinstance(item, dict)]
+    results["scan_id"] = results.get("scan_id") or scan.id
+    results["target"] = results.get("target") or scan.target_url
+    scan_stats = results.get("scan_stats")
+    if not isinstance(scan_stats, dict):
+        scan_stats = {}
+    scan_stats["status"] = status
+    results["scan_stats"] = scan_stats
+    results["vulnerabilities"].sort(
+        key=lambda item: SEVERITY_SCORES.get(str(item.get("severity") or "").title(), 0),
+        reverse=True,
+    )
+
+    if status == "error":
+        report_warning = report_warning or "توقف الفحص بسبب خطأ؛ النتائج المتاحة جزئية ولا تمثل تغطية كاملة."
+    elif status == "aborted":
+        report_warning = report_warning or "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
+    elif not results["vulnerabilities"]:
+        report_warning = report_warning or "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة. هذا لا يثبت خلو التطبيق بالكامل."
+
+    lang = request.args.get("lang", "ar")
+    context = _prepare_report_context(results, lang)
+    context["scan_status"] = status
+    context["report_warning"] = report_warning
+    return render_template("results.html", **context)
+
+
+@main_bp.route('/sites')
+@login_required
+def site_profiles_route():
+    """List persistent site maps belonging to the signed-in account."""
+    profiles = (
+        SiteProfile.query
+        .filter_by(owner_id=current_user.id)
+        .order_by(SiteProfile.updated_at.desc())
+        .limit(200)
+        .all()
+    )
+    items = []
+    for profile in profiles:
+        try:
+            graph = json.loads(profile.graph_json or "{}")
+        except (TypeError, ValueError):
+            graph = {}
+        items.append({
+            "profile": profile,
+            "summary": graph.get("summary", {}) if isinstance(graph, dict) else {},
+        })
+    return render_template("site_profiles.html", site_profiles=items)
+
+
+@main_bp.route('/site-map/<int:profile_id>')
+@login_required
+def site_map_route(profile_id):
+    """Render an interactive map only for a site profile owned by this account."""
+    site_profile = get_site_profile_for_owner(current_user.id, profile_id)
+    if site_profile is None:
+        abort(404)
+    return render_template(
+        "site_map.html",
+        site_profile=site_profile,
+        active_test_url=url_for("main.critical_route_active_test_route", profile_id=profile_id),
+        active_test_csrf_token=generate_csrf(),
+    )
+
+
+@main_bp.route('/site-map/<int:profile_id>/active-test', methods=['POST'])
+@login_required
+@limiter.limit("5 per 10 minutes")
+def critical_route_active_test_route(profile_id):
+    """Queue a separately authorized, non-destructive test limited to one inventoried route."""
+    if request.form.get("authorization_confirmed") != "yes":
+        flash("لم يتم بدء الاختبار: يجب تأكيد امتلاك الموقع أو وجود تفويض كتابي ساري.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+    if request.form.get("risk_acknowledged") != "yes":
+        flash("لم يتم بدء الاختبار: يجب الإقرار بمخاطر إرسال طلبات اختبار نشطة.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+    if request.form.get("typed_confirmation", "").strip() != "AUTHORIZE ACTIVE TEST":
+        flash("لم يتم بدء الاختبار: عبارة التأكيد غير مطابقة.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+    profile = db.session.execute(
+        db.select(SiteProfile).where(
+            SiteProfile.id == int(profile_id),
+            SiteProfile.owner_id == current_user.id,
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        abort(404)
 
     try:
-        results = json.loads(scan.results or '{}')
-        if results.get('vulnerabilities'):
-            results['vulnerabilities'].sort(key=lambda v: SEVERITY_SCORES.get(v.get('severity'), 0), reverse=True)
-    except Exception as e:
-        logger.error(f"Results Parse Error: {e}")
+        graph = json.loads(profile.graph_json or "{}")
+    except (TypeError, ValueError):
+        graph = {}
+    route_key = str(request.form.get("route_key") or "").strip()
+    candidate_url = str(request.form.get("target_url") or "").strip()
+    try:
+        selected = validate_critical_route_test_target(
+            graph, profile.canonical_origin, route_key, candidate_url
+        )
+    except CriticalRouteTestError as exc:
+        flash(f"تم رفض الاختبار النشط: {exc}", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
 
-    # [إصلاح 2] تنظيف الكود المتكرر - استدعاء واحد فقط للقالب
-    lang = request.args.get('lang', 'ar')
-    context = _prepare_report_context(results, lang)
-    return render_template('results.html', **context)
+    source_scan = db.session.get(Scan, profile.last_scan_id) if profile.last_scan_id else None
+    if source_scan is None or source_scan.user_id != current_user.id or source_scan.status != "completed":
+        flash("لا يمكن التحقق من فحص المصدر المرتبط بالخريطة. أعد تشغيل فحص اكتشاف مكتمل أولاً.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+    try:
+        source_results = json.loads(source_scan.results or "{}")
+    except (TypeError, ValueError):
+        source_results = {}
+    if not isinstance(source_results, dict):
+        source_results = {}
+    audit_entries = source_results.setdefault("critical_route_active_tests", [])
+    if not isinstance(audit_entries, list):
+        audit_entries = []
+        source_results["critical_route_active_tests"] = audit_entries
+
+    # Avoid duplicate queueing while an identical route test is still pending or running.
+    for existing in audit_entries[-50:]:
+        if not isinstance(existing, dict) or existing.get("route_asset_key") != route_key:
+            continue
+        child = db.session.get(Scan, str(existing.get("scan_id") or "")) if existing.get("scan_id") else None
+        if child is not None and child.user_id == current_user.id and child.status in {"queued", "running", "scanning"}:
+            flash("يوجد اختبار نشط قيد التنفيذ لهذا المسار بالفعل.", "warning")
+            return redirect(url_for("main.scan_progress_route", scan_id=child.id))
+
+    scan_id = str(uuid.uuid4())
+    target_url = candidate_url
+    try:
+        options = validate_scan_options({
+            "target_url": target_url,
+            "authorization": True,
+            "thread_count": 5,
+            "max_depth": 1,
+            "timeout": 10,
+            "max_network_operations": 120,
+            "max_duration_seconds": 300,
+            "max_cpu_seconds": 180,
+            "max_memory_mb": 256,
+            "scope_domains": selected["host"],
+            "scope_paths": [selected["request_path"]],
+            "site_intelligence_enabled": False,
+            "modules": [
+                "UniversalCrawlerModule",
+                "UniversalApplicationSurfaceModule",
+                "SQLInjectionModuleV5",
+                "XSSModuleV5",
+                "AdaptiveBehaviorModule",
+                "SecurityHeadersModule",
+                "InformationDisclosureModule",
+            ],
+        })
+        # This workflow never selects destructive/state-transition modules.
+        # The central safe-request policy remains enabled for every target request.
+        options["assessment_mode"] = "adaptive"
+        options["scope_paths"] = [selected["request_path"]]
+        options["scope_hosts_exact"] = True
+        # Disable aiohttp and browser crawling: the shared URL-aware policy
+        # enforces exact path scope for each Requests-based target operation.
+        options["async_crawl"] = False
+        options["dynamic_analysis"] = "off"
+        options["site_intelligence_enabled"] = False
+        options["adaptive_discovery"] = True
+        options["critical_route_test"] = True
+        options["require_explicit_read_only_post"] = True
+        options["critical_route_parent_scan_id"] = source_scan.id
+        options["critical_route_asset_key"] = route_key
+        options["critical_route_inputs"] = selected["observed_forms"]
+
+        child_scan = Scan(
+            id=scan_id,
+            target_url=target_url,
+            user_id=current_user.id,
+            status="queued",
+            results=json.dumps({
+                "scan_id": scan_id,
+                "target": target_url,
+                "critical_route_test": {
+                    "parent_scan_id": source_scan.id,
+                    "route_asset_key": route_key,
+                },
+            }, ensure_ascii=False),
+        )
+        audit_entry = {
+            "scan_id": scan_id,
+            "source_scan_id": source_scan.id,
+            "route_asset_key": route_key,
+            "route_locator": selected["locator"],
+            "route_risk": selected["route_risk"],
+            "route_risk_categories": selected["route_risk_categories"],
+            "authorized_by_user_id": int(current_user.id),
+            "authorized_at": datetime.now(timezone.utc).isoformat(),
+            "authorization_basis": "user_attested_site_owner_or_written_permission",
+            "acknowledgement_version": "critical-route-active-test-v1",
+            "acknowledgements": {
+                "permission_confirmed": True,
+                "risk_acknowledged": True,
+                "typed_confirmation": "AUTHORIZE ACTIVE TEST",
+            },
+            "execution_profile": "bounded_non_destructive_active_probes",
+            "scope": {
+                "host": selected["host"],
+                "exact_path": selected["path"],
+                "query_parameter_names": selected["query_parameter_names"],
+                "max_network_operations": 120,
+                "max_duration_seconds": 300,
+            },
+            "status": "queued",
+        }
+        audit_entries.append(audit_entry)
+        source_scan.results = json.dumps(source_results, ensure_ascii=False)
+        db.session.add(child_scan)
+        db.session.commit()
+
+        try:
+            enqueue_scan(scan_id, target_url, str(current_user.id), options)
+        except ScanQueueError:
+            child_scan.status = "error"
+            audit_entry["status"] = "queue_failed"
+            audit_entry["completed_at"] = datetime.now(timezone.utc).isoformat()
+            source_scan.results = json.dumps(source_results, ensure_ascii=False)
+            db.session.commit()
+            flash("تم تسجيل الموافقة، لكن تعذر إدراج الاختبار في الطابور. لم تُرسل طلبات إلى الموقع.", "danger")
+            return redirect(url_for("main.site_map_route", profile_id=profile_id))
+
+        flash(
+            "تم تسجيل الموافقة وإرسال اختبار نشط محدود للمسار المحدد. "
+            "راجع صفحة التقدم لمتابعة الطلبات والنتائج.",
+            "success",
+        )
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
+
+    except ValueError as exc:
+        db.session.rollback()
+        flash(f"تعذر إعداد الاختبار النشط: {exc}", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
+    except Exception as exc:
+        db.session.rollback()
+        current_app.logger.exception("Critical-route active test creation failed for profile %s: %s", profile_id, exc)
+        flash("حدث خطأ أثناء تجهيز الاختبار النشط. لم يتم تأكيد بدء الاختبار.", "danger")
+        return redirect(url_for("main.site_map_route", profile_id=profile_id))
 
 
 @main_bp.route('/ai-recon', methods=['POST'])
@@ -537,10 +1090,20 @@ def scan_progress_route(scan_id):
     scan = db.session.execute(db.select(Scan).filter_by(id=scan_id, user_id=current_user.id)).scalar_one_or_none()
     if not scan: abort(404)
 
-    if scan.status in ['completed', 'error']:
+    # Reconcile a finished RQ job before rendering the progress page. This
+    # also recovers older pages that were opened while their status cache was stale.
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+
+    if scan.status in ['completed', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
-    return render_template('scan_progress.html', scan_id=scan_id, target_url=scan.target_url)
+    return render_template(
+        'scan_progress.html',
+        scan_id=scan_id,
+        target_url=scan.target_url,
+        initial_status=scan.status,
+    )
 
 
 
@@ -552,34 +1115,98 @@ def scan_progress_route(scan_id):
 def download_report_route(scan_id, lang='en'):
     scan = Scan.query.filter_by(id=scan_id, user_id=current_user.id).first_or_404()
 
-    # [التعديل الحاسم] السماح بتحميل التقارير الموق��فة أيضاً
-    if scan.status not in ['completed', 'error', 'aborted']:
-        flash("التقرير غير جاهز بعد.", 'warning')
-        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
-
-
+    # A PDF is another view of the same persisted assessment, so it must use
+    # the same reconciled terminal state and completeness warnings as HTML.
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+    redis_status = ""
     try:
-        results = json.loads(scan.results or '{}')
-    except (json.JSONDecodeError, TypeError):
-        flash("خطأ في بيانات التقرير.", 'danger')
-        return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
+        if redis_client is not None:
+            redis_status = redis_client.hget(f"scan:{scan_id}", "status") or ""
+    except Exception:
+        logger.debug("Unable to read cached status for PDF report %s.", scan_id, exc_info=True)
+    status = _resolve_scan_status(scan.status, redis_status)
+    if status not in {"completed", "error", "aborted"}:
+        flash("التقرير غير جاهز بعد.", "warning")
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
+
+    lang = lang if lang in {"ar", "en"} else "en"
+    report_warning = None
+    try:
+        results = json.loads(scan.results or "{}")
+        if not isinstance(results, dict):
+            raise ValueError("Persisted report is not a JSON object.")
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.error("PDF report data parse failed for scan %s: %s", scan_id, exc)
+        results = {}
+        report_warning = (
+            "تعذر تحميل التقرير المحفوظ بالكامل؛ البيانات المعروضة قد تكون غير مكتملة."
+            if lang == "ar" else
+            "The persisted report could not be fully loaded; the exported data may be incomplete."
+        )
+
+    if not results:
+        results = {
+            "scan_id": scan.id,
+            "target": scan.target_url,
+            "scan_time": scan.created_at.isoformat() if scan.created_at else datetime.now(timezone.utc).isoformat(),
+            "risk_score": 0,
+            "vulnerabilities": [],
+            "scan_stats": {},
+        }
+    results["scan_id"] = results.get("scan_id") or scan.id
+    results["target"] = results.get("target") or scan.target_url
+    vulnerabilities = results.get("vulnerabilities")
+    if not isinstance(vulnerabilities, list):
+        vulnerabilities = []
+        report_warning = report_warning or (
+            "قائمة النتائج الفنية غير صالحة؛ قد يكون التقرير جزئيًا."
+            if lang == "ar" else
+            "The technical findings list is invalid; this report may be partial."
+        )
+    results["vulnerabilities"] = [item for item in vulnerabilities if isinstance(item, dict)]
+    scan_stats = results.get("scan_stats")
+    if not isinstance(scan_stats, dict):
+        scan_stats = {}
+    scan_stats["status"] = status
+    results["scan_stats"] = scan_stats
+
+    if status == "error":
+        report_warning = report_warning or (
+            "توقف الفحص بسبب خطأ؛ النتائج المتاحة جزئية ولا تمثل تغطية كاملة."
+            if lang == "ar" else
+            "The scan ended with an error; available findings are partial and do not represent full coverage."
+        )
+    elif status == "aborted":
+        report_warning = report_warning or (
+            "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
+            if lang == "ar" else
+            "The scan was aborted before completion; available findings are partial."
+        )
+    elif not results["vulnerabilities"]:
+        report_warning = report_warning or (
+            "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة؛ هذا لا يثبت خلو التطبيق بالكامل."
+            if lang == "ar" else
+            "No vulnerabilities were observed within this session's scope and tests; this does not prove the application is vulnerability-free."
+        )
 
     context = _prepare_report_context(results, lang)
+    context["scan_status"] = status
+    context["report_warning"] = report_warning
     rendered_html = render_template('report_template.html', **context)
 
     try:
         config_path = os.getenv('WKHTMLTOPDF_PATH')
         config = pdfkit.configuration(wkhtmltopdf=config_path) if config_path else None
 
-        # [أمان] منع wkhtmltopdf من قراءة الملفات المحلية (LFI)
-        # ملاحظة: 'enable-local-file-access' كانت تُمكّن الوصول عكس ما يقصده التعليق.
+        # Block local-file reads by wkhtmltopdf. Do not enable local-file access.
         options = {
-            'javascript-delay': '2000',  # انتظر ثانيتين ليرسم Chart.js
+            'javascript-delay': '2000',
             'disable-local-file-access': '',
             'encoding': "UTF-8",
             'quiet': ''
         }
-        pdf = pdfkit.from_string(rendered_html, False, options=options)
+        pdf = pdfkit.from_string(rendered_html, False, options=options, configuration=config)
 
         response = make_response(pdf)
         response.headers['Content-Type'] = 'application/pdf'
@@ -587,10 +1214,9 @@ def download_report_route(scan_id, lang='en'):
         return response
 
     except Exception as e:
-        logger.error(f"PDF Generation Error: {e}", exc_info=True)
+        logger.error("PDF Generation Error for scan %s: %s", scan_id, e, exc_info=True)
         flash("خطأ أثناء إنشاء ملف PDF. تأكد من تثبيت وتكوين 'wkhtmltopdf'.", "danger")
         return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
-
 
 # ========================= OAuth Login =========================
 @main_bp.route('/login/<provider>')

@@ -1,0 +1,505 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      REDIS_URL: redis://127.0.0.1:6379/15
+      DATABASE_URL: postgresql+psycopg://scanner:scanner@127.0.0.1:5432/scanner_test
+      SCANNER_JOB_ENCRYPTION_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: scanner_test
+          POSTGRES_USER: scanner
+          POSTGRES_PASSWORD: scanner
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U scanner -d scanner_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Compile Python sources
+        run: python -m compileall -q scanner run.py
+
+      - name: Build and inspect the distributable wheel
+        run: |
+          python -m pip wheel . --no-deps --wheel-dir dist
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheels = list(Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected one wheel, found {wheels}"
+          required = {
+              "scanner/__init__.py",
+              "scanner/modules/__init__.py",
+              "scanner/templates/base.html",
+              "scanner/templates/report_template.html",
+              "scanner/static/js/site_map.js",
+              "scanner/static/js/scan_progress.js",
+              "scanner/static/css/style.css",
+          }
+          with ZipFile(wheels[0]) as archive:
+              members = set(archive.namelist())
+          missing = sorted(required - members)
+          assert not missing, f"Wheel is missing runtime files: {missing}"
+          print(f"Wheel package contents OK: {wheels[0].name}")
+          PY
+
+      - name: Validate interactive map JavaScript
+        run: |
+          node --check scanner/static/js/site_map.js
+          node --check scanner/static/js/scan_progress.js
+
+      - name: Validate Docker Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          rm .env
+
+      - name: Run automated tests
+        run: python -m pytest tests/ -v --tb=short
+
+      - name: Application factory smoke check
+        env:
+          FLASK_SECRET_KEY: ci-only-test-secret-not-for-production
+          REDIS_URL: ""
+        run: |
+          python -c "import pkgutil; setattr(pkgutil, 'ImpImporter', None) if not hasattr(pkgutil, 'ImpImporter') else None; from scanner import create_app; app = create_app(); print('create_app OK')"
+
+
+  docker-stack-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create isolated CI environment
+        run: |
+          cat > .env <<'EOF'
+          FLASK_SECRET_KEY=ci-only-long-session-secret-not-for-production-0123456789
+          SCANNER_FORCE_HTTPS=0
+          SCANNER_TRUST_PROXY=0
+          # Loopback-only target access is enabled only in this disposable CI stack.
+          SCANNER_ALLOW_INTERNAL_TARGETS=1
+          POSTGRES_PASSWORD=ci-postgres-password
+          REDIS_PASSWORD=ci-redis-password
+          SCANNER_JOB_ENCRYPTION_KEY=MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
+          SCAN_QUEUE_NAME=scans
+          SCAN_JOB_TIMEOUT_SECONDS=6000
+          SCAN_DEFAULT_MAX_NETWORK_OPERATIONS=2000
+          SCAN_HARD_MAX_NETWORK_OPERATIONS=5000
+          SCAN_DEFAULT_MAX_DURATION_SECONDS=3600
+          SCAN_HARD_MAX_DURATION_SECONDS=5400
+          SCAN_DEFAULT_MAX_CPU_SECONDS=600
+          SCAN_HARD_MAX_CPU_SECONDS=900
+          SCAN_DEFAULT_MAX_MEMORY_MB=512
+          SCAN_HARD_MAX_MEMORY_MB=1024
+          SCAN_SETUP_RETRY_MAX=2
+          SCAN_SETUP_RETRY_INTERVALS_SECONDS=15,60
+          EOF
+
+      - name: Build and start the full production stack
+        run: docker compose up -d --build
+
+      - name: Wait for the web service health endpoint
+        run: |
+          for attempt in $(seq 1 90); do
+            if curl --fail --silent http://127.0.0.1:5003/ >/dev/null; then
+              echo "Web service is responding."
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs --no-color scanner
+          exit 1
+
+      - name: Verify database migrations, RQ worker, and production module registry
+        run: |
+          docker compose exec -T scanner flask --app run.py db current
+          docker compose exec -T scanner-worker python -c "import os, redis; from rq import Worker; c=redis.Redis.from_url(os.environ['REDIS_URL']); workers=Worker.all(connection=c); assert workers, 'No RQ worker registered'; print('RQ worker(s):', ', '.join(w.name for w in workers))"
+          docker compose exec -T scanner-worker python - <<'PY'
+          from scanner import modules
+          required = {
+              "GraphQLSecurityModule",
+              "DeepDiscoveryModule",
+              "JWTSecurityModule",
+              "RequestSmugglingModule",
+              "CachePoisoningModule",
+              "DOMXSSModule",
+              "ModernAttackSurfaceModule",
+          }
+          missing = sorted(required - set(modules.MODULES))
+          assert not missing, f"Production module registry is incomplete: {missing}"
+          print(f"Production Python 3.11 module registry OK: {len(modules.MODULES)} modules")
+          PY
+
+      - name: Execute a real job through the separate RQ worker
+        run: |
+          docker compose exec -T scanner python - <<'PY'
+          import time
+          import uuid
+          from rq.job import JobStatus
+          from scanner.queueing import get_scan_queue
+
+          nonce = uuid.uuid4().hex
+          queue = get_scan_queue()
+          job = queue.enqueue_call(
+              func="scanner.tasks.run_worker_health_check",
+              args=(nonce,),
+              timeout=60,
+              result_ttl=120,
+              failure_ttl=120,
+          )
+
+          deadline = time.monotonic() + 45
+          while time.monotonic() < deadline:
+              status = job.get_status(refresh=True)
+              status_value = getattr(status, "value", str(status)).lower()
+              if status_value == "finished":
+                  result = job.return_value()
+                  expected = {
+                      "nonce": nonce,
+                      "status": "ok",
+                      "database": "ok",
+                      "redis": "ok",
+                  }
+                  assert result == expected, result
+                  print("Separate RQ worker executed successfully:", result)
+                  break
+              if status_value == "failed":
+                  raise RuntimeError(job.exc_info or "RQ health job failed")
+              time.sleep(0.25)
+          else:
+              raise TimeoutError("Separate RQ worker did not finish the health job within 45 seconds")
+          PY
+
+      - name: Execute an authorized scan through REST API and the separate RQ worker
+        run: |
+          set -euo pipefail
+
+          # Start a loopback-only HTTP fixture inside the worker container.
+          docker compose exec -d scanner-worker sh -c 'mkdir -p /tmp/scan-fixture; printf "<!doctype html><html><head><title>CI Scan Fixture</title></head><body><h1>Authorized CI Target</h1></body></html>" > /tmp/scan-fixture/index.html; python -m http.server 8765 --bind 127.0.0.1 --directory /tmp/scan-fixture >/tmp/scan-fixture/http.log 2>&1 & echo $! >/tmp/scan-fixture/http.pid; wait $!'
+          docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; r=urlopen('http://127.0.0.1:8765/', timeout=3); assert r.status == 200; print('Loopback test target ready:', r.status)"
+
+          # Verify the installed browser is usable through the scoped proxy.
+          docker compose exec -T scanner-worker python - <<'PY'
+          import uuid
+          from scanner import create_app
+          from scanner.scanner_core import EthicalSecurityScannerV7
+
+          app = create_app()
+          engine = None
+          try:
+              with app.app_context():
+                  engine = EthicalSecurityScannerV7(
+                      app,
+                      "http://127.0.0.1:8765/",
+                      "browser-smoke-" + uuid.uuid4().hex[:12],
+                      {
+                          "authorization": True,
+                          "modules": [],
+                          "thread_count": 1,
+                          "timeout": 10,
+                          "max_network_operations": 20,
+                          "max_duration_seconds": 90,
+                          "max_cpu_seconds": 60,
+                          "max_memory_mb": 256,
+                      },
+                  )
+                  driver = engine.selenium_driver
+                  assert driver is not None, "Chromium WebDriver did not initialize."
+                  driver.set_page_load_timeout(20)
+                  driver.get("http://127.0.0.1:8765/")
+                  body_text = driver.find_element("tag name", "body").text
+                  assert "Authorized CI Target" in body_text, body_text
+                  print("Chromium reached the loopback fixture through ScopedBrowserProxy.")
+          finally:
+              if engine is not None:
+                  engine.shutdown_selenium_driver()
+          PY
+
+          # Create an ephemeral API-only user in the disposable CI database.
+          CREDENTIALS="$(docker compose exec -T scanner python - <<'PY'
+          import uuid
+          from scanner import create_app, db
+          from scanner.models import User
+          app = create_app()
+          with app.app_context():
+              username = "ci-worker-e2e-" + uuid.uuid4().hex[:12]
+              user = User(
+                  username=username,
+                  email=username + "@example.test",
+                  password_hash="ci-only-unused-password-hash",
+                  is_email_confirmed=True,
+              )
+              db.session.add(user)
+              db.session.commit()
+              print(username)
+              print(user.api_key)
+          PY
+          )"
+          CI_USERNAME="$(printf '%s\n' "$CREDENTIALS" | sed -n '1p')"
+          API_KEY="$(printf '%s\n' "$CREDENTIALS" | sed -n '2p')"
+          test -n "$CI_USERNAME"
+          test -n "$API_KEY"
+          echo "$CI_USERNAME" > .ci_e2e_username
+          echo "::add-mask::$API_KEY"
+
+          # Submit a small, non-intrusive scan through the public REST API.
+          CREATE_RESPONSE="$(curl --fail-with-body --silent --show-error -X POST http://127.0.0.1:5003/api/v1/scans -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" --data-binary @- <<'JSON'
+          {
+            "target_url": "http://127.0.0.1:8765/",
+            "authorization": true,
+            "options": {
+              "modules": ["UniversalCrawlerModule"],
+              "thread_count": 5,
+              "max_depth": 1,
+              "timeout": 5,
+              "max_network_operations": 50,
+              "max_duration_seconds": 120
+            }
+          }
+          JSON
+          )"
+          SCAN_ID="$(printf '%s' "$CREATE_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan_id"])')"
+          test -n "$SCAN_ID"
+          echo "REST API accepted scan: $SCAN_ID"
+
+          # Poll the authenticated status endpoint until the RQ worker finalizes it.
+          FINAL_STATUS=""
+          for attempt in $(seq 1 120); do
+            STATUS_RESPONSE="$(curl --fail --silent --show-error -H "X-API-Key: $API_KEY" "http://127.0.0.1:5003/api/v1/scans/$SCAN_ID")"
+            FINAL_STATUS="$(printf '%s' "$STATUS_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status", ""))')"
+            case "$FINAL_STATUS" in
+              completed)
+                echo "Separate RQ worker completed scan $SCAN_ID"
+                break
+                ;;
+              error|aborted)
+                echo "Scan finished unexpectedly: $STATUS_RESPONSE"
+                exit 1
+                ;;
+            esac
+            sleep 0.5
+          done
+          test "$FINAL_STATUS" = "completed" || {
+            echo "Scan did not complete within the CI polling window."
+            echo "$STATUS_RESPONSE"
+            exit 1
+          }
+
+          # The report route reads PostgreSQL, so this proves durable final persistence.
+          REPORT="$(curl --fail --silent --show-error -H "X-API-Key: $API_KEY" "http://127.0.0.1:5003/api/v1/scans/$SCAN_ID/report")"
+          printf '%s' "$REPORT" | python3 -c '
+          import json, sys
+          report = json.load(sys.stdin)
+          stats = report.get("scan_stats") or {}
+          assert report.get("target") == "http://127.0.0.1:8765/", report
+          assert stats.get("status") == "completed", stats
+          assert int(stats.get("network_operations", 0)) >= 1, stats
+          assert "job_cpu_seconds" in stats, stats
+          assert "job_memory_peak_delta_mb" in stats, stats
+          assert int(stats.get("max_job_cpu_seconds", 0)) == 600, stats
+          assert int(stats.get("max_job_memory_mb", 0)) == 512, stats
+          print("End-to-end REST/RQ/PostgreSQL scan passed:",
+                {"status": stats.get("status"),
+                 "network_operations": stats.get("network_operations"),
+                 "requests_made": stats.get("requests_made"),
+                 "job_cpu_seconds": stats.get("job_cpu_seconds"),
+                 "job_memory_peak_delta_mb": stats.get("job_memory_peak_delta_mb"),
+                 "max_job_cpu_seconds": stats.get("max_job_cpu_seconds"),
+                 "max_job_memory_mb": stats.get("max_job_memory_mb"),
+                 "findings": len(report.get("vulnerabilities", []))})
+          '
+
+          # Start a controllable target with one in-flight request and a second
+          # link that must NOT be requested after the API cancellation signal.
+          docker compose exec -T scanner-worker sh -c 'cat > /tmp/scan-fixture/cancel_server.py' <<'PY'
+          import time
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          LOG = "/tmp/scan-fixture/cancel_requests.log"
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  with open(LOG, "a", encoding="utf-8") as stream:
+                      stream.write(self.path + "\n")
+                  if self.path == "/":
+                      body = b"<!doctype html><html><body><a href='/slow'>slow</a></body></html>"
+                  elif self.path == "/slow":
+                      time.sleep(8)
+                      body = b"<!doctype html><html><body><a href='/late'>late</a></body></html>"
+                  else:
+                      body = b"<!doctype html><html><body>fixture</body></html>"
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html; charset=utf-8")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def log_message(self, *_args):
+                  return
+
+          HTTPServer(("127.0.0.1", 8766), Handler).serve_forever()
+          PY
+          docker compose exec -d scanner-worker python /tmp/scan-fixture/cancel_server.py
+          docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; assert urlopen('http://127.0.0.1:8766/health', timeout=3).status == 200"
+          docker compose exec -T scanner-worker sh -c ': > /tmp/scan-fixture/cancel_requests.log'
+
+          CANCEL_CREATE="$(curl --fail-with-body --silent --show-error -X POST http://127.0.0.1:5003/api/v1/scans -H "X-API-Key: $API_KEY" -H "Content-Type: application/json" --data-binary @- <<'JSON'
+          {
+            "target_url": "http://127.0.0.1:8766/",
+            "authorization": true,
+            "options": {
+              "modules": ["UniversalCrawlerModule"],
+              "thread_count": 5,
+              "max_depth": 2,
+              "timeout": 20,
+              "max_network_operations": 50,
+              "max_duration_seconds": 120
+            }
+          }
+          JSON
+          )"
+          CANCEL_SCAN_ID="$(printf '%s' "$CANCEL_CREATE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan_id"])')"
+
+          # Wait until the worker has an HTTP request in progress before aborting.
+          SLOW_SEEN=0
+          for attempt in $(seq 1 100); do
+            if docker compose exec -T scanner-worker sh -c "grep -qx '/slow' /tmp/scan-fixture/cancel_requests.log"; then
+              SLOW_SEEN=1
+              break
+            fi
+            sleep 0.25
+          done
+          test "$SLOW_SEEN" = "1" || {
+            docker compose exec -T scanner-worker cat /tmp/scan-fixture/cancel_requests.log
+            echo "Worker never reached the controlled in-flight request."
+            exit 1
+          }
+
+          ABORT_RESPONSE="$(curl --fail --silent --show-error -X POST -H "X-API-Key: $API_KEY" "http://127.0.0.1:5003/api/v1/scans/$CANCEL_SCAN_ID/abort")"
+          ABORT_STATE="$(printf '%s' "$ABORT_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status", ""))')"
+          test "$ABORT_STATE" = "aborting" -o "$ABORT_STATE" = "aborted"
+
+          # Redis may publish the abort signal immediately; wait for the
+          # PostgreSQL-backed report route to become ready before declaring done.
+          REPORT_CODE=""
+          for attempt in $(seq 1 100); do
+            REPORT_CODE="$(curl --silent --show-error -o /tmp/cancel-report.json -w '%{http_code}' -H "X-API-Key: $API_KEY" "http://127.0.0.1:5003/api/v1/scans/$CANCEL_SCAN_ID/report")"
+            if [ "$REPORT_CODE" = "200" ]; then
+              break
+            fi
+            if [ "$REPORT_CODE" != "202" ]; then
+              cat /tmp/cancel-report.json
+              echo "Unexpected report status while waiting for cancellation finalization: $REPORT_CODE"
+              exit 1
+            fi
+            sleep 0.5
+          done
+          test "$REPORT_CODE" = "200" || {
+            echo "The aborted scan did not finalize its PostgreSQL report."
+            exit 1
+          }
+
+          python3 - <<'PY'
+          import json
+          with open("/tmp/cancel-report.json", encoding="utf-8") as stream:
+              report = json.load(stream)
+          stats = report.get("scan_stats") or {}
+          assert stats.get("status") == "aborted", stats
+          print("End-to-end cancellation persisted:", {
+              "scan_id": report.get("scan_id"),
+              "status": stats.get("status"),
+              "network_operations": stats.get("network_operations"),
+          })
+          PY
+
+          BEFORE_COUNT="$(docker compose exec -T scanner-worker sh -c 'wc -l < /tmp/scan-fixture/cancel_requests.log' | tr -d ' ')"
+          sleep 1
+          AFTER_COUNT="$(docker compose exec -T scanner-worker sh -c 'wc -l < /tmp/scan-fixture/cancel_requests.log' | tr -d ' ')"
+          test "$BEFORE_COUNT" = "$AFTER_COUNT"
+          if docker compose exec -T scanner-worker sh -c "grep -qx '/late' /tmp/scan-fixture/cancel_requests.log"; then
+            echo "A new target request was issued after the cancellation signal."
+            exit 1
+          fi
+          echo "Cancellation gate passed: no additional target requests after finalization ($AFTER_COUNT recorded)."
+
+      - name: Collect service status on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --no-color
+
+      - name: Stop and remove the integration stack
+        if: always()
+        run: |
+          if [ -f .ci_e2e_username ]; then
+            CI_USERNAME="$(cat .ci_e2e_username)"
+            docker compose exec -T scanner python - "$CI_USERNAME" <<'PY' || true
+          import sys
+          from scanner import create_app, db, redis_client
+          from scanner.models import User
+          username = sys.argv[1]
+          app = create_app()
+          with app.app_context():
+              user = User.query.filter_by(username=username).first()
+              if user:
+                  if redis_client:
+                      redis_client.delete(f"api_key:{user.api_key}")
+                  db.session.delete(user)
+                  db.session.commit()
+          PY
+          fi
+          docker compose exec -T scanner-worker sh -c 'if [ -f /tmp/scan-fixture/http.pid ]; then kill "$(cat /tmp/scan-fixture/http.pid)" 2>/dev/null || true; fi' || true
+          docker compose down --volumes --remove-orphans

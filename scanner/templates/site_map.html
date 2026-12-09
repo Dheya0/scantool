@@ -1,0 +1,446 @@
+{% extends "base.html" %}
+
+{% block head_extra %}
+<style>
+.site-map-page { color: #e7eaf2; }
+.site-map-hero { background: radial-gradient(circle at 85% 15%, rgba(88,101,242,.18), transparent 34%), #171b2a; border: 1px solid rgba(150,160,190,.16); border-radius: 18px; }
+.site-map-panel { background: #151927; border: 1px solid rgba(150,160,190,.16); border-radius: 16px; }
+.site-map-toolbar .form-control, .site-map-toolbar .form-select { background: #0d1220; color: #e7eaf2; border-color: #343c54; }
+.site-map-canvas { min-height: 580px; height: min(72vh, 900px); overflow: hidden; background: radial-gradient(circle at 50% 50%, rgba(88,101,242,.07), transparent 60%), #0c1020; border: 1px solid rgba(150,160,190,.12); border-radius: 12px; cursor: grab; }
+.site-map-canvas:active { cursor: grabbing; }
+.site-map-canvas svg { display: block; width: 100%; height: 100%; touch-action: none; }
+.site-map-edge { fill: none; stroke: #67708b; stroke-width: 1.4; opacity: .48; }
+.site-map-edge-label { fill: #858da5; font-size: 10px; }
+.site-map-node { cursor: pointer; }
+.site-map-node circle { stroke: rgba(255,255,255,.78); stroke-width: 1.4; filter: drop-shadow(0 2px 7px rgba(0,0,0,.3)); }
+.site-map-node text { fill: #eef1f8; font-size: 12px; pointer-events: none; }
+.site-map-node .node-subtitle { fill: #9ba4bd; font-size: 10px; }
+.site-map-node.selected circle { stroke: #fff; stroke-width: 3; }
+.site-map-node.critical-route circle { stroke: #ff6464; stroke-width: 3; }
+.site-map-node.high-risk-route circle { stroke: #f4b45e; stroke-width: 2.5; }
+.site-map-node.dimmed { opacity: .12; }
+.site-map-detail { min-height: 160px; background: #0c1020; border: 1px solid rgba(150,160,190,.13); border-radius: 12px; }
+.site-map-detail pre { white-space: pre-wrap; word-break: break-word; color: #aeb9d3; font-size: .78rem; }
+.site-map-legend { display: flex; flex-wrap: wrap; gap: .6rem 1rem; }
+.site-map-legend span { color: #9da6bc; font-size: .75rem; display: inline-flex; align-items: center; gap: .4rem; }
+.site-map-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.map-stat { background: #101525; border: 1px solid rgba(150,160,190,.12); border-radius: 12px; padding: .9rem; }
+.map-stat strong { display: block; font-size: 1.35rem; }
+.map-stat small { color: #9ba4bd; }
+.adaptive-plan-panel { background:#151927; border:1px solid rgba(150,160,190,.16); border-radius:16px; }
+.adaptive-plan-table { color:#e7eaf2; }
+.adaptive-plan-table th { color:#9ba4bd; font-size:.78rem; font-weight:600; white-space:nowrap; }
+.adaptive-plan-table td { vertical-align:top; font-size:.86rem; }
+.adaptive-plan-reasons { color:#aeb9d3; font-size:.78rem; margin:0; padding-inline-start:1.1rem; }
+.adaptive-plan-score { font-variant-numeric:tabular-nums; font-weight:700; white-space:nowrap; }
+.adaptive-plan-toolbar { display:grid; grid-template-columns:minmax(220px,1.6fr) repeat(2,minmax(150px,.7fr)) auto; gap:.65rem; align-items:center; margin-bottom:.85rem; }
+.adaptive-plan-toolbar .form-control,.adaptive-plan-toolbar .form-select { background:#0d1220; color:#e7eaf2; border:1px solid #343c54; min-height:42px; }
+.adaptive-plan-toolbar .form-control:focus,.adaptive-plan-toolbar .form-select:focus { border-color:#7887ff; box-shadow:0 0 0 .2rem rgba(120,135,255,.14); }
+.adaptive-plan-workflow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.6rem; margin:1rem 0; }
+.adaptive-plan-stage { background:#101525; border:1px solid rgba(150,160,190,.14); border-radius:12px; padding:.8rem .9rem; min-width:0; }
+.adaptive-plan-stage strong { display:block; color:#edf0f7; font-size:.82rem; margin-bottom:.25rem; }
+.adaptive-plan-stage span { display:block; color:#9ba4bd; font-size:.74rem; line-height:1.55; }
+.adaptive-plan-table tbody tr[hidden] { display:none; }
+.adaptive-plan-empty { border:1px dashed rgba(150,160,190,.25); border-radius:10px; padding:1rem; color:#9ba4bd; text-align:center; }
+@media(max-width:767px){
+ .site-map-canvas{height:66vh;min-height:460px}.site-map-node text{font-size:10px}
+ .adaptive-plan-toolbar{grid-template-columns:1fr 1fr}.adaptive-plan-toolbar label:first-child{grid-column:1/-1}
+ .adaptive-plan-workflow{grid-template-columns:1fr}
+}
+.critical-route-warning { border:1px solid rgba(255,100,100,.42); background:rgba(100,24,34,.22); border-radius:12px; padding:14px; margin-bottom:12px; }
+.critical-route-warning.high { border-color:rgba(244,180,94,.42); background:rgba(113,76,20,.18); }
+.critical-route-dialog { width:min(720px,calc(100vw - 28px)); max-width:none; border:1px solid #47516b; border-radius:16px; padding:0; color:#edf0f7; background:#151927; box-shadow:0 24px 80px rgba(0,0,0,.6); }
+.critical-route-dialog::backdrop { background:rgba(3,6,14,.78); backdrop-filter:blur(4px); }
+.critical-route-dialog .dialog-body { padding:22px; }
+.critical-route-dialog .form-control { background:#0d1220; color:#edf0f7; border-color:#48516a; }
+.critical-route-dialog .acknowledgement { border:1px solid rgba(150,160,190,.2); border-radius:10px; padding:12px; background:#101525; }
+.critical-route-dialog .dialog-warning { border-inline-start:4px solid #ff6464; background:rgba(150,30,40,.16); padding:12px; border-radius:8px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-lg-4 py-4 site-map-page" dir="rtl">
+    <div class="site-map-hero p-4 mb-4">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
+            <div>
+                <div class="small text-primary fw-bold mb-2"><i class="bi bi-diagram-3 me-1"></i> SITE INTELLIGENCE / APPLICATION TOPOLOGY</div>
+                <h1 class="h3 fw-bold mb-2">خريطة التطبيق المستهدف</h1>
+                <div class="text-secondary">{{ site_profile.origin }}</div>
+                <div class="small text-secondary mt-2">
+                    ملف الموقع #{{ site_profile.id }} · {{ site_profile.scan_count }} عمليات فحص محفوظة ·
+                    آخر تحديث: {{ site_profile.last_scan_at or 'غير متوفر' }}
+                </div>
+            </div>
+            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-arrow-right me-1"></i> العودة إلى لوحة الفحص</a>
+        </div>
+    </div>
+
+    {% set graph = site_profile.graph or {} %}
+    {% set summary = graph.get('summary', {}) %}
+    <div class="row g-3 mb-4">
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر</small><strong>{{ summary.get('node_count', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العلاقات</small><strong>{{ summary.get('edge_count', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط النهاية</small><strong>{{ summary.get('endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>مسارات حرجة</small><strong>{{ summary.get('critical_routes', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>مسارات عالية الحساسية</small><strong>{{ summary.get('high_risk_routes', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>التقنيات</small><strong>{{ summary.get('technologies', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>البروتوكولات</small><strong>{{ summary.get('protocols', [])|length }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>المنافذ المصرح بها</small><strong>{{ summary.get('network_ports', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>مزودو الهوية</small><strong>{{ summary.get('identity_providers', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>عقود API</small><strong>{{ summary.get('api_contracts', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>أنواع API</small><strong>{{ summary.get('api_types', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>حقول API</small><strong>{{ summary.get('api_fields', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العمليات والقنوات</small><strong>{{ summary.get('api_operations', 0) + summary.get('message_channels', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط RPC</small><strong>{{ summary.get('rpc_endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>طرق RPC</small><strong>{{ summary.get('rpc_methods', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
+    </div>
+
+    {% set adaptive_plan = site_profile.get('adaptive_test_plan', {}) %}
+    {% if adaptive_plan.get('status') == 'ready' %}
+    {% set adaptive_summary = adaptive_plan.get('summary', {}) %}
+    <div class="adaptive-plan-panel p-3 p-lg-4 mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+            <div>
+                <h2 class="h5 fw-bold mb-1"><i class="bi bi-cpu text-primary me-2"></i>خطة الاختبارات التكيفية المبنية على الأدلة</h2>
+                <p class="small text-secondary mb-0">طبقة توجيه مبنية على الرسم البياني وسجل الأدلة؛ تطابق المهام المؤهلة مع نقاط الإدخال الفعلية لتقديم الأصول الأعلى أولوية إلى الطابور المحدود.</p>
+            </div>
+            <span class="small text-secondary">الإصدار {{ adaptive_plan.get('version', 1) }}</span>
+        </div>
+        <div class="row g-2 mb-3">
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام المراجعة</small><strong>{{ adaptive_summary.get('tasks', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>تتطلب موافقة منفصلة</small><strong>{{ adaptive_summary.get('approval_required', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مرشحة لقراءة آمنة</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مؤجلة لنتيجة نظيفة حديثة</small><strong>{{ adaptive_summary.get('deferred_known_clean', 0) }}</strong></div></div>
+        </div>
+        {% set adaptive_runtime = site_profile.get('adaptive_behavior_summary', {}) %}
+        {% if adaptive_runtime.get('adaptive_plan_status') == 'ready' %}
+        <section class="mb-3" aria-labelledby="adaptive-runtime-heading">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                <h3 class="h6 fw-bold mb-0" id="adaptive-runtime-heading">قياس التوجيه والتنفيذ في الفحص الأخير</h3>
+                <span class="small {{ 'text-success' if adaptive_runtime.get('plan_driven_point_ordering') else 'text-secondary' }}">
+                    {{ 'تم توجيه الطابور وفق الخطة' if adaptive_runtime.get('plan_driven_point_ordering') else 'لم تتحقق مطابقة تنفيذية للخطة' }}
+                </span>
+            </div>
+            <div class="row g-2">
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط طابقت الخطة</small><strong>{{ adaptive_runtime.get('planned_points_matched', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>أُدرجت في حد التنفيذ</small><strong>{{ adaptive_runtime.get('planned_points_selected', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>اختُبرت فعلياً</small><strong>{{ adaptive_runtime.get('planned_points_tested', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام بلا شذوذ متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_clean', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>شذوذ سلوكي متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_anomalous', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام غير حاسمة</small><strong>{{ adaptive_runtime.get('adaptive_tasks_inconclusive', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط تجاوزتها الذاكرة</small><strong>{{ adaptive_runtime.get('deferred_points_skipped', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>طلبات وحدة السلوك</small><strong>{{ adaptive_runtime.get('requests_sent', 0) }}</strong></div></div>
+            </div>
+            <p class="small text-secondary mt-2 mb-0">
+                تُعرض هنا مؤشرات تشغيل من نتيجة الفحص المحفوظة؛ عدد المهام في الخطة لا يساوي عدد الاختبارات المنفّذة. قد تُستبعد نقاط بعد المطابقة بسبب سياسة النطاق أو بوابات السلامة أو عدم استقرار خط الأساس.
+            </p>
+        </section>
+        {% endif %}
+        <div class="adaptive-plan-workflow" aria-label="مراحل دورة الاختبار التكيفي">
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-diagram-3 me-1"></i> 01 · اكتشاف السطح</strong><span>رسم الأصول والعلاقات والعمليات داخل النطاق المصرّح.</span></div>
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-filter-circle me-1"></i> 02 · مطابقة الأدلة</strong><span>ربط المهام بنقاط الإدخال الفعلية، مع استبعاد المهام الحساسة من التوجيه الآمن.</span></div>
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-shield-check me-1"></i> 03 · تنفيذ مضبوط</strong><span>توجيه النقاط المطابقة فقط؛ وتظل بوابات السلامة والميزانية وموافقة المسارات الحرجة حاكمة.</span></div>
+        </div>
+        {% if adaptive_plan.get('tasks') %}
+        <div class="adaptive-plan-toolbar" role="search" aria-label="تصفية مهام الخطة التكيفية">
+            <label class="mb-0">
+                <span class="visually-hidden">بحث في المهام</span>
+                <input class="form-control" type="search" id="adaptive-plan-search" placeholder="ابحث عن مسار أو عملية أو نوع مراجعة..." autocomplete="off">
+            </label>
+            <label class="mb-0">
+                <span class="visually-hidden">تصفية حسب القرار</span>
+                <select class="form-select" id="adaptive-plan-decision">
+                    <option value="">كل القرارات</option>
+                    <option value="read_only_candidate">مرشحة للقراءة الآمنة</option>
+                    <option value="deferred_known_clean">مؤجلة بسبب نتيجة نظيفة حديثة</option>
+                    <option value="requires_operator_approval">تتطلب موافقة المشغّل</option>
+                    <option value="passive_review">مراجعة سلبية</option>
+                </select>
+            </label>
+            <label class="mb-0">
+                <span class="visually-hidden">تصفية حسب الأولوية</span>
+                <select class="form-select" id="adaptive-plan-priority">
+                    <option value="">كل مستويات الأولوية</option>
+                    <option value="critical">حرجة · 80 فأكثر</option>
+                    <option value="high">مرتفعة · 60 إلى 79</option>
+                    <option value="normal">متوسطة · 35 إلى 59</option>
+                    <option value="low">منخفضة · أقل من 35</option>
+                </select>
+            </label>
+            <span class="small text-secondary text-nowrap" id="adaptive-plan-count" aria-live="polite">عرض حتى 30 مهمة</span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-dark table-sm table-hover adaptive-plan-table mb-0">
+                <thead>
+                    <tr>
+                        <th>الأولوية</th>
+                        <th>الأصل / العملية</th>
+                        <th>نوع المراجعة</th>
+                        <th>القرار</th>
+                        <th>مبررات الترتيب</th>
+                    </tr>
+                </thead>
+                <tbody id="adaptive-plan-rows">
+                    {% for task in adaptive_plan.get('tasks', [])[:30] %}
+                    <tr data-adaptive-plan-row
+                        data-search="{{ [task.get('target_label', ''), task.get('target_locator', ''), task.get('family', ''), task.get('method', '')]|join(' ')|lower }}"
+                        data-decision="{{ task.get('decision', '') }}"
+                        data-score="{{ task.get('priority_score', 0) }}">
+                        <td>
+                            <span class="adaptive-plan-score">{{ task.get('priority_score', 0) }}/100</span>
+                            <div class="small text-secondary">{{ task.get('priority_band', 'normal') }}</div>
+                        </td>
+                        <td>
+                            <div class="fw-semibold">{{ task.get('target_label', task.get('target_type', 'Asset')) }}</div>
+                            <div class="small text-secondary">{{ task.get('method') or 'الطريقة غير محددة' }}</div>
+                            <code class="small text-break">{{ task.get('target_locator', '') }}</code>
+                        </td>
+                        <td>
+                            <div>{{ task.get('family', '') }}</div>
+                            {% if task.get('candidate_modules') %}
+                            <div class="small text-secondary">{{ task.get('candidate_modules')|join(', ') }}</div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if task.get('approval_required') %}
+                            <span class="text-warning fw-semibold">يتطلب موافقة مشغّل</span>
+                            {% elif task.get('decision') == 'read_only_candidate' %}
+                            <span class="text-info fw-semibold">مرشح لقراءة آمنة</span>
+                            {% elif task.get('decision') == 'deferred_known_clean' %}
+                            <span class="text-success fw-semibold">مؤجل — نتيجة نظيفة حديثة</span>
+                            {% else %}
+                            <span class="text-secondary">مراجعة سلبية</span>
+                            {% endif %}
+                            {% if task.get('memory', {}).get('previous_state') %}
+                            <div class="small text-secondary mt-1">
+                                الذاكرة السابقة:
+                                {% if task.get('memory', {}).get('previous_state') == 'assessed_no_anomaly' %}
+                                تقييم سابق بلا شذوذ متكرر
+                                {% elif task.get('memory', {}).get('previous_state') == 'behavioral_anomaly' %}
+                                شذوذ سلوكي سابق
+                                {% else %}
+                                {{ task.get('memory', {}).get('previous_state') }}
+                                {% endif %}
+                                · مرات الرصد: {{ task.get('memory', {}).get('observation_count', 0) }}
+                            </div>
+                            {% if task.get('memory', {}).get('same_target_fingerprint') and task.get('memory', {}).get('same_evidence_fingerprint') %}
+                            <div class="small text-success">بصمة الأصل والأدلة لم تتغير منذ آخر تقييم.</div>
+                            {% elif task.get('memory', {}).get('same_target_fingerprint') %}
+                            <div class="small text-warning">الأصل ثابت لكن أدلة المهمة تغيرت؛ لذلك أُعيدت إلى قائمة الفحص.</div>
+                            {% endif %}
+                            {% endif %}
+                            {% if task.get('approval_reasons') %}
+                            <ul class="adaptive-plan-reasons mt-1">
+                                {% for reason in task.get('approval_reasons', [])[:3] %}<li>{{ reason }}</li>{% endfor %}
+                            </ul>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <ul class="adaptive-plan-reasons">
+                                {% for reason in task.get('reasons', [])[:4] %}<li>{{ reason }}</li>{% endfor %}
+                            </ul>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="adaptive-plan-empty mt-2" id="adaptive-plan-empty" hidden>لا توجد مهام تطابق عوامل التصفية الحالية.</div>
+        {% else %}
+        <div class="small text-secondary">لا توجد مهام توصية في هذا الفحص.</div>
+        {% endif %}
+        {% set task_ledger = site_profile.get('adaptive_task_execution_ledger', []) %}
+        {% if task_ledger %}
+        <section class="mt-4" aria-labelledby="adaptive-ledger-heading">
+            <h3 class="h6 fw-bold mb-2" id="adaptive-ledger-heading">سجل التنفيذ والتعلّم حسب الأصل</h3>
+            <p class="small text-secondary mb-2">هذه نتائج من تنفيذ الوحدة الفعلي وليست درجات الخطة. «بلا شذوذ» تعني أن الاختبار السلوكي المحدود لم يسجل فرقاً قابلاً لإعادة الإنتاج، ولا تعني خلو الأصل من الثغرات.</p>
+            <div class="table-responsive">
+                <table class="table table-dark table-sm adaptive-plan-table mb-0">
+                    <thead><tr><th>الأصل</th><th>نوع المهمة</th><th>حالة التنفيذ</th><th>النقاط</th><th>الطلبات</th></tr></thead>
+                    <tbody>
+                    {% for item in task_ledger[:30] %}
+                        <tr>
+                            <td><div class="small text-break">{{ item.get('target_locator', '') }}</div><code class="small">{{ item.get('task_id', '') }}</code></td>
+                            <td>{{ item.get('family', '') }}</td>
+                            <td>
+                                {% if item.get('result_state') == 'assessed_no_anomaly' %}
+                                <span class="text-success fw-semibold">تم التقييم — بلا شذوذ متكرر</span>
+                                {% elif item.get('result_state') == 'behavioral_anomaly' %}
+                                <span class="text-warning fw-semibold">شذوذ سلوكي متكرر — يحتاج تحليل</span>
+                                {% elif item.get('result_state') == 'matched_not_selected' %}
+                                <span class="text-secondary">طابق الخطة ولم يدخل الحد التنفيذي</span>
+                                {% elif item.get('result_state') == 'no_matching_input' %}
+                                <span class="text-secondary">لا توجد نقطة إدخال مطابقة</span>
+                                {% elif item.get('result_state') == 'partially_assessed' %}
+                                <span class="text-warning">تقييم جزئي</span>
+                                {% else %}
+                                <span class="text-secondary">غير حاسم</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ item.get('tested_points', 0) }} / {{ item.get('selected_points', 0) }}</td>
+                            <td>{{ item.get('requests_sent', 0) }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        {% endif %}
+        <div class="alert alert-secondary mt-3 mb-0 py-2 small">
+            لا تتحول توصية الخطة وحدها إلى تصريح اختبار. وحدة السلوك التكيفي تستخدم المطابقات المؤهلة لتحديد ترتيب نقاط الإدخال فقط، مع بقاء فحوص القراءة الصريحة وحدود الطلبات والنطاق وبوابات المسارات الحساسة إلزامية.
+        </div>
+    </div>
+    {% endif %}
+
+    {% set completeness = graph.get('completeness') %}
+    {% if completeness is none %}
+    <div class="alert alert-warning mb-4" role="status">
+        هذه خريطة محفوظة من إصدار سابق لا يحتوي بيانات اكتمال البناء. لا يمكن اعتبارها جردًا كاملًا؛ أعد فحص الموقع لتكوين خريطة قابلة للتحقق.
+    </div>
+    {% elif not completeness.get('complete', false) %}
+    {% set omitted = completeness.get('omitted', {}) %}
+    <div class="alert alert-danger mb-4" role="alert">
+        الخريطة غير مكتملة: تم تجاوز حدود الرسم أو تعذّر إنشاء بعض العلاقات.
+        العقد المتروكة: {{ omitted.get('nodes_omitted', 0) }}،
+        العلاقات المتروكة: {{ omitted.get('edges_omitted', 0) }}،
+        العلاقات ذات الطرف المفقود: {{ omitted.get('edges_missing_endpoint', 0) }}.
+        لا تستخدمها كمرجع كامل لسطح التطبيق.
+    </div>
+    {% else %}
+    <div class="alert alert-info mb-4" role="status">
+        اكتمل بناء الرسم ضمن حدود التخزين ({{ completeness.get('limits', {}).get('max_nodes', 0) }} عقدة و{{ completeness.get('limits', {}).get('max_edges', 0) }} علاقة كحد أقصى).
+        هذا يصف اكتمال الرسم المُنشأ فقط، ولا يثبت اكتشاف كل صفحات التطبيق أو وظائفه.
+    </div>
+    {% endif %}
+    <div class="site-map-panel p-3 p-lg-4 mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-3">
+            <div>
+                <h2 class="h5 fw-bold mb-1">رسم العلاقات والاكتشافات</h2>
+                <div class="small text-secondary">الموقع ← المضيفون ← المسارات والخدمات ← النماذج والتقنيات والبروتوكولات ← النتائج</div>
+            </div>
+            <div class="d-flex gap-2">
+                <button class="btn btn-sm btn-outline-secondary" id="map-reset" type="button"><i class="bi bi-bounding-box me-1"></i> إعادة ضبط</button>
+                <button class="btn btn-sm btn-outline-secondary" id="map-zoom-in" type="button">+</button>
+                <button class="btn btn-sm btn-outline-secondary" id="map-zoom-out" type="button">−</button>
+            </div>
+        </div>
+        <div class="site-map-toolbar row g-2 mb-3">
+            <div class="col-md-8"><input id="map-search" class="form-control" type="search" placeholder="ابحث عن مسار، تقنية، بروتوكول أو نتيجة..."></div>
+            <div class="col-md-4">
+                <select id="map-filter" class="form-select">
+                    <option value="">كل أنواع العناصر</option>
+                    <option value="host">المضيفون</option>
+                    <option value="network_port">المنافذ</option>
+                    <option value="route_group">مجموعات المسارات</option>
+                    <option value="route">المسارات</option>
+                    <option value="critical">المسارات الحرجة</option>
+                    <option value="api_endpoint">واجهات API</option>
+                    <option value="form">النماذج</option>
+                    <option value="technology">التقنيات</option>
+                    <option value="protocol">البروتوكولات</option>
+                    <option value="api_contract">عقود API</option>
+                    <option value="identity_provider">مزودو الهوية</option>
+                    <option value="api_type">أنواع GraphQL</option>
+                    <option value="api_field">حقول GraphQL</option>
+                    <option value="api_operation">عمليات API وSOAP</option>
+                    <option value="message_channel">قنوات الرسائل</option>
+                    <option value="messaging_server">خوادم الرسائل</option>
+                    <option value="rpc_endpoint">نقاط RPC وgRPC</option>
+                    <option value="rpc_method">طرق RPC</option>
+                    <option value="rpc_field">حقول RPC</option>
+                    <option value="rpc_type">أنواع RPC</option>
+                    <option value="static_asset">الأصول الثابتة</option>
+                    <option value="workflow">سير العمل</option>
+                    <option value="finding">النتائج الأمنية</option>
+                </select>
+            </div>
+        </div>
+        <div class="site-map-legend mb-3" id="map-legend">
+            <span><i style="background:#7887ff"></i> النطاق والمضيف</span>
+            <span><i style="background:#e6a23c"></i> المنافذ المصرح بها</span>
+            <span><i style="background:#35b6d4"></i> مجموعات المسارات وواجهات API</span>
+            <span><i style="background:#a78bfa"></i> النماذج والأصول وسير العمل</span>
+            <span><i style="background:#40c98b"></i> التقنيات والبروتوكولات والهوية</span>
+            <span><i style="background:#ff6464"></i> مسار حرج — يتطلب مراجعة</span>
+            <span><i style="background:#f4b45e"></i> مسار عالي الحساسية</span>
+            <span><i style="background:#f08a68"></i> النتائج الأمنية</span>
+        </div>
+        <div class="site-map-canvas" id="map-canvas">
+            <svg id="site-map-svg" role="img" aria-label="Application topology graph" viewBox="0 0 1500 720">
+                <g id="site-map-viewport"></g>
+            </svg>
+        </div>
+        <div class="small text-secondary mt-2" id="map-render-status" aria-live="polite"></div>
+    </div>
+
+    <div class="site-map-panel p-3 p-lg-4">
+        <h2 class="h6 fw-bold mb-3"><i class="bi bi-info-circle text-primary me-2"></i>تفاصيل العنصر المحدد</h2>
+        <div class="site-map-detail p-3" id="map-node-details">
+            <div class="text-secondary">اختر أي عقدة في الرسم لعرض خصائصها والعلاقات المرتبطة بها.</div>
+        </div>
+    </div>
+
+    <dialog class="critical-route-dialog" id="critical-route-authorization-dialog" aria-labelledby="critical-route-dialog-title" dir="rtl">
+        <div class="dialog-body">
+            <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
+                <div>
+                    <div class="small text-danger fw-bold mb-1">EXPLICIT AUTHORIZATION REQUIRED</div>
+                    <h2 class="h5 fw-bold mb-1" id="critical-route-dialog-title">تنبيه: هذا مسار حساس</h2>
+                    <p class="small text-secondary mb-0">لن يبدأ أي اختبار نشط قبل إكمال الإقرار أدناه.</p>
+                </div>
+                <button class="btn btn-sm btn-outline-secondary" type="button" id="critical-route-dialog-close" aria-label="إغلاق">×</button>
+            </div>
+            <div class="dialog-warning mb-3">
+                تصنيف المسار مبني على مؤشرات في عنوانه وبنية التطبيق، ولا يعني بحد ذاته وجود ثغرة. الاختبار النشط يرسل طلبات تجريبية وقد يظهر في سجلات الموقع أو يؤثر في الخدمة.
+            </div>
+            <div class="small mb-3">
+                <div class="text-secondary mb-1">المسار المحدد</div>
+                <code id="critical-route-selected-locator" class="text-break"></code>
+                <div class="text-secondary mt-2">سبب التصنيف</div>
+                <span id="critical-route-selected-reason"></span>
+            </div>
+            <form method="post" action="{{ active_test_url }}" id="critical-route-authorization-form">
+                <input type="hidden" name="csrf_token" value="{{ active_test_csrf_token }}">
+                <input type="hidden" name="route_key" id="critical-route-key">
+                <div class="mb-3">
+                    <label class="form-label fw-bold" for="critical-route-target-url">عنوان الاختبار الفعلي</label>
+                    <input class="form-control" type="url" name="target_url" id="critical-route-target-url" required>
+                    <div class="form-text">يجب أن يطابق العنوان المسار والمضيف والمنفذ المسجلين في الخريطة. استبدل أي جزء {id} بمعرّف اختباري مصرح به. ستُختبر أسماء معاملات الاستعلام المكتشفة لهذا المسار فقط، ويجب أن تكون قيمة كل معامل ESSCAN_TEST؛ أي قيمة حقيقية ستُرفض.</div>
+                </div>
+                <div class="acknowledgement mb-3">
+                    <div class="form-check mb-2">
+                        <input class="form-check-input" type="checkbox" value="yes" name="authorization_confirmed" id="critical-route-authorization-confirmed" required>
+                        <label class="form-check-label" for="critical-route-authorization-confirmed">
+                            أؤكد أنني مالك الموقع أو أن لدي تفويضًا كتابيًا ساريًا من مالكه لاختبار هذا المسار المحدد.
+                        </label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" value="yes" name="risk_acknowledged" id="critical-route-risk-acknowledged" required>
+                        <label class="form-check-label" for="critical-route-risk-acknowledged">
+                            أفهم أن الطلبات النشطة قد تُسجل أو ترفع الحمل أو تُظهر سلوكًا غير متوقع، وأتحمل مسؤولية التحقق من التفويض والتنسيق مع مالك الموقع بشأن وقت الاختبار ونطاقه.
+                        </label>
+                    </div>
+                </div>
+                <p class="small text-secondary">
+                    سيُشغّل فحصًا محدودًا على المسار المختار فقط باستخدام مجسات غير مدمرة. لا يرسل أوامر حذف أو شراء أو تحويل أو تغيير حالة، ويمنع الطلبات الخارجة عن المسار. هذا الإقرار يسجل موافقتك ولا يُعد إعفاءً قانونيًا أو نقلًا تلقائيًا لمسؤولية أي طرف.
+                </p>
+                <div class="mb-3">
+                    <label class="form-label small fw-bold" for="critical-route-confirmation-phrase">اكتب العبارة التالية للتأكيد: AUTHORIZE ACTIVE TEST</label>
+                    <input class="form-control" type="text" name="typed_confirmation" id="critical-route-confirmation-phrase" autocomplete="off" required>
+                </div>
+                <div class="d-flex justify-content-end gap-2">
+                    <button class="btn btn-outline-secondary" type="button" id="critical-route-dialog-cancel">إلغاء</button>
+                    <button class="btn btn-danger fw-bold" type="submit" id="critical-route-submit">تأكيد الموافقة وبدء الاختبار النشط</button>
+                </div>
+            </form>
+        </div>
+    </dialog>
+
+    <script type="application/json" id="site-map-data">{{ graph|tojson }}</script>
+</div>
+{% endblock %}
+
+{% block page_scripts %}
+<script src="{{ url_for('static', filename='js/site_map.js') }}" nonce="{{ g.csp_nonce }}"></script>
+{% endblock %}
