@@ -459,3 +459,43 @@ def test_safe_policy_rejects_mutations_in_all_requests_parameter_shapes(request_
     )
     assert allowed is False
     assert reason == "stateful_operation_parameter_not_probeable"
+
+
+@pytest.mark.parametrize("query_key", [
+    "id", "uuid", "objectId", "resourceId", "userId", "accountId", "tenantId",
+])
+def test_camel_case_object_identifiers_require_critical_route_approval(query_key):
+    from scanner.safe_assessment import is_critical_route_active_test_allowed, is_critical_route
+
+    url = f"https://app.example.test/api/lookup?{query_key}=fixture"
+    assert is_critical_route(url)
+    assert not is_critical_route_active_test_allowed(url, {})
+
+
+@pytest.mark.parametrize("url", [
+    "https://app.example.test/api/deleteUser",
+    "https://app.example.test/api/removeAccount.json",
+    "https://app.example.test/api/user/updateProfile",
+])
+def test_camel_case_path_actions_are_not_probeable(url):
+    allowed, reason = check_safe_request("GET", url, {})
+    assert allowed is False
+    assert reason == "stateful_route_not_probeable_by_default"
+
+
+@pytest.mark.parametrize("header_name", [
+    "X-HTTP-Method-Override",
+    "X-Method-Override",
+    "X-Original-Method",
+    "X-HTTP-Method",
+])
+def test_method_override_headers_cannot_change_request_semantics(header_name):
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"headers": {header_name: "DELETE"}},
+        assessment_read_only=True,
+        assessment_read_only_explicit=True,
+    )
+    assert allowed is False
+    assert reason == "stateful_operation_parameter_not_probeable"
