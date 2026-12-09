@@ -17,6 +17,9 @@ _UNSAFE_ACTION_SEGMENTS = {
 }
 
 
+_MAX_JSON_PATH_ARRAY_INDEX = 32
+
+
 _SENSITIVE_FIELD_NAME = re.compile(
     r"(?i)(?:password|passwd|secret|token|authorization|credential|cookie|session|"
     r"api[_-]?key|private[_-]?key|signature|otp|totp|csrf|xsrf|email|phone|"
@@ -88,11 +91,18 @@ def validate_critical_route_test_target(
     target = str(candidate_url or "").strip()
     if not target or len(target) > 4096:
         raise CriticalRouteTestError("Enter the exact authorized URL for this route.")
-    parsed = urlsplit(target)
+    try:
+        parsed = urlsplit(target)
+    except ValueError as exc:
+        raise CriticalRouteTestError("The route URL is malformed.") from exc
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
         raise CriticalRouteTestError("Only absolute HTTP(S) route URLs are accepted.")
 
     decoded_path = unquote(parsed.path or "")
+    # Some servers, proxies, and frameworks decode paths more than once. A
+    # remaining encoded triplet can therefore hide separators or dot segments.
+    if re.search(r"%[0-9a-f]{2}", decoded_path, re.IGNORECASE):
+        raise CriticalRouteTestError("Nested percent-encoded path segments are not eligible for active testing.")
     if "\\" in decoded_path or any(part in {".", ".."} for part in decoded_path.split("/")):
         raise CriticalRouteTestError("Dot-segment or backslash paths are not eligible for active testing.")
     path_segments = {
@@ -176,29 +186,51 @@ def validate_critical_route_test_target(
         return "ESSCAN_TEST"
 
     def set_nested(body, path, value):
+        """Build a bounded JSON body; reject malformed or oversized array indexes."""
+        if not isinstance(body, dict) or not isinstance(path, list) or not path:
+            return False
         current = body
         for index, part in enumerate(path[:-1]):
             next_part = path[index + 1]
             if isinstance(current, list):
-                position = int(part)
-                while len(current) <= position:
+                if (
+                    isinstance(part, bool)
+                    or not isinstance(part, int)
+                    or part < 0
+                    or part > _MAX_JSON_PATH_ARRAY_INDEX
+                ):
+                    return False
+                while len(current) <= part:
                     current.append(None)
-                if current[position] is None:
-                    current[position] = [] if isinstance(next_part, int) else {}
-                current = current[position]
-            else:
+                if current[part] is None:
+                    current[part] = [] if isinstance(next_part, int) and not isinstance(next_part, bool) else {}
+                current = current[part]
+            elif isinstance(current, dict):
                 key = str(part)
                 if key not in current or not isinstance(current[key], (dict, list)):
-                    current[key] = [] if isinstance(next_part, int) else {}
+                    current[key] = (
+                        [] if isinstance(next_part, int) and not isinstance(next_part, bool) else {}
+                    )
                 current = current[key]
+            else:
+                return False
         leaf = path[-1]
         if isinstance(current, list):
-            position = int(leaf)
-            while len(current) <= position:
+            if (
+                isinstance(leaf, bool)
+                or not isinstance(leaf, int)
+                or leaf < 0
+                or leaf > _MAX_JSON_PATH_ARRAY_INDEX
+            ):
+                return False
+            while len(current) <= leaf:
                 current.append(None)
-            current[position] = value
-        else:
+            current[leaf] = value
+        elif isinstance(current, dict):
             current[str(leaf)] = value
+        else:
+            return False
+        return True
 
     observed_forms = []
     for form_node in form_nodes:
@@ -240,6 +272,10 @@ def validate_critical_route_test_target(
                         or not isinstance(part, (str, int))
                         or not part_text
                         or len(part_text) > 100
+                        or (
+                            isinstance(part, int)
+                            and (part < 0 or part > _MAX_JSON_PATH_ARRAY_INDEX)
+                        )
                         or _SENSITIVE_FIELD_NAME.search(part_text)
                     ):
                         safe_json_path = None
@@ -256,13 +292,14 @@ def validate_critical_route_test_target(
             }
             if safe_json_path:
                 input_field["json_path"] = safe_json_path
-            inputs.append(input_field)
             if location == "query":
                 if name not in {key for key, _value in query_pairs}:
                     query_pairs.append((name, "ESSCAN_TEST"))
             elif content_kind == "json":
                 path = safe_json_path or [name]
-                set_nested(body_template, path, value)
+                if not set_nested(body_template, path, value):
+                    continue
+            inputs.append(input_field)
 
         if not inputs:
             continue
