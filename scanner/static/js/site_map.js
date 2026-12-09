@@ -355,6 +355,42 @@
         applyTransform();
     }
 
+
+    const adaptiveRows = Array.from(document.querySelectorAll("[data-adaptive-plan-row]"));
+    const adaptiveSearch = document.getElementById("adaptive-plan-search");
+    const adaptiveDecision = document.getElementById("adaptive-plan-decision");
+    const adaptivePriority = document.getElementById("adaptive-plan-priority");
+    const adaptiveCount = document.getElementById("adaptive-plan-count");
+    const adaptiveEmpty = document.getElementById("adaptive-plan-empty");
+
+    function filterAdaptivePlan() {
+        if (!adaptiveRows.length) return;
+        const query = (adaptiveSearch?.value || "").trim().toLocaleLowerCase();
+        const decision = adaptiveDecision?.value || "";
+        const priority = adaptivePriority?.value || "";
+        let visible = 0;
+        adaptiveRows.forEach(row => {
+            const score = Number(row.dataset.score || 0);
+            const priorityMatch = !priority
+                || (priority === "critical" && score >= 80)
+                || (priority === "high" && score >= 60 && score < 80)
+                || (priority === "normal" && score >= 35 && score < 60)
+                || (priority === "low" && score < 35);
+            const matches = (!query || (row.dataset.search || "").includes(query))
+                && (!decision || row.dataset.decision === decision)
+                && priorityMatch;
+            row.hidden = !matches;
+            if (matches) visible += 1;
+        });
+        if (adaptiveCount) adaptiveCount.textContent = `عرض ${visible} من ${adaptiveRows.length} مهمة`;
+        if (adaptiveEmpty) adaptiveEmpty.hidden = visible !== 0;
+    }
+
+    adaptiveSearch?.addEventListener("input", filterAdaptivePlan);
+    adaptiveDecision?.addEventListener("change", filterAdaptivePlan);
+    adaptivePriority?.addEventListener("change", filterAdaptivePlan);
+    filterAdaptivePlan();
+
     const activeDialog = document.getElementById("critical-route-authorization-dialog");
     const closeActiveDialog = () => {
         if (activeDialog?.open) activeDialog.close();
