@@ -117,11 +117,7 @@ def _is_mutating_route(url: str) -> bool:
         # A remaining encoded triplet can hide another path decoding layer.
         if re.search(r"%[0-9a-f]{2}", decoded_path, re.IGNORECASE):
             return True
-        segments = {
-            re.sub(r"\.(?:json|xml|html?)$", "", part)
-            for part in decoded_path.split("/")
-            if part
-        }
+        segments = set(_policy_tokens(parsed.path or ""))
         if segments.intersection(_MUTATING_ROUTE_HINTS):
             return True
         query_pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=100)
@@ -300,7 +296,7 @@ def is_critical_route(url: str) -> bool:
         path = _decode_policy_token(parsed.path or "")
         if re.search(r"%[0-9a-f]{2}", path, re.IGNORECASE):
             return True
-        path_tokens = set(_policy_tokens(path))
+        path_tokens = set(_policy_tokens(parsed.path or ""))
         query_pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=100)
         query_tokens = {
             token
