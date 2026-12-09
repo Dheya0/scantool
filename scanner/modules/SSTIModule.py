@@ -23,11 +23,11 @@ class SSTIModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 15))
+        self.max_workers = int(getattr(self.context, "options", {}).get('thread_count', 15))
 
     def run(self):
         self.logger.info("Starting Server-Side Template Injection (SSTI) module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_adaptive_math_checks()
             return
 
@@ -83,7 +83,7 @@ class SSTIModule(ScannerModule):
         """Prove template evaluation with harmless arithmetic; do not attempt RCE."""
         points = []
         for point in self._collect_injection_points():
-            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
                 continue
             location = str(point.get("input_location", "query")).lower()
             if location not in {"query", "body"} or not self._is_read_only_template_point(point):
