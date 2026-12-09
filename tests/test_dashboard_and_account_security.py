@@ -168,3 +168,13 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
     assert "لا ترسل فحصًا جديدًا" in script
+
+def test_scan_progress_page_reconciles_finished_worker_before_rendering():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+    start = routes.index("def scan_progress_route(scan_id):")
+    end = routes.index("# ========================= PDF Report Download", start)
+    route = routes[start:end]
+
+    assert "reconcile_scan_state(scan)" in route
+    assert "db.session.refresh(scan)" in route
+    assert route.index("reconcile_scan_state(scan)") < route.index("if scan.status in ['completed', 'error', 'aborted']")

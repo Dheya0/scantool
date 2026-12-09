@@ -1024,6 +1024,11 @@ def scan_progress_route(scan_id):
     scan = db.session.execute(db.select(Scan).filter_by(id=scan_id, user_id=current_user.id)).scalar_one_or_none()
     if not scan: abort(404)
 
+    # Reconcile a finished RQ job before rendering the progress page. This
+    # also recovers older pages that were opened while their status cache was stale.
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+
     if scan.status in ['completed', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
