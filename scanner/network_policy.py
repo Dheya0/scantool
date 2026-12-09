@@ -86,7 +86,7 @@ class NetworkScopePolicy:
     def host_is_allowed(self, host: str) -> bool:
         try:
             candidate = _normalise_host(host)
-        except ScopeViolation:
+        except (ScopeViolation, TypeError, ValueError, UnicodeError):
             return False
         if self.exact_hosts_only:
             return candidate in self.allowed_hosts
@@ -167,19 +167,28 @@ class NetworkScopePolicy:
     def authorize_url(self, url: str) -> ResolvedEndpoint:
         if not isinstance(url, str) or len(url) > 4096:
             raise ScopeViolation("Target URL is missing or too long.")
-        parsed = urlsplit(url)
-        scheme = parsed.scheme.lower()
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+            raise ScopeViolation("Target URL contains prohibited control characters.")
+        try:
+            parsed = urlsplit(url)
+            scheme = parsed.scheme.lower()
+            hostname = parsed.hostname
+            username, password = parsed.username, parsed.password
+        except (TypeError, ValueError) as exc:
+            raise ScopeViolation("Target URL is malformed.") from exc
         if scheme not in ("http", "https"):
             raise ScopeViolation("Only HTTP and HTTPS URLs are allowed.")
-        if parsed.username is not None or parsed.password is not None:
+        if username is not None or password is not None:
             raise ScopeViolation("URLs containing embedded credentials are not allowed.")
+        if "\\" in (parsed.path or ""):
+            raise ScopeViolation("Backslash path separators are not allowed.")
         if self.scope_paths:
             request_path = parsed.path or "/"
             if request_path not in self.scope_paths:
                 raise ScopeViolation(
                     "Request path is outside the explicitly approved critical-route test scope."
                 )
-        if not parsed.hostname:
+        if not hostname:
             raise ScopeViolation("Target URL does not contain a hostname.")
 
         try:
@@ -187,7 +196,7 @@ class NetworkScopePolicy:
         except ValueError as exc:
             raise ScopeViolation("Target URL contains an invalid port.") from exc
 
-        return self.resolve_endpoint(parsed.hostname, port, scheme=scheme)
+        return self.resolve_endpoint(hostname, port, scheme=scheme)
 
     def is_url_allowed(self, url: str) -> bool:
         try:
