@@ -40,12 +40,12 @@ class NoSQLInjectionModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = min(12, int(self.context.options.get('thread_count', 10)))
+        self.max_workers = min(12, int(getattr(self.context, "options", {}).get('thread_count', 10)))
         self.length_ratio = 0.05
 
     def run(self):
         self.logger.info("Starting NoSQL Injection module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_adaptive_type_checks()
             return
 
@@ -121,7 +121,7 @@ class NoSQLInjectionModule(ScannerModule):
         """Compare scalar and structured input handling without changing query semantics."""
         candidates = []
         for point in self._collect_injection_points():
-            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
                 continue
             method = str(point.get("method", "get")).lower()
             location = str(point.get("input_location", "query")).lower()
