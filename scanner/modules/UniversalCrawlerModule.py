@@ -924,15 +924,15 @@ class UniversalCrawlerModule(ScannerModule):
 
         headers = {'User-Agent': random.choice(USER_AGENTS)}
         current_url = url
-        if not is_critical_route_active_test_allowed(
-            current_url, getattr(self.context, "options", {})
-        ):
-            self.logger.info("Skipped crawler fetch to a critical route without exact-path consent.")
-            return None, ""
 
         # Follow redirects manually. The connector's resolver independently
         # validates and pins each destination immediately before connect().
         for _ in range(6):
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                self.logger.info("Skipped crawler redirect to a critical route without exact-path consent.")
+                return None, ""
             try:
                 parsed = urlparse(current_url)
                 self.context.resolve_outbound_endpoint(
