@@ -16,6 +16,7 @@ from difflib import SequenceMatcher
 from urllib.parse import urlparse, parse_qs
 
 from ..base_module import ScannerModule
+from ..safe_assessment import is_critical_route_active_test_allowed
 
 
 class AdaptiveBehaviorModule(ScannerModule):
@@ -110,6 +111,9 @@ class AdaptiveBehaviorModule(ScannerModule):
             url = str(point.get("url", ""))
             if not url or not self.context.is_in_scope(url):
                 summary["skipped_out_of_scope"] += 1
+                continue
+            if not is_critical_route_active_test_allowed(url, options):
+                summary["skipped_high_risk_route"] += 1
                 continue
             if self._is_high_risk_route(url, parameter):
                 summary["skipped_high_risk_route"] += 1
