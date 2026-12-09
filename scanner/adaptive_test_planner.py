@@ -344,6 +344,25 @@ def build_adaptive_test_plan(
             and item.get("due", True)
         ]
         endpoint_evidence = list(relation_types)
+        # The task evidence fingerprint must change when linked form fields,
+        # workflow steps, invariants, or observed response variations change,
+        # even when the endpoint URL and its own node fingerprint stay stable.
+        for edge in outgoing[key] + incoming[key]:
+            relation = str(edge.get("type") or "")
+            if relation not in {
+                "accepts_input", "receives_browser_form", "has_response_variation",
+                "targets_endpoint", "loads_endpoint",
+            }:
+                continue
+            neighbour = (
+                str(edge.get("target_key") or "")
+                if str(edge.get("source_key") or "") == key
+                else str(edge.get("source_key") or "")
+            )
+            if neighbour:
+                endpoint_evidence.append(f"{relation}:{neighbour}")
+        endpoint_evidence.extend(f"input:{field_key}" for field_key in sorted(related_fields))
+        endpoint_evidence.extend(f"invariant:{code}" for code in sorted(related_invariants))
 
         families = set()
         if categories.intersection({"identity_and_access"}):
