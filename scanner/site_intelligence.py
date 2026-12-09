@@ -2391,6 +2391,8 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
                                     "memory": {
                                         "previous_state": str((item.get("memory") or {}).get("previous_state") or "")[:32],
                                         "observation_count": max(0, min(1000000, int((item.get("memory") or {}).get("observation_count", 0) or 0))),
+                                        "same_target_fingerprint": bool((item.get("memory") or {}).get("same_target_fingerprint")),
+                                        "same_evidence_fingerprint": bool((item.get("memory") or {}).get("same_evidence_fingerprint")),
                                         "due": bool((item.get("memory") or {}).get("due", True)),
                                         "last_tested_at": str((item.get("memory") or {}).get("last_tested_at") or "")[:40] or None,
                                     },
