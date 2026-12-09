@@ -215,3 +215,60 @@ def test_incomplete_graph_cannot_authorize_an_active_route_test():
             "critical-route-key",
             "https://app.example.test/admin/users",
         )
+
+
+
+@pytest.mark.parametrize("encoded_path", [
+    "/admin%252fdelete/users",
+    "/%252e%252e/admin/users",
+])
+def test_critical_route_rejects_nested_percent_encoded_path_semantics(encoded_path):
+    graph = graph_fixture()
+    graph["nodes"][1]["locator"] = "https://app.example.test" + encoded_path
+    with pytest.raises(CriticalRouteTestError, match="Nested percent-encoded"):
+        validate_critical_route_test_target(
+            graph,
+            "https://app.example.test/",
+            "critical-route-key",
+            "https://app.example.test" + encoded_path,
+        )
+
+
+@pytest.mark.parametrize("array_index", [-1, 33, 10**9])
+def test_critical_route_drops_json_fields_with_unsafe_array_indexes(array_index):
+    graph = graph_fixture()
+    graph["nodes"].append({
+        "type": "form",
+        "key": "oversized-array-index-form",
+        "locator": "https://app.example.test/admin/users|POST|array-index",
+        "attributes": {
+            "method": "POST",
+            "content_type": "json",
+            "read_only": True,
+            "fields": [
+                {
+                    "name": "displayName",
+                    "type": "string",
+                    "location": "body",
+                    "json_path": ["items", array_index, "name"],
+                },
+            ],
+        },
+    })
+    selected = validate_critical_route_test_target(
+        graph,
+        "https://app.example.test/",
+        "critical-route-key",
+        "https://app.example.test/admin/users?search=ESSCAN_TEST",
+    )
+    assert selected["observed_forms"] == []
+
+
+def test_critical_route_rejects_malformed_url_without_leaking_parser_exception():
+    with pytest.raises(CriticalRouteTestError, match="malformed"):
+        validate_critical_route_test_target(
+            graph_fixture(),
+            "https://app.example.test/",
+            "critical-route-key",
+            "https://[invalid]/admin/users",
+        )
