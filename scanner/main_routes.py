@@ -2,6 +2,7 @@
 
 # --- 1. Standard Library Imports ---
 import base64
+import csv
 import hmac
 import hashlib
 import io
@@ -13,6 +14,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 # --- 2. Third-Party Imports ---
 import pdfkit
@@ -1217,6 +1219,231 @@ def download_report_route(scan_id, lang='en'):
         logger.error("PDF Generation Error for scan %s: %s", scan_id, e, exc_info=True)
         flash("خطأ أثناء إنشاء ملف PDF. تأكد من تثبيت وتكوين 'wkhtmltopdf'.", "danger")
         return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
+
+
+
+# ========================= Safe Structured Report Exports =========================
+# Export projections are deliberately allow-listed. Raw request/response bodies,
+# probe values, cookies, tokens, and arbitrary nested evidence are never exported.
+_EXPORT_FINDING_FIELDS = (
+    "name", "severity", "cwe", "cvss_score", "cvss", "confidence",
+    "description", "remediation", "detected_at", "status",
+)
+_EXPORT_EVIDENCE_FIELDS = (
+    "method", "parameter", "parameter_name", "input_location",
+    "status_code", "response_status", "response_time_ms", "response_hash",
+    "baseline_status", "probe_status", "baseline_length", "probe_length",
+    "reflected", "evidence_type", "verification_state", "matched_rule", "url",
+)
+_EXPORT_STATS_FIELDS = (
+    "status", "duration", "elapsed_seconds", "total_requests",
+    "requests_made", "requests_blocked", "network_operations",
+    "max_network_operations", "urls_discovered", "urls_crawled",
+    "modules_selected", "modules_started", "modules_completed",
+    "modules_failed", "modules_skipped", "coverage_percent",
+    "resource_budget_exhausted",
+)
+
+
+def _safe_export_origin(value):
+    """Return scheme + host + port only; never export URL credentials, paths, or queries."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        hostname = parsed.hostname
+        if not parsed.scheme or not hostname:
+            return None
+        host = f"[{hostname}]" if ":" in hostname and not hostname.startswith("[") else hostname
+        try:
+            port = parsed.port
+        except ValueError:
+            return None
+        netloc = f"{host}:{port}" if port else host
+        return f"{parsed.scheme.lower()}://{netloc}"
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_export_scalar(value, max_length=2000):
+    """Keep only bounded JSON scalars; reject arbitrary nested or unserializable values."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else None
+    if isinstance(value, str):
+        return value.replace("\x00", "")[:max_length]
+    return None
+
+
+def _safe_export_finding(finding):
+    if not isinstance(finding, dict):
+        return {}
+    exported = {}
+    for key in _EXPORT_FINDING_FIELDS:
+        if key in finding:
+            value = _safe_export_scalar(finding.get(key))
+            if value is not None:
+                exported[key] = value
+
+    evidence = finding.get("evidence")
+    if isinstance(evidence, dict):
+        safe_evidence = {}
+        for key in _EXPORT_EVIDENCE_FIELDS:
+            if key not in evidence:
+                continue
+            value = evidence.get(key)
+            if key == "url":
+                value = _safe_export_origin(value)
+            else:
+                value = _safe_export_scalar(value, max_length=500)
+            if value is not None:
+                safe_evidence[key] = value
+        if safe_evidence:
+            exported["evidence"] = safe_evidence
+    return exported
+
+
+def _build_safe_export_bundle(scan, results, status, warning=None):
+    results = results if isinstance(results, dict) else {}
+    raw_findings = results.get("vulnerabilities")
+    if not isinstance(raw_findings, list):
+        raw_findings = []
+
+    raw_stats = results.get("scan_stats")
+    if not isinstance(raw_stats, dict):
+        raw_stats = {}
+    safe_stats = {}
+    for key in _EXPORT_STATS_FIELDS:
+        if key in raw_stats:
+            value = _safe_export_scalar(raw_stats.get(key), max_length=200)
+            if value is not None:
+                safe_stats[key] = value
+    safe_stats["status"] = status
+
+    created_at = getattr(scan, "created_at", None)
+    if hasattr(created_at, "isoformat"):
+        created_at = created_at.isoformat()
+    else:
+        created_at = _safe_export_scalar(created_at, max_length=100)
+
+    risk_score = _safe_export_scalar(results.get("risk_score"), max_length=100)
+    safe_findings = [
+        _safe_export_finding(item)
+        for item in raw_findings
+        if isinstance(item, dict)
+    ]
+
+    bundle = {
+        "schema_version": 1,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "scan": {
+            "scan_id": str(getattr(scan, "id", "")),
+            "target_origin": _safe_export_origin(getattr(scan, "target_url", "")),
+            "created_at": created_at,
+            "status": status,
+            "risk_score": risk_score,
+        },
+        "scan_stats": safe_stats,
+        "findings": safe_findings,
+        "export_safety": {
+            "raw_request_and_response_bodies_included": False,
+            "probe_values_included": False,
+            "credentials_and_query_strings_included": False,
+            "note": "Sensitive request/response content, cookies, tokens, probe values, URL paths, and query strings are intentionally excluded.",
+        },
+    }
+    if warning:
+        bundle["report_warning"] = _safe_export_scalar(warning, max_length=1000)
+    return bundle
+
+
+def _csv_safe_cell(value):
+    """Prevent spreadsheet formula injection in text cells."""
+    if value is None:
+        return ""
+    text_value = str(value).replace("\x00", "")
+    if text_value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return "'" + text_value
+    return text_value
+
+
+@main_bp.route('/export_report/<scan_id>/<export_format>')
+@login_required
+def export_report_route(scan_id, export_format):
+    if export_format not in {"json", "csv"}:
+        abort(404)
+
+    scan = Scan.query.filter_by(id=scan_id, user_id=current_user.id).first_or_404()
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+
+    redis_status = ""
+    try:
+        if redis_client is not None:
+            redis_status = redis_client.hget(f"scan:{scan_id}", "status") or ""
+    except Exception:
+        logger.debug("Unable to read cached status for export %s.", scan_id, exc_info=True)
+
+    status = _resolve_scan_status(scan.status, redis_status)
+    if status not in {"completed", "error", "aborted"}:
+        flash("التقرير غير جاهز للتصدير بعد.", "warning")
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
+
+    warning = None
+    try:
+        results = json.loads(scan.results or "{}")
+        if not isinstance(results, dict):
+            raise ValueError("Persisted report is not an object.")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        results = {}
+        warning = "تعذر تحميل التقرير المحفوظ بالكامل؛ ملف التصدير يحتوي البيانات الصالحة المتبقية فقط."
+
+    bundle = _build_safe_export_bundle(scan, results, status, warning)
+    safe_id = "".join(char for char in str(scan.id) if char.isalnum() or char in "-_")[:48] or "scan"
+
+    if export_format == "json":
+        response = make_response(json.dumps(bundle, ensure_ascii=False, indent=2, allow_nan=False))
+        response.headers["Content-Type"] = "application/json; charset=utf-8"
+        response.headers["Content-Disposition"] = f'attachment; filename="ethical-scanner-{safe_id}.json"'
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    output = io.StringIO(newline="")
+    columns = (
+        "finding_no", "name", "severity", "cwe", "cvss_score", "confidence",
+        "description", "remediation", "method", "parameter", "input_location",
+        "evidence_origin", "status_code", "response_hash",
+    )
+    writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
+    writer.writeheader()
+    for index, finding in enumerate(bundle["findings"], start=1):
+        evidence = finding.get("evidence", {})
+        writer.writerow({
+            "finding_no": index,
+            "name": _csv_safe_cell(finding.get("name")),
+            "severity": _csv_safe_cell(finding.get("severity")),
+            "cwe": _csv_safe_cell(finding.get("cwe")),
+            "cvss_score": _csv_safe_cell(finding.get("cvss_score", finding.get("cvss"))),
+            "confidence": _csv_safe_cell(finding.get("confidence")),
+            "description": _csv_safe_cell(finding.get("description")),
+            "remediation": _csv_safe_cell(finding.get("remediation")),
+            "method": _csv_safe_cell(evidence.get("method")),
+            "parameter": _csv_safe_cell(evidence.get("parameter") or evidence.get("parameter_name")),
+            "input_location": _csv_safe_cell(evidence.get("input_location")),
+            "evidence_origin": _csv_safe_cell(evidence.get("url")),
+            "status_code": _csv_safe_cell(evidence.get("status_code", evidence.get("response_status"))),
+            "response_hash": _csv_safe_cell(evidence.get("response_hash")),
+        })
+
+    response = make_response("\ufeff" + output.getvalue())
+    response.headers["Content-Type"] = "text/csv; charset=utf-8"
+    response.headers["Content-Disposition"] = f'attachment; filename="ethical-scanner-{safe_id}.csv"'
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
 
 # ========================= OAuth Login =========================
 @main_bp.route('/login/<provider>')
