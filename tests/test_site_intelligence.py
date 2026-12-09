@@ -725,3 +725,259 @@ def test_site_profile_identity_changes_when_authorized_port_scope_changes():
     expanded = site_profile_identity(3, "https://app.example.test/", {"scope_ports": [8443]})
 
     assert http_only["profile_key"] != expanded["profile_key"]
+
+
+
+def test_graph_correlates_passive_browser_flows_with_pages_and_endpoints():
+    context = {
+        "urls_found": set(),
+        "forms_found": [],
+        "browser_network_observations": [],
+        "technologies": {},
+        "surface_routing_plan": {},
+        "browser_workflow_graph": {
+            "flows": [{
+                "id": "ephemeral-flow-id",
+                "browser_session_id": "PRIVATE-SESSION-123",
+                "frame_id": "PRIVATE-FRAME-123",
+                "source_page": "/cart",
+                "steps": [
+                    {
+                        "sequence_index": 1,
+                        "method": "GET",
+                        "endpoint": "/api/cart",
+                        "status": 200,
+                        "status_class": "2xx",
+                        "resource_type": "Fetch",
+                        "protocol": "http_api",
+                        "initiator_type": "script",
+                        "failed": False,
+                        "state_changing": False,
+                    },
+                    {
+                        "sequence_index": 2,
+                        "method": "POST",
+                        "endpoint": "/api/cart/items",
+                        "status": 201,
+                        "status_class": "2xx",
+                        "resource_type": "Fetch",
+                        "protocol": "http_api",
+                        "initiator_type": "script",
+                        "failed": False,
+                        "state_changing": True,
+                    },
+                ],
+            }],
+            "endpoints": [{
+                "key": "GET /api/cart",
+                "methods": ["GET"],
+                "statuses": [200],
+                "source_pages": ["/cart"],
+                "observations": 2,
+                "state_changing": False,
+                "failed_observations": 0,
+            }],
+            "browser_sessions": [{
+                "browser_session_id": "PRIVATE-SESSION-456",
+                "frame_id": "PRIVATE-FRAME-456",
+                "page_steps": [{
+                    "from_page": "/cart",
+                    "to_page": "/checkout",
+                    "loader_id": "PRIVATE-LOADER-456",
+                    "unique_api_endpoints": ["GET /api/cart", "POST /api/cart/items"],
+                }],
+            }],
+            "page_navigation_edges": [{
+                "from_page": "/cart",
+                "to_page": "/checkout",
+                "observations": 1,
+                "event_types": ["main_frame_navigation"],
+                "relationship": "observed_navigation_only",
+                "causality_proven": False,
+            }],
+            "dom_transitions": [{
+                "page": "/cart",
+                "transition_count": 2,
+                "changed_features": ["button_added", "password_value_changed"],
+            }],
+            "browser_forms": [{
+                "method": "POST",
+                "endpoint": "/api/cart/items",
+                "source_page": "/cart",
+                "input_names": ["item_id", "authorization"],
+                "values_redacted": True,
+            }],
+            "response_variations": [{
+                "endpoint": "GET /api/cart",
+                "statuses": [200, 403],
+                "observations": 3,
+                "interpretation": "state_or_input_dependent_response",
+                "confirmed_vulnerability": False,
+            }],
+        },
+    }
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+
+    types = {node["type"] for node in graph["nodes"]}
+    assert {
+        "page", "browser_flow", "browser_flow_step",
+        "browser_form", "dom_transition", "response_variation",
+    } <= types
+    edge_types = {edge["type"] for edge in graph["edges"]}
+    assert {
+        "initiates_observed_flow", "contains_observed_step", "calls_endpoint",
+        "observed_before", "loads_endpoint", "loader_observed_request",
+        "observed_navigation", "observed_dom_transition",
+    } <= edge_types
+
+    ordered_edges = [edge for edge in graph["edges"] if edge["type"] == "observed_before"]
+    assert ordered_edges
+    assert all(edge["attributes"]["causality_proven"] is False for edge in ordered_edges)
+    navigation_edges = [edge for edge in graph["edges"] if edge["type"] == "observed_navigation"]
+    assert navigation_edges
+    assert all(edge["attributes"]["causality_proven"] is False for edge in navigation_edges)
+
+    field_labels = {
+        node["label"] for node in graph["nodes"] if node["type"] == "input_field"
+    }
+    assert "item_id" in field_labels
+    assert "authorization" not in field_labels
+
+    serialized = json.dumps(graph, ensure_ascii=False)
+    for private_marker in (
+        "PRIVATE-SESSION-123", "PRIVATE-SESSION-456",
+        "PRIVATE-FRAME-123", "PRIVATE-FRAME-456",
+        "PRIVATE-LOADER-456", "ephemeral-flow-id",
+        "password_value_changed",
+    ):
+        assert private_marker not in serialized
+    assert graph["summary"]["browser_flows"] == 1
+    assert graph["summary"]["browser_flow_steps"] == 2
+    assert graph["summary"]["browser_navigation_edges"] == 1
+
+
+def test_graph_models_workflow_steps_invariants_and_input_field_links():
+    context = {
+        "urls_found": set(),
+        "apis_found": set(),
+        "js_endpoints": set(),
+        "interesting_paths": set(),
+        "browser_network_observations": [],
+        "technologies": {},
+        "surface_routing_plan": {},
+        "forms_found": [{
+            "url": "https://app.example.test/api/orders/review",
+            "method": "POST",
+            "source": "api_contract",
+            "inputs": [
+                {"name": "total_amount", "type": "number", "in": "body"},
+                {"name": "order_status", "type": "string", "in": "body"},
+                {"name": "authorization", "type": "string", "in": "header"},
+            ],
+        }],
+        "business_logic_workflow_inventory": [{
+            "workflow_name": "Order Review",
+            "workflow_file": "order_review.json",
+            "endpoint_steps": [
+                {"step_id": "load-order", "method": "GET", "path": "/api/orders"},
+                {"step_id": "review-order", "method": "POST", "path": "/api/orders/review"},
+            ],
+            "business_invariants_detected": [
+                "price_and_amount_integrity",
+                "workflow_state_transitions",
+            ],
+            "contains_state_changing_steps": True,
+            "test_cases": [{
+                "name": "Amount and status consistency",
+                "target_step": "review-order",
+                "target_method": "POST",
+                "target_path": "/api/orders/review",
+                "mutated_fields": ["total_amount", "order_status", "authorization"],
+                "has_prerequisites": True,
+                "assertion_type": "equals",
+                "execution_skipped": True,
+            }],
+        }],
+    }
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+
+    by_type = {}
+    for node in graph["nodes"]:
+        by_type.setdefault(node["type"], []).append(node)
+    assert len(by_type["workflow_step"]) == 2
+    assert len(by_type["business_invariant"]) == 2
+    assert len(by_type["workflow_test_case"]) == 1
+    assert {node["label"] for node in by_type["input_field"]} == {
+        "total_amount", "order_status",
+    }
+
+    edges = graph["edges"]
+    assert any(edge["type"] == "declared_before" for edge in edges)
+    assert all(
+        edge["attributes"].get("causality_proven") is False
+        for edge in edges if edge["type"] == "declared_before"
+    )
+    assert any(
+        edge["type"] == "associated_with_invariant"
+        and edge["attributes"]["association_basis"] == "field_name_semantics"
+        for edge in edges
+    )
+    assert any(edge["type"] == "targets_workflow_step" for edge in edges)
+    assert any(edge["type"] == "targets_input" for edge in edges)
+
+    serialized = json.dumps(graph, ensure_ascii=False)
+    assert "authorization" not in serialized
+    assert graph["summary"]["workflow_steps"] == 2
+    assert graph["summary"]["business_invariants"] == 2
+    assert graph["summary"]["input_fields"] == 2
+
+
+def test_graphql_root_fields_are_typed_as_operations_with_mutation_review():
+    context = {
+        "urls_found": set(),
+        "apis_found": set(),
+        "js_endpoints": set(),
+        "interesting_paths": set(),
+        "forms_found": [],
+        "browser_network_observations": [],
+        "technologies": {},
+        "surface_routing_plan": {"detected_protocols": ["graphql"]},
+        "graphql_schema_inventory": [{
+            "url": "https://app.example.test/graphql",
+            "root_types": {
+                "queryType": "Query",
+                "mutationType": "Mutation",
+            },
+            "types": [
+                {"name": "Query", "kind": "OBJECT", "fields": ["getAccount", "listOrders"]},
+                {"name": "Mutation", "kind": "OBJECT", "fields": ["updateAccount"]},
+                {"name": "Account", "kind": "OBJECT", "fields": ["id", "displayName"]},
+            ],
+        }],
+    }
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+    operations = [node for node in graph["nodes"] if node["type"] == "api_operation"]
+    by_name = {node["label"]: node["attributes"] for node in operations}
+
+    assert set(by_name) == {"getAccount", "listOrders", "updateAccount"}
+    assert by_name["getAccount"]["operation_kind"] == "query"
+    assert by_name["getAccount"]["operator_review_required"] is False
+    assert by_name["updateAccount"]["operation_kind"] == "mutation"
+    assert by_name["updateAccount"]["operator_review_required"] is True
+    assert by_name["updateAccount"]["return_type_inferred"] is False
+    assert graph["summary"]["api_operations"] == 3
