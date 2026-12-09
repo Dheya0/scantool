@@ -458,3 +458,30 @@ def test_incomplete_or_executed_plan_never_changes_adaptive_point_order():
     assert metrics["planned_points_matched"] == 0
     assert metrics["plan_driven_point_ordering"] is False
 
+def test_evidence_plan_matches_parameterized_route_template_by_one_segment():
+    module = make_module(FakeContext())
+    points = [
+        {"url": "https://app.example.test/records/123?view=compact", "method": "GET", "param": "view"},
+        {"url": "https://app.example.test/records/123/history", "method": "GET", "param": "view"},
+    ]
+    plan = {
+        "status": "ready",
+        "tasks": [{
+            "id": "record-detail",
+            "target_locator": "https://app.example.test/records/{id}",
+            "method": "GET",
+            "decision": "read_only_candidate",
+            "execution_performed": False,
+            "priority_score": 82,
+            "family": "api_input_contract_review",
+            "candidate_modules": ["AdaptiveBehaviorModule"],
+        }],
+    }
+
+    ordered, metrics = module._prioritize_points_with_plan(points, plan)
+
+    assert ordered[0]["url"].startswith("https://app.example.test/records/123?")
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["record-detail"]
+    assert "AdaptiveBehaviorModule" in plan["tasks"][0]["candidate_modules"]
+    assert metrics["planned_points_matched"] == 1
+
