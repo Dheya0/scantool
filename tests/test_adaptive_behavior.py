@@ -43,6 +43,8 @@ class FakeContext:
     def make_request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
         self._response_count += 1
+        if self.behavior == "one_probe_failure" and self._response_count == 3:
+            return None
         query = parse_qs(urlparse(url).query, keep_blank_values=True)
         value = query.get("q", [""])[0]
 
@@ -618,4 +620,31 @@ def test_asset_task_ledger_does_not_call_unmatched_or_inconclusive_assets_clean(
     inconclusive = AdaptiveBehaviorModule._finalize_task_execution_ledger(ledger)[0]
     assert inconclusive["result_state"] == "inconclusive"
     assert inconclusive["tested_points"] == 0
+
+def test_partial_probe_failures_are_not_persisted_as_clean_task_results():
+    context = FakeContext(behavior="one_probe_failure")
+    context.shared["adaptive_test_plan"] = {
+        "status": "ready",
+        "tasks": [{
+            "id": "task-search",
+            "family": "endpoint_surface_review",
+            "target_asset_key": "asset-search",
+            "target_fingerprint": "search-fingerprint",
+            "target_locator": "https://app.example.test/search",
+            "method": "GET",
+            "decision": "read_only_candidate",
+            "execution_performed": False,
+            "priority_score": 55,
+            "candidate_modules": ["AdaptiveBehaviorModule"],
+        }],
+    }
+
+    make_module(context).run()
+
+    ledger = context.shared["adaptive_task_execution_ledger"]
+    assert len(ledger) == 1
+    assert ledger[0]["result_state"] == "inconclusive"
+    assert ledger[0]["tested_points"] == 1
+    assert ledger[0]["requests_sent"] >= 3
+    assert context.shared["adaptive_behavior_summary"]["adaptive_tasks_clean"] == 0
 
