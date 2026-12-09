@@ -33,7 +33,20 @@
 .adaptive-plan-table td { vertical-align:top; font-size:.86rem; }
 .adaptive-plan-reasons { color:#aeb9d3; font-size:.78rem; margin:0; padding-inline-start:1.1rem; }
 .adaptive-plan-score { font-variant-numeric:tabular-nums; font-weight:700; white-space:nowrap; }
-@media(max-width:767px){.site-map-canvas{height:66vh;min-height:460px}.site-map-node text{font-size:10px}}
+.adaptive-plan-toolbar { display:grid; grid-template-columns:minmax(220px,1.6fr) repeat(2,minmax(150px,.7fr)) auto; gap:.65rem; align-items:center; margin-bottom:.85rem; }
+.adaptive-plan-toolbar .form-control,.adaptive-plan-toolbar .form-select { background:#0d1220; color:#e7eaf2; border:1px solid #343c54; min-height:42px; }
+.adaptive-plan-toolbar .form-control:focus,.adaptive-plan-toolbar .form-select:focus { border-color:#7887ff; box-shadow:0 0 0 .2rem rgba(120,135,255,.14); }
+.adaptive-plan-workflow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.6rem; margin:1rem 0; }
+.adaptive-plan-stage { background:#101525; border:1px solid rgba(150,160,190,.14); border-radius:12px; padding:.8rem .9rem; min-width:0; }
+.adaptive-plan-stage strong { display:block; color:#edf0f7; font-size:.82rem; margin-bottom:.25rem; }
+.adaptive-plan-stage span { display:block; color:#9ba4bd; font-size:.74rem; line-height:1.55; }
+.adaptive-plan-table tbody tr[hidden] { display:none; }
+.adaptive-plan-empty { border:1px dashed rgba(150,160,190,.25); border-radius:10px; padding:1rem; color:#9ba4bd; text-align:center; }
+@media(max-width:767px){
+ .site-map-canvas{height:66vh;min-height:460px}.site-map-node text{font-size:10px}
+ .adaptive-plan-toolbar{grid-template-columns:1fr 1fr}.adaptive-plan-toolbar label:first-child{grid-column:1/-1}
+ .adaptive-plan-workflow{grid-template-columns:1fr}
+}
 .critical-route-warning { border:1px solid rgba(255,100,100,.42); background:rgba(100,24,34,.22); border-radius:12px; padding:14px; margin-bottom:12px; }
 .critical-route-warning.high { border-color:rgba(244,180,94,.42); background:rgba(113,76,20,.18); }
 .critical-route-dialog { width:min(720px,calc(100vw - 28px)); max-width:none; border:1px solid #47516b; border-radius:16px; padding:0; color:#edf0f7; background:#151927; box-shadow:0 24px 80px rgba(0,0,0,.6); }
@@ -90,7 +103,7 @@
         <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
             <div>
                 <h2 class="h5 fw-bold mb-1"><i class="bi bi-cpu text-primary me-2"></i>خطة الاختبارات التكيفية المبنية على الأدلة</h2>
-                <p class="small text-secondary mb-0">ترتيب توصيات الفحص وفق الأصول المكتشفة والعلاقات والذاكرة السابقة. هذه الخطة لا ترسل طلبات ولا تنفّذ اختبارات تلقائياً.</p>
+                <p class="small text-secondary mb-0">طبقة توجيه مبنية على الرسم البياني وسجل الأدلة؛ تطابق المهام المؤهلة مع نقاط الإدخال الفعلية لتقديم الأصول الأعلى أولوية إلى الطابور المحدود.</p>
             </div>
             <span class="small text-secondary">الإصدار {{ adaptive_plan.get('version', 1) }}</span>
         </div>
@@ -100,7 +113,38 @@
             <div class="col-6 col-lg-3"><div class="map-stat"><small>مرشحة لقراءة آمنة</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
             <div class="col-6 col-lg-3"><div class="map-stat"><small>مراجعات سلبية</small><strong>{{ adaptive_summary.get('passive_reviews', 0) }}</strong></div></div>
         </div>
+        <div class="adaptive-plan-workflow" aria-label="مراحل دورة الاختبار التكيفي">
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-diagram-3 me-1"></i> 01 · اكتشاف السطح</strong><span>رسم الأصول والعلاقات والعمليات داخل النطاق المصرّح.</span></div>
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-filter-circle me-1"></i> 02 · مطابقة الأدلة</strong><span>ربط المهام بنقاط الإدخال الفعلية، مع استبعاد المهام الحساسة من التوجيه الآمن.</span></div>
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-shield-check me-1"></i> 03 · تنفيذ مضبوط</strong><span>توجيه النقاط المطابقة فقط؛ وتظل بوابات السلامة والميزانية وموافقة المسارات الحرجة حاكمة.</span></div>
+        </div>
         {% if adaptive_plan.get('tasks') %}
+        <div class="adaptive-plan-toolbar" role="search" aria-label="تصفية مهام الخطة التكيفية">
+            <label class="mb-0">
+                <span class="visually-hidden">بحث في المهام</span>
+                <input class="form-control" type="search" id="adaptive-plan-search" placeholder="ابحث عن مسار أو عملية أو نوع مراجعة..." autocomplete="off">
+            </label>
+            <label class="mb-0">
+                <span class="visually-hidden">تصفية حسب القرار</span>
+                <select class="form-select" id="adaptive-plan-decision">
+                    <option value="">كل القرارات</option>
+                    <option value="read_only_candidate">مرشحة للقراءة الآمنة</option>
+                    <option value="requires_operator_approval">تتطلب موافقة المشغّل</option>
+                    <option value="passive_review">مراجعة سلبية</option>
+                </select>
+            </label>
+            <label class="mb-0">
+                <span class="visually-hidden">تصفية حسب الأولوية</span>
+                <select class="form-select" id="adaptive-plan-priority">
+                    <option value="">كل مستويات الأولوية</option>
+                    <option value="critical">حرجة · 80 فأكثر</option>
+                    <option value="high">مرتفعة · 60 إلى 79</option>
+                    <option value="normal">متوسطة · 35 إلى 59</option>
+                    <option value="low">منخفضة · أقل من 35</option>
+                </select>
+            </label>
+            <span class="small text-secondary text-nowrap" id="adaptive-plan-count" aria-live="polite">عرض حتى 30 مهمة</span>
+        </div>
         <div class="table-responsive">
             <table class="table table-dark table-sm table-hover adaptive-plan-table mb-0">
                 <thead>
@@ -112,9 +156,12 @@
                         <th>مبررات الترتيب</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="adaptive-plan-rows">
                     {% for task in adaptive_plan.get('tasks', [])[:30] %}
-                    <tr>
+                    <tr data-adaptive-plan-row
+                        data-search="{{ [task.get('target_label', ''), task.get('target_locator', ''), task.get('family', ''), task.get('method', '')]|join(' ')|lower }}"
+                        data-decision="{{ task.get('decision', '') }}"
+                        data-score="{{ task.get('priority_score', 0) }}">
                         <td>
                             <span class="adaptive-plan-score">{{ task.get('priority_score', 0) }}/100</span>
                             <div class="small text-secondary">{{ task.get('priority_band', 'normal') }}</div>
@@ -154,11 +201,12 @@
                 </tbody>
             </table>
         </div>
+        <div class="adaptive-plan-empty mt-2" id="adaptive-plan-empty" hidden>لا توجد مهام تطابق عوامل التصفية الحالية.</div>
         {% else %}
         <div class="small text-secondary">لا توجد مهام توصية في هذا الفحص.</div>
         {% endif %}
         <div class="alert alert-secondary mt-3 mb-0 py-2 small">
-            المهام المصنفة «تتطلب موافقة مشغّل» لا تدخل في ترتيب الوحدات النشطة ولا تُنفّذ تلقائياً. الاختبارات الحساسة لا تبدأ إلا عبر إجراء الموافقة المنفصل المرتبط بالمسار المحدد.
+            لا تتحول توصية الخطة وحدها إلى تصريح اختبار. وحدة السلوك التكيفي تستخدم المطابقات المؤهلة لتحديد ترتيب نقاط الإدخال فقط، مع بقاء فحوص القراءة الصريحة وحدود الطلبات والنطاق وبوابات المسارات الحساسة إلزامية.
         </div>
     </div>
     {% endif %}
