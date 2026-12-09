@@ -2387,6 +2387,13 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
                                         str(name)[:96]
                                         for name in (item.get("candidate_modules", []) or [])[:8]
                                     ],
+                                    "memory": {
+                                        "previous_state": str((item.get("memory") or {}).get("previous_state") or "")[:32],
+                                        "observation_count": max(0, min(1000000, int((item.get("memory") or {}).get("observation_count", 0) or 0))),
+                                        "due": bool((item.get("memory") or {}).get("due", True)),
+                                        "last_tested_at": str((item.get("memory") or {}).get("last_tested_at") or "")[:40] or None,
+                                    },
+                                    "deferred_reason": str(item.get("deferred_reason") or "")[:64] or None,
                                 }
                                 for item in (candidate_plan.get("tasks", []) or [])[:300]
                                 if isinstance(item, dict)
