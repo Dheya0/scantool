@@ -130,6 +130,34 @@ def _is_mutating_route(url: str) -> bool:
     return False
 
 
+def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
+    """Find state-changing operation fields inside structured request parameters."""
+    if depth > 12:
+        return True
+    if isinstance(value, dict):
+        for raw_key, child in value.items():
+            key = _decode_policy_token(str(raw_key))
+            key_tokens = re.findall(r"[a-z0-9]+", key)
+            normalized_key = "_".join(key_tokens)
+            if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
+                return True
+            if normalized_key in _MUTATING_QUERY_KEYS:
+                child_tokens = set(re.findall(
+                    r"[a-z0-9]+", _decode_policy_token(str(child))
+                )) if not isinstance(child, (dict, list, tuple, set)) else set()
+                if child_tokens.intersection(_MUTATING_ROUTE_HINTS):
+                    return True
+            if _contains_mutating_action_field(child, depth=depth + 1):
+                return True
+        return False
+    if isinstance(value, (list, tuple, set)):
+        return any(
+            _contains_mutating_action_field(item, depth=depth + 1)
+            for item in value
+        )
+    return False
+
+
 def _is_read_only_route(url: str, explicit: bool = False) -> bool:
     if _is_mutating_route(url):
         return False
@@ -370,6 +398,9 @@ def check_safe_request(
     # explicit action segments before any scan module can send a probe.
     if _is_mutating_route(url):
         return False, "stateful_route_not_probeable_by_default"
+    for parameter_name in ("params", "data", "json"):
+        if _contains_mutating_action_field(kwargs.get(parameter_name)):
+            return False, "stateful_operation_parameter_not_probeable"
 
     values = []
     xxe_oast_allowed = False
