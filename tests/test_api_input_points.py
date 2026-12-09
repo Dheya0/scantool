@@ -3,6 +3,8 @@
 import json
 import logging
 import threading
+
+import pytest
 from types import SimpleNamespace
 
 from scanner.base_module import ScannerModule
