@@ -18,7 +18,7 @@ except ImportError:
 # [1. التغيير المعماري] استيراد الفئات الأساسية
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint, is_critical_route_active_test_allowed
 
 
 class XSSModuleV5(ScannerModule):
@@ -78,6 +78,8 @@ class XSSModuleV5(ScannerModule):
         """Test inert HTML parsing first, then a constrained browser-only DOM canary."""
         points = []
         for point in self._collect_injection_points():
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+                continue
             method = str(point.get("method", "get")).lower()
             location = str(point.get("input_location", "query")).lower()
             if method not in {"get", "post"} or location not in {"query", "body"}:
@@ -235,6 +237,8 @@ class XSSModuleV5(ScannerModule):
         for url in list(self.context.get_shared_data("urls_found", []) or [])[:80]:
             if self.context.remaining_scan_seconds <= 0:
                 break
+            if not is_critical_route_active_test_allowed(str(url or ""), self.context.options):
+                continue
             self._test_dom_based_xss(url)
 
         self.context.set_shared_data("xss_safe_assessment", summary)
