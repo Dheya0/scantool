@@ -29,7 +29,7 @@ class SQLInjectionModuleV5(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 20))
+        self.max_workers = int(getattr(self.context, "options", {}).get('thread_count', 20))
         self.time_tolerance = 2.5
         self.diff_ratio_threshold = 0.98
         self.error_patterns = [
@@ -46,7 +46,7 @@ class SQLInjectionModuleV5(ScannerModule):
 
     def run(self):
         self.logger.info("Starting SQL Injection module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_non_destructive_checks()
             return
 
@@ -83,7 +83,7 @@ class SQLInjectionModuleV5(ScannerModule):
         """Differential parser-boundary probes for GET and explicitly read-only query POST routes."""
         points = []
         for point in self._collect_injection_points():
-            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
                 continue
             method = str(point.get("method", "get")).lower()
             location = str(point.get("input_location", "query")).lower()
@@ -97,7 +97,7 @@ class SQLInjectionModuleV5(ScannerModule):
                     point.get("url", ""),
                     point_context,
                     ("graphql", "search", "query", "filter", "lookup", "preview", "validate", "calculate"),
-                    require_explicit=bool(self.context.options.get("require_explicit_read_only_post", False)),
+                    require_explicit=bool(getattr(self.context, "options", {}).get("require_explicit_read_only_post", False)),
                 ):
                     continue
                 point.setdefault("context", {})["assessment_read_only"] = True
