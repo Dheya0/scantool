@@ -23,12 +23,13 @@ _MUTATING_ROUTE_HINTS = frozenset({
     "upload", "submit", "confirm", "approve", "disable", "enable",
     "activate", "deactivate", "grant", "invite", "restore", "import",
     "archive", "publish", "withdraw", "deposit", "payout", "execute",
-    "invoke", "run", "save", "start", "stop",
+    "invoke", "run", "save", "start", "stop", "mutation", "write", "stateful",
 })
 _MUTATING_QUERY_KEYS = frozenset({
     "action", "action_type", "operation", "op", "do", "command", "cmd",
     "intent", "task", "transition", "submit", "form_action",
-    "workflow_action", "method", "_method", "event",
+    "workflow_action", "method", "_method", "event", "operation_type",
+    "graphql_operation", "http_method", "request_method",
 })
 
 _BLOCKED_VALUE_PATTERNS = (
@@ -130,6 +131,25 @@ def _is_mutating_route(url: str) -> bool:
     return False
 
 
+def _contains_mutating_action_content(value: Any, *, depth: int = 0) -> bool:
+    if depth > 12:
+        return True
+    if isinstance(value, dict):
+        return any(
+            _contains_mutating_action_content(item, depth=depth + 1)
+            for item in value.values()
+        )
+    if isinstance(value, (list, tuple, set)):
+        return any(
+            _contains_mutating_action_content(item, depth=depth + 1)
+            for item in value
+        )
+    tokens = set(re.findall(
+        r"[a-z0-9]+", _decode_policy_token(str(value or ""))
+    ))
+    return bool(tokens.intersection(_MUTATING_ROUTE_HINTS))
+
+
 def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
     """Find state-changing operation fields inside structured request parameters."""
     if depth > 12:
@@ -141,12 +161,11 @@ def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
             normalized_key = "_".join(key_tokens)
             if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
                 return True
-            if normalized_key in _MUTATING_QUERY_KEYS:
-                child_tokens = set(re.findall(
-                    r"[a-z0-9]+", _decode_policy_token(str(child))
-                )) if not isinstance(child, (dict, list, tuple, set)) else set()
-                if child_tokens.intersection(_MUTATING_ROUTE_HINTS):
-                    return True
+            if (
+                normalized_key in _MUTATING_QUERY_KEYS
+                and _contains_mutating_action_content(child)
+            ):
+                return True
             if _contains_mutating_action_field(child, depth=depth + 1):
                 return True
         return False
