@@ -251,3 +251,20 @@ def test_unknown_http_method_is_not_treated_as_a_read_only_candidate():
     assert task["decision"] == "requires_operator_approval"
     assert task["approval_required"] is True
     assert any("HTTP method is unknown" in item for item in task["approval_reasons"])
+
+
+def test_approval_required_tasks_do_not_prioritize_active_modules():
+    endpoint = _node(
+        "critical-admin",
+        "api_endpoint",
+        "https://app.example.test/admin/users",
+        "Admin users",
+        method="GET",
+        route_risk="critical",
+        route_risk_categories=["identity_and_access"],
+        operator_review_required=True,
+        in_scope=True,
+    )
+    plan = build_adaptive_test_plan(_graph([endpoint], []))
+    assert plan["summary"]["approval_required"] > 0
+    assert plan["module_priority_scores"] == {}
