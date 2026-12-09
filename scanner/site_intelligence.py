@@ -1538,22 +1538,47 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     node_list = sorted(nodes.values(), key=lambda item: (item["type"], item["label"].casefold()))
     edge_list = sorted(edges.values(), key=lambda item: (item["type"], item["source"], item["target"]))
-    # Finding nodes are observations produced by testing, not part of the
-    # application's structural surface. Excluding them keeps a stable target
-    # fingerprint across scans when the topology itself has not changed.
-    surface_nodes = [item for item in node_list if item["type"] != "finding"]
+    # Keep the cache fingerprint structural. Browser request order, response
+    # variation and DOM transitions are valuable observations, but they are
+    # volatile and must not force a full attack-module rerun on every visit.
+    observation_node_types = {
+        "browser_flow", "browser_flow_step", "dom_transition", "response_variation",
+    }
+    observation_edge_types = {
+        "initiates_observed_flow", "contains_observed_step", "calls_endpoint",
+        "observed_before", "loads_endpoint", "loader_observed_request",
+        "observed_navigation", "observed_dom_transition", "has_response_variation",
+    }
+    surface_nodes = [
+        item for item in node_list
+        if item["type"] != "finding" and item["type"] not in observation_node_types
+    ]
     surface_keys = {item["key"] for item in surface_nodes}
     surface_edges = [
         item for item in edge_list
-        if item["source_key"] in surface_keys and item["target_key"] in surface_keys
+        if item["source_key"] in surface_keys
+        and item["target_key"] in surface_keys
+        and item["type"] not in observation_edge_types
     ]
     graph_fingerprint = _hash({
         "version": _GRAPH_VERSION,
         "nodes": [(item["key"], item["fingerprint"]) for item in surface_nodes],
         "edges": [(item["key"], _hash(item["attributes"])) for item in surface_edges],
     })
+    surface_edge_keys = {item["key"] for item in surface_edges}
+    observation_nodes = [
+        item for item in node_list if item["type"] in observation_node_types
+    ]
+    non_surface_edges = [
+        item for item in edge_list if item["key"] not in surface_edge_keys
+    ]
+    observation_fingerprint = _hash({
+        "nodes": [(item["key"], item["fingerprint"]) for item in observation_nodes],
+        "edges": [(item["key"], _hash(item["attributes"])) for item in non_surface_edges],
+    })
     full_graph_fingerprint = _hash({
         "surface": graph_fingerprint,
+        "observations": observation_fingerprint,
         "finding_nodes": [(item["key"], item["fingerprint"]) for item in node_list if item["type"] == "finding"],
     })
     counts = {}
@@ -1586,6 +1611,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         "version": _GRAPH_VERSION,
         "origin": origin,
         "fingerprint": graph_fingerprint,
+        "observation_fingerprint": observation_fingerprint,
         "full_fingerprint": full_graph_fingerprint,
         "nodes": node_list,
         "edges": edge_list,
