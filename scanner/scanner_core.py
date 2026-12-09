@@ -1150,6 +1150,57 @@ class EthicalSecurityScannerV7:
             store_plan()
             return plan
 
+        # Build an evidence-driven recommendation queue from the same authorized,
+        # sanitized graph used by the delta planner. This component is strictly
+        # non-executing; it never sends requests or enables additional modules.
+        try:
+            from .adaptive_test_planner import build_adaptive_test_plan
+
+            adaptive_test_plan = build_adaptive_test_plan(
+                graph,
+                baseline=baseline,
+                options=self.options,
+            )
+        except Exception as planner_error:
+            self.logger.exception("Adaptive test planning failed; preserving the conservative scan plan.")
+            adaptive_test_plan = {
+                "version": 1,
+                "status": "planner_error",
+                "execution_performed": False,
+                "reason": type(planner_error).__name__,
+                "tasks": [],
+                "summary": {"tasks": 0, "approval_required": 0, "read_only_candidates": 0},
+                "module_priority_scores": {},
+            }
+
+        plan["adaptive_test_plan"] = adaptive_test_plan
+        plan["adaptive_test_plan_summary"] = adaptive_test_plan.get("summary", {})
+        site_intelligence = self.results.setdefault("site_intelligence", {})
+        site_intelligence["adaptive_test_plan"] = adaptive_test_plan
+        setter = getattr(getattr(self, "context", None), "set_shared_data", None)
+        if callable(setter):
+            setter("adaptive_test_plan", adaptive_test_plan)
+
+        # Reorder only modules already selected by the operator or existing
+        # orchestration policy. The planner must never auto-enable an attack module.
+        module_scores = adaptive_test_plan.get("module_priority_scores", {})
+        module_scores = module_scores if isinstance(module_scores, dict) else {}
+        if module_scores and phases.get(4):
+            original_order = list(phases[4])
+            phases[4] = [
+                module_class
+                for _index, module_class in sorted(
+                    enumerate(original_order),
+                    key=lambda pair: (
+                        -int(module_scores.get(pair[1].__name__, 0) or 0),
+                        pair[0],
+                    ),
+                )
+            ]
+            plan["adaptive_module_order"] = [
+                module_class.__name__ for module_class in phases[4]
+            ]
+
         current_fingerprint = graph.get("fingerprint", "")
         previous_fingerprint = str(baseline.get("previous_graph_fingerprint") or "")
         same_surface = bool(
