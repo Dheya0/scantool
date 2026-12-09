@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class LFIModule(ScannerModule):
@@ -165,6 +165,9 @@ class LFIModule(ScannerModule):
         for point, item in zip(points[:20], candidates[:20]):
             if self.context.remaining_scan_seconds <= 0:
                 break
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+                item["skip_reason"] = "critical_route_requires_separate_operator_approval"
+                continue
             baseline, _ = self._send_payload(point, self._baseline_value(point))
             if not got_response(baseline):
                 continue
