@@ -50,7 +50,7 @@ def test_safe_export_redacts_target_credentials_queries_and_raw_evidence():
     assert exported["scan_stats"]["total_requests"] == 17
     assert exported["scan_stats"]["status"] == "completed"
     for secret in (
-        "operator", "top-secret", "access_token", "private", "must-not-export",
+        "operator", "top-secret", "private", "must-not-export", "secret-description",
         "never-export-this-probe", "never-export-this-response-body", "session=secret",
         "/account/77", "/search?q=",
     ):
