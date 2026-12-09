@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import random
+import re
 import secrets
 import time
 import uuid
@@ -1272,7 +1273,25 @@ def _safe_export_scalar(value, max_length=2000):
     if isinstance(value, float):
         return value if value == value and value not in (float("inf"), float("-inf")) else None
     if isinstance(value, str):
-        return value.replace("\x00", "")[:max_length]
+        text_value = value.replace("\x00", "")[:max_length]
+        text_value = re.sub(
+            r"https?://[^\s<>\"']+",
+            lambda match: _safe_export_origin(match.group(0)) or "[URL REDACTED]",
+            text_value,
+            flags=re.IGNORECASE,
+        )
+        text_value = re.sub(
+            r"(\b(?:password|passwd|secret|access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|session(?:[_-]?id)?)\b\s*[:=]\s*)[^\s,;]+",
+            r"\1[REDACTED]",
+            text_value,
+            flags=re.IGNORECASE,
+        )
+        text_value = re.sub(
+            r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+            "[JWT REDACTED]",
+            text_value,
+        )
+        return text_value
     return None
 
 
