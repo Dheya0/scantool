@@ -13,7 +13,8 @@ _UNSAFE_ACTION_SEGMENTS = {
     "checkout", "purchase", "unsubscribe", "revoke", "logout", "reset",
     "upload", "submit", "confirm", "approve", "disable", "enable",
     "cancel", "restore", "import", "archive", "publish", "withdraw",
-    "deposit", "payout",
+    "deposit", "payout", "activate", "deactivate", "grant", "invite",
+    "execute", "invoke", "run", "save", "start", "stop",
 }
 
 
