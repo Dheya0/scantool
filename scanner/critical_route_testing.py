@@ -32,6 +32,15 @@ class CriticalRouteTestError(ValueError):
 
 
 def _candidate_ports(graph: dict, selected_node: dict) -> set[int]:
+    """Only inherit non-default ports observed on the selected endpoint's host."""
+    selected_locator = str(selected_node.get("locator") or "")
+    try:
+        selected_host = (urlsplit(selected_locator).hostname or "").casefold().rstrip(".")
+    except ValueError:
+        selected_host = ""
+    if not selected_host:
+        return {80, 443}
+
     ports = {80, 443}
     for node in graph.get("nodes", []):
         if not isinstance(node, dict):
@@ -40,17 +49,13 @@ def _candidate_ports(graph: dict, selected_node: dict) -> set[int]:
         if "://" not in locator:
             continue
         try:
-            port = urlsplit(locator).port
+            parsed = urlsplit(locator)
+            node_host = (parsed.hostname or "").casefold().rstrip(".")
+            port = parsed.port
         except ValueError:
-            port = None
-        if port:
+            continue
+        if node_host == selected_host and port:
             ports.add(int(port))
-    try:
-        port = urlsplit(str(selected_node.get("locator") or "")).port
-    except ValueError:
-        port = None
-    if port:
-        ports.add(int(port))
     return ports
 
 
