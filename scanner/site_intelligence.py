@@ -1697,6 +1697,27 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
         item for item in memories
         if item.memory_type == "finding" and item.result_state in {"confirmed", "candidate"}
     ]
+    finding_memory_records = []
+    for item in finding_memories:
+        try:
+            metadata = json.loads(item.metadata_json or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        metadata = metadata if isinstance(metadata, dict) else {}
+        finding_memory_records.append({
+            "asset_key": item.asset_key,
+            "result_state": str(item.result_state or ""),
+            "target_fingerprint": str(item.target_fingerprint or ""),
+            "evidence_fingerprint": str(item.evidence_fingerprint or ""),
+            "name": str(metadata.get("name") or "")[:120],
+            "cwe": str(metadata.get("cwe") or "")[:20],
+            "severity": str(metadata.get("severity") or "Info")[:20],
+            "confidence": metadata.get("confidence"),
+            "locator": str(metadata.get("locator") or "")[:2048],
+            "last_seen": item.last_seen.isoformat() if item.last_seen else None,
+            "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None,
+            "due": _is_due(item.next_review_at, now),
+        })
     return {
         "exists": True,
         "profile_id": profile.id,
@@ -1718,6 +1739,7 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
             if item.memory_type == "module_execution" and item.module_name
         },
         "known_finding_count": len(finding_memories),
+        "finding_memories": finding_memory_records[:500],
         "asset_fingerprints": {item.asset_key: item.fingerprint for item in assets},
         "strategy": "delta_discovery_and_due_revalidation",
     }
