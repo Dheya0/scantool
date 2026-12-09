@@ -269,3 +269,52 @@ def test_approval_required_tasks_do_not_prioritize_active_modules():
     plan = build_adaptive_test_plan(_graph([endpoint], []))
     assert plan["summary"]["approval_required"] > 0
     assert plan["module_priority_scores"] == {}
+
+def test_unchanged_recently_clean_task_is_deferred_until_review_window():
+    import hashlib
+
+    endpoint = _node(
+        "endpoint-clean", "api_endpoint", "https://app.example.test/catalog", "Catalog",
+        method="GET", route_risk="standard", route_risk_categories=[], in_scope=True,
+    )
+    task_id = hashlib.sha256(b"endpoint-clean|endpoint_surface_review|").hexdigest()[:24]
+    baseline = {
+        "asset_fingerprints": {"endpoint-clean": "fp-endpoint-clean"},
+        "adaptive_task_memories": {task_id: {
+            "result_state": "assessed_no_anomaly",
+            "target_fingerprint": "fp-endpoint-clean",
+            "observation_count": 2,
+            "due": False,
+            "last_tested_at": "2026-12-09T08:00:00+00:00",
+        }},
+    }
+    plan = build_adaptive_test_plan(_graph([endpoint], []), baseline)
+    task = next(item for item in plan["tasks"] if item["id"] == task_id)
+    assert task["decision"] == "deferred_known_clean"
+    assert task["deferred_reason"] == "recent_clean_assessment_same_fingerprint"
+    assert task["memory"]["previous_state"] == "assessed_no_anomaly"
+    assert task["memory"]["observation_count"] == 2
+    assert plan["summary"]["deferred_known_clean"] == 1
+    assert "AdaptiveBehaviorModule" not in plan["module_priority_scores"]
+
+
+def test_changed_asset_or_due_clean_memory_is_requeued():
+    import hashlib
+
+    endpoint = _node(
+        "endpoint-clean", "api_endpoint", "https://app.example.test/catalog", "Catalog",
+        method="GET", route_risk="standard", route_risk_categories=[], in_scope=True,
+    )
+    task_id = hashlib.sha256(b"endpoint-clean|endpoint_surface_review|").hexdigest()[:24]
+    memories = (
+        {"result_state": "assessed_no_anomaly", "target_fingerprint": "old-fingerprint", "due": False},
+        {"result_state": "assessed_no_anomaly", "target_fingerprint": "fp-endpoint-clean", "due": True},
+    )
+    for memory in memories:
+        plan = build_adaptive_test_plan(_graph([endpoint], []), {
+            "asset_fingerprints": {"endpoint-clean": "fp-endpoint-clean"},
+            "adaptive_task_memories": {task_id: memory},
+        })
+        task = next(item for item in plan["tasks"] if item["id"] == task_id)
+        assert task["decision"] == "read_only_candidate"
+
