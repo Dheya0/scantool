@@ -24,7 +24,11 @@ from .finding_quality import (
 from .scan_context import ScanContext
 from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
 from .scoped_browser_proxy import ScopedBrowserProxy
-from .safe_assessment import check_safe_request, is_safe_assessment
+from .safe_assessment import (
+    check_safe_request,
+    is_critical_route_active_test_allowed,
+    is_safe_assessment,
+)
 
 # إعدادات ثابتة
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1518,6 +1522,24 @@ class EthicalSecurityScannerV7:
         assessment_oast_host: str | None = None,
         assessment_read_only_explicit: bool = False,
     ) -> bool:
+        # Critical routes require the separately audited, exact-path consent
+        # workflow in every scan profile, not just inside individual modules.
+        if not is_critical_route_active_test_allowed(url, self.options):
+            reason = "critical_route_requires_explicit_scoped_approval"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                stats["critical_route_policy_blocks"] = (
+                    stats.get("critical_route_policy_blocks", 0) + 1
+                )
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            self.logger.warning(
+                "Blocked %s request to a critical route without exact-path consent.",
+                str(method).upper(),
+            )
+            return False
+
         if not is_safe_assessment(self.options):
             return True
         allowed, reason = check_safe_request(
