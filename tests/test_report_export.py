@@ -73,3 +73,15 @@ def test_private_assessment_responses_are_not_cached():
     assert response.headers["Pragma"] == "no-cache"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_authenticated_assessment_api_responses_are_not_cached():
+    from werkzeug.wrappers import Response
+    from scanner.api_routes import _apply_private_api_headers
+
+    response = _apply_private_api_headers(Response("private API report"))
+
+    assert response.headers["Cache-Control"] == "private, no-store, max-age=0"
+    assert response.headers["Pragma"] == "no-cache"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
