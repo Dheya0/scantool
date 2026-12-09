@@ -79,12 +79,16 @@ class AdaptiveBehaviorModule(ScannerModule):
         plan = self.context.get_shared_data("adaptive_test_plan", {}) or {}
         points, plan_metrics = self._prioritize_points_with_plan(points, plan, options)
         summary.update(plan_metrics)
-        selected_points = points[: self.MAX_POINTS]
+        selected_points = [
+            point for point in points
+            if not point.get("_adaptive_test_deferred")
+        ][: self.MAX_POINTS]
         task_ledger = self._build_task_execution_ledger(plan, points, selected_points)
         summary["adaptive_tasks_supported"] = len(task_ledger)
         summary["adaptive_tasks_matched"] = sum(1 for item in task_ledger.values() if item["matched_points"] > 0)
         summary["adaptive_tasks_queued"] = sum(1 for item in task_ledger.values() if item["selected_points"] > 0)
         summary["adaptive_tasks_deferred"] = int((plan.get("summary", {}) or {}).get("deferred_known_clean", 0)) if isinstance(plan, dict) else 0
+        summary["deferred_points_skipped"] = int(plan_metrics.get("deferred_points_skipped", 0))
         request_count = 0
         reasoning_traces = []
 
@@ -310,7 +314,8 @@ class AdaptiveBehaviorModule(ScannerModule):
         summary["adaptive_tasks_anomalous"] = sum(1 for item in finalized_ledger if item["result_state"] == "behavioral_anomaly")
         summary["adaptive_tasks_inconclusive"] = sum(1 for item in finalized_ledger if item["result_state"] in {"inconclusive", "partially_assessed"})
         summary["requests_sent"] = request_count
-        summary["input_points_truncated"] = max(0, len(points) - self.MAX_POINTS)
+        executable_points = sum(1 for point in points if not point.get("_adaptive_test_deferred"))
+        summary["input_points_truncated"] = max(0, executable_points - self.MAX_POINTS)
         self.context.set_shared_data("adaptive_behavior_summary", summary)
         self.context.set_shared_data("adaptive_reasoning_traces", reasoning_traces[:100])
         self.context.set_shared_data("adaptive_task_execution_ledger", finalized_ledger)
@@ -414,87 +419,110 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _prioritize_points_with_plan(cls, points, plan, options=None):
-        """Order real input points using only matching, read-only eligible plan tasks.
+        """Order real input points and suppress recently-clean tasks until review is due.
 
-        This does not broaden scope, enable modules, or relax the module's own
-        read-only, sensitive-input, critical-route, and request-budget checks.
+        Suppression applies only when every matching AdaptiveBehavior task for a
+        point is deferred. Another eligible task on the same point keeps it in
+        the queue. All ordinary safe-assessment gates remain authoritative.
         """
         plan = plan if isinstance(plan, dict) else {}
         tasks = plan.get("tasks", [])
         if not isinstance(tasks, list) or plan.get("status") != "ready":
             tasks = []
-        eligible = [
-            task for task in tasks
-            if isinstance(task, dict)
-            and task.get("decision") == "read_only_candidate"
-            and task.get("execution_performed") is False
-            and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
-            and str(task.get("method") or "").lower() in cls._SAFE_METHODS
-        ]
+
+        def task_is_routable(task, decision):
+            return (
+                isinstance(task, dict)
+                and task.get("decision") == decision
+                and task.get("execution_performed") is False
+                and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
+                and str(task.get("method") or "").lower() in cls._SAFE_METHODS
+            )
+
+        eligible = [task for task in tasks if task_is_routable(task, "read_only_candidate")]
+        deferred = [task for task in tasks if task_is_routable(task, "deferred_known_clean")]
+
+        def matching_tasks(point, candidates):
+            point_method = str(point.get("method") or "GET").upper()
+            url = str(point.get("url") or "")
+            parameter = str(point.get("param") or "")
+            location = str(point.get("input_location") or "query").lower()
+            if (
+                point_method.lower() not in cls._SAFE_METHODS
+                or cls._is_sensitive_input(parameter, location)
+                or cls._is_high_risk_route(url, parameter)
+                or not is_critical_route_active_test_allowed(url, options or {})
+                or (point_method == "POST" and not cls._is_read_only_post(point))
+            ):
+                return []
+            matches = [
+                task for task in candidates
+                if str(task.get("method") or "").upper() == point_method
+                and cls._planned_route_matches(url, task.get("target_locator"))
+            ]
+            return sorted(
+                matches,
+                key=lambda task: (
+                    -int(task.get("priority_score", 0) or 0),
+                    str(task.get("id") or ""),
+                ),
+            )
 
         decorated = []
         matched_count = 0
+        deferred_points = 0
         for raw_point in points or []:
             if not isinstance(raw_point, dict):
                 continue
             point = dict(raw_point)
-            point_method = str(point.get("method") or "GET").upper()
-            matches = []
-            if point_method.lower() in cls._SAFE_METHODS:
-                for task in eligible:
-                    task_method = str(task.get("method") or "").upper()
-                    if task_method != point_method:
-                        continue
-                    url = str(point.get("url") or "")
-                    parameter = str(point.get("param") or "")
-                    location = str(point.get("input_location") or "query").lower()
-                    if cls._is_sensitive_input(parameter, location):
-                        continue
-                    if cls._is_high_risk_route(url, parameter):
-                        continue
-                    if not is_critical_route_active_test_allowed(url, options or {}):
-                        continue
-                    if point_method == "POST" and not cls._is_read_only_post(point):
-                        continue
-                    if cls._planned_route_matches(url, task.get("target_locator")):
-                        matches.append(task)
-            matches.sort(
-                key=lambda task: (
-                    -int(task.get("priority_score", 0) or 0),
-                    str(task.get("id") or ""),
-                )
-            )
+            matches = matching_tasks(point, eligible)
             if matches:
                 winner = matches[0]
                 point["_adaptive_test_plan"] = {
-                    "task_ids": [str(item.get("id") or "")[:32] for item in matches[:5]],
+                    "task_ids": [str(item.get("id") or "")[:32] for item in matches[:10]],
                     "families": list(dict.fromkeys(
-                        str(item.get("family") or "")[:64] for item in matches[:5]
+                        str(item.get("family") or "")[:64] for item in matches[:10]
                     )),
                     "priority_score": max(0, min(100, int(winner.get("priority_score", 0) or 0))),
                 }
                 matched_count += 1
+            else:
+                deferred_matches = matching_tasks(point, deferred)
+                if deferred_matches:
+                    point["_adaptive_test_deferred"] = {
+                        "task_ids": [str(item.get("id") or "")[:32] for item in deferred_matches[:10]],
+                        "priority_score": max(0, min(100, int(deferred_matches[0].get("priority_score", 0) or 0))),
+                    }
+                    deferred_points += 1
             decorated.append(point)
 
         decorated.sort(
             key=lambda point: (
-                0 if point.get("_adaptive_test_plan") else 1,
-                -int(point.get("_adaptive_test_plan", {}).get("priority_score", 0) or 0),
+                0 if point.get("_adaptive_test_plan") else 2 if point.get("_adaptive_test_deferred") else 1,
+                -int(
+                    point.get("_adaptive_test_plan", {}).get(
+                        "priority_score",
+                        point.get("_adaptive_test_deferred", {}).get("priority_score", 0),
+                    ) or 0
+                ),
                 str(point.get("url", "")),
                 str(point.get("method", "")).lower(),
                 str(point.get("param", "")),
                 str(point.get("input_location", "")),
             )
         )
-        selected = decorated[:cls.MAX_POINTS]
+        executable_points = [point for point in decorated if not point.get("_adaptive_test_deferred")]
+        selected = executable_points[:cls.MAX_POINTS]
         return decorated, {
             "adaptive_plan_status": str(plan.get("status") or "unavailable")[:32],
             "adaptive_plan_read_only_tasks": len(eligible),
+            "adaptive_plan_deferred_tasks": len(deferred),
             "planned_points_matched": matched_count,
             "planned_points_selected": sum(
                 1 for point in selected if point.get("_adaptive_test_plan")
             ),
             "planned_points_tested": 0,
+            "deferred_points_skipped": deferred_points,
             "plan_driven_point_ordering": bool(matched_count),
         }
 
