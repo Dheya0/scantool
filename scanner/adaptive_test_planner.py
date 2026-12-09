@@ -96,6 +96,8 @@ def build_adaptive_test_plan(
     previous_assets = previous_assets if isinstance(previous_assets, dict) else {}
     prior_findings = baseline.get("finding_memories", [])
     prior_findings = [item for item in prior_findings if isinstance(item, dict)] if isinstance(prior_findings, list) else []
+    adaptive_task_memories = baseline.get("adaptive_task_memories", {})
+    adaptive_task_memories = adaptive_task_memories if isinstance(adaptive_task_memories, dict) else {}
     prior_by_locator = defaultdict(list)
     for finding in prior_findings:
         locator = str(finding.get("locator") or "")
@@ -174,13 +176,38 @@ def build_adaptive_test_plan(
                 "graphql_query_review", "graphql_mutation_review"
             } else 0,
         }
-        score = _clamp_score(float(score) + sum(component.values()))
         identity = f"{asset_key}|{family}|{str(operation.get('key') or '') if operation else ''}"
         task_id = _digest(identity)[:24]
+        task_memory = adaptive_task_memories.get(task_id, {})
+        task_memory = task_memory if isinstance(task_memory, dict) else {}
+        prior_state = str(task_memory.get("result_state") or "")
+        prior_due = bool(task_memory.get("due", True))
+        same_target = bool(
+            task_memory.get("target_fingerprint")
+            and str(task_memory.get("target_fingerprint")) == str(asset.get("fingerprint") or "")
+        )
+        defer_known_clean = (
+            mode == "read_only_candidate"
+            and prior_state == "assessed_no_anomaly"
+            and same_target
+            and not prior_due
+        )
+        if defer_known_clean:
+            mode = "deferred_known_clean"
+            reasons = list(reasons) + [
+                "The same asset fingerprint was recently assessed without a reproducible behavioral anomaly; revalidation is deferred until its review window expires."
+            ]
+        elif prior_state == "behavioral_anomaly" and same_target:
+            reasons = list(reasons) + [
+                "A prior reproducible behavioral anomaly exists for this unchanged asset and is prioritized for revalidation."
+            ]
+            component["prior_behavioral_anomaly"] = 22
+        score = _clamp_score(float(score) + sum(component.values()))
         task = {
             "id": task_id,
             "family": family,
             "target_asset_key": asset_key,
+            "target_fingerprint": str(asset.get("fingerprint") or "")[:64],
             "target_type": str(asset.get("type") or "")[:48],
             "target_locator": locator[:2048],
             "target_label": str(asset.get("label") or asset.get("type") or "Asset")[:120],
@@ -198,6 +225,14 @@ def build_adaptive_test_plan(
             "decision": mode,
             "approval_required": mode == "requires_operator_approval",
             "execution_performed": False,
+            "memory": {
+                "previous_state": prior_state[:32],
+                "same_target_fingerprint": same_target,
+                "due": prior_due,
+                "observation_count": max(0, min(1000000, int(task_memory.get("observation_count", 0) or 0))),
+                "last_tested_at": str(task_memory.get("last_tested_at") or "")[:40] or None,
+            },
+            "deferred_reason": "recent_clean_assessment_same_fingerprint" if defer_known_clean else None,
             "reasons": list(dict.fromkeys(str(item)[:180] for item in reasons if item))[:_MAX_REASONS],
             "approval_reasons": list(dict.fromkeys(approval))[:5],
             "evidence_relations": list(dict.fromkeys(str(item)[:64] for item in (evidence or []) if item))[:12],
@@ -407,6 +442,7 @@ def build_adaptive_test_plan(
     approval_count = sum(1 for task in tasks if task["approval_required"])
     read_only_count = sum(1 for task in tasks if task["decision"] == "read_only_candidate")
     passive_count = sum(1 for task in tasks if task["decision"] == "passive_review")
+    deferred_count = sum(1 for task in tasks if task["decision"] == "deferred_known_clean")
     return {
         "version": 1,
         "status": "ready",
@@ -423,6 +459,7 @@ def build_adaptive_test_plan(
             "approval_required": approval_count,
             "read_only_candidates": read_only_count,
             "passive_reviews": passive_count,
+            "deferred_known_clean": deferred_count,
             "critical_or_high_priority": sum(1 for task in tasks if task["priority_score"] >= 60),
             "omitted_by_limit": max(0, len(tasks_by_id) - _MAX_TASKS),
         },
