@@ -66,6 +66,9 @@
                     <i class="bi bi-download me-1"></i> تحميل التقرير
                 </button>
                 <ul class="dropdown-menu dropdown-menu-end shadow-lg">
+                    <li><a class="dropdown-item" href="{{ url_for('main.export_report_route', scan_id=results.scan_id, export_format='json') }}"><i class="bi bi-filetype-json me-2"></i>بيانات منظمة (JSON آمن)</a></li>
+                    <li><a class="dropdown-item" href="{{ url_for('main.export_report_route', scan_id=results.scan_id, export_format='csv') }}"><i class="bi bi-filetype-csv me-2"></i>جدول النتائج (CSV / Excel)</a></li>
+                    <li><hr class="dropdown-divider"></li>
                     <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='ar') }}">نسخة العربية (PDF)</a></li>
                     <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='en') }}">English Version (PDF)</a></li>
                 </ul>
