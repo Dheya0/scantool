@@ -1534,6 +1534,11 @@ class EthicalSecurityScannerV7:
                 )
                 reasons = stats.setdefault("safe_policy_block_reasons", {})
                 reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish critical-route block counter.", exc_info=True)
             self.logger.warning(
                 "Blocked %s request to a critical route without exact-path consent.",
                 str(method).upper(),
