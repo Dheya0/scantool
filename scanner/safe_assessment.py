@@ -97,6 +97,18 @@ def _decode_policy_token(value: str, *, rounds: int = 3) -> str:
     return token.casefold()
 
 
+def _policy_tokens(value: Any) -> list[str]:
+    """Normalize URL/body identifiers, including camelCase API field names."""
+    decoded = str(value or "")
+    for _ in range(3):
+        candidate = unquote(decoded)
+        if candidate == decoded:
+            break
+        decoded = candidate
+    decoded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", decoded)
+    return re.findall(r"[a-z0-9]+", decoded.casefold())
+
+
 def _is_mutating_route(url: str) -> bool:
     """Fail closed on explicit state transitions in paths and action query parameters."""
     try:
@@ -145,9 +157,10 @@ def _contains_mutating_action_content(value: Any, *, depth: int = 0) -> bool:
             _contains_mutating_action_content(item, depth=depth + 1)
             for item in value
         )
-    tokens = set(re.findall(
-        r"[a-z0-9]+", _decode_policy_token(str(value or ""))
-    ))
+    tokens = set(_policy_tokens(value))
+    compact = "".join(tokens)
+    if any(compact.startswith(action) for action in _MUTATING_ROUTE_HINTS):
+        return True
     return bool(tokens.intersection(_MUTATING_ROUTE_HINTS))
 
 
@@ -167,11 +180,19 @@ def _graphql_document_has_stateful_operation(document: Any) -> bool:
 
 
 def _mutating_action_pair(key_value: Any, child: Any) -> bool:
-    key = _decode_policy_token(str(key_value))
-    key_tokens = re.findall(r"[a-z0-9]+", key)
+    key_tokens = _policy_tokens(key_value)
     normalized_key = "_".join(key_tokens)
     if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
         return True
+    if normalized_key in {
+        "x_http_method_override", "http_method_override",
+        "x_method_override", "x_http_method", "x_original_method",
+    }:
+        override_method = _decode_policy_token(str(child)).strip()
+        return override_method in {
+            "put", "patch", "delete", "trace", "connect",
+            "proppatch", "lock", "unlock",
+        }
     if normalized_key in _MUTATING_QUERY_KEYS:
         return _contains_mutating_action_content(child)
     return False
@@ -183,9 +204,7 @@ def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
         return True
     if isinstance(value, dict):
         for raw_key, child in value.items():
-            normalized_key = "_".join(
-                re.findall(r"[a-z0-9]+", _decode_policy_token(str(raw_key)))
-            )
+            normalized_key = "_".join(_policy_tokens(raw_key))
             if normalized_key in {"query", "graphql_query"} and _graphql_document_has_stateful_operation(child):
                 return True
             if _mutating_action_pair(raw_key, child):
@@ -244,6 +263,12 @@ def _is_read_only_route(url: str, explicit: bool = False) -> bool:
     return bool(tokens.intersection(_READ_ONLY_ROUTE_HINTS)) or explicit
 
 
+_CRITICAL_QUERY_MARKERS = frozenset({
+    "id", "uuid", "object", "resource", "entity", "item",
+    "owner", "tenant", "subject",
+})
+
+
 _CRITICAL_ROUTE_MARKERS = frozenset({
     "login", "signin", "logout", "signout", "oauth", "authorize",
     "authorization", "token", "session", "password", "reset", "forgot",
@@ -280,11 +305,14 @@ def is_critical_route(url: str) -> bool:
         query_tokens = {
             token
             for raw_key, _value in query_pairs
-            for token in re.findall(r"[a-z0-9]+", _decode_policy_token(raw_key))
+            for token in _policy_tokens(raw_key)
         }
     except (TypeError, ValueError, UnicodeError):
         return True
-    return bool((path_tokens | query_tokens).intersection(_CRITICAL_ROUTE_MARKERS))
+    return bool(
+        path_tokens.intersection(_CRITICAL_ROUTE_MARKERS)
+        or query_tokens.intersection(_CRITICAL_ROUTE_MARKERS | _CRITICAL_QUERY_MARKERS)
+    )
 
 
 def is_critical_route_test_authorized(url: str, options: dict | None = None) -> bool:
@@ -478,7 +506,7 @@ def check_safe_request(
     # explicit action segments before any scan module can send a probe.
     if _is_mutating_route(url):
         return False, "stateful_route_not_probeable_by_default"
-    for parameter_name in ("params", "data", "json"):
+    for parameter_name in ("params", "data", "json", "headers"):
         if _contains_mutating_action_field(kwargs.get(parameter_name)):
             return False, "stateful_operation_parameter_not_probeable"
 
