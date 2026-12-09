@@ -52,7 +52,7 @@ def _module():
             "context": {"field": {"type": "string", "format": "uri"}},
         },
         {
-            "url": "https://app.example.test/api/webhook/update",
+            "url": "https://app.example.test/api/webhook/notify",
             "method": "post",
             "param": "callback_target",
             "input_location": "body",
@@ -88,5 +88,26 @@ def test_ssrf_read_only_route_classifier_rejects_state_changes():
         "https://app.example.test/api/cart/submit"
     )
     assert not SSRFModule._is_read_only_fetch_route(
-        "https://app.example.test/api/webhook/update"
+        "https://app.example.test/api/webhook/notify"
     )
+
+
+def test_ssrf_canary_skips_critical_routes_without_separate_approval():
+    module = _module()
+    points = module._collect_ssrf_points()
+    points.append({
+        "url": "https://app.example.test/api/payments/refund",
+        "method": "get",
+        "param": "resource_url",
+        "input_location": "query",
+        "context": {},
+    })
+    module._collect_ssrf_points = lambda: points
+    module._inventory_url_inputs()
+
+    item = next(
+        item for item in module.context.shared["ssrf_input_inventory"]
+        if item["url"].endswith("/api/payments/refund")
+    )
+    assert item["oast_probe_sent"] is False
+    assert item["skip_reason"] == "critical_route_requires_separate_operator_approval"
