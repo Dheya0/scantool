@@ -28,6 +28,7 @@ from .safe_assessment import (
     check_safe_request,
     is_critical_route_active_test_allowed,
     has_stateful_operation_parameters,
+    is_stateful_request_target,
     is_safe_assessment,
 )
 
@@ -1542,6 +1543,29 @@ class EthicalSecurityScannerV7:
                     self.logger.debug("Unable to publish critical-route block counter.", exc_info=True)
             self.logger.warning(
                 "Blocked %s request to a critical route without exact-path consent.",
+                str(method).upper(),
+            )
+            return False
+
+        # Explicit state-transition routes are blocked centrally in every
+        # scan mode, including legacy GET endpoints and action query parameters.
+        if is_stateful_request_target(url):
+            reason = "stateful_route_not_probeable_by_default"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                stats["stateful_route_policy_blocks"] = (
+                    stats.get("stateful_route_policy_blocks", 0) + 1
+                )
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish stateful-route block counter.", exc_info=True)
+            self.logger.warning(
+                "Blocked %s request to a state-changing route.",
                 str(method).upper(),
             )
             return False
