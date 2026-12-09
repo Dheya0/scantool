@@ -55,6 +55,8 @@ class GraphQLSecurityModule(ScannerModule):
         for endpoint in endpoints:
             if tested >= self.MAX_ENDPOINTS:
                 break
+            if not is_critical_route_active_test_allowed(endpoint, self.context.options):
+                continue
             if self._confirm_graphql(endpoint):
                 tested += 1
                 self.logger.info(f"GraphQL: confirmed endpoint {endpoint}")
