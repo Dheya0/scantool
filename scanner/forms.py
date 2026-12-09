@@ -54,8 +54,11 @@ class RegistrationForm(FlaskForm):
 
 
 class LoginForm(FlaskForm):
-    """Form for users to log in."""
-    email = StringField('البريد الإلكتروني', validators=[DataRequired(), Email()])
+    """Form for users to log in with either their username or email."""
+    identifier = StringField(
+        'اسم المستخدم أو البريد الإلكتروني',
+        validators=[DataRequired(), Length(min=1, max=120)],
+    )
     password = PasswordField('كلمة المرور', validators=[DataRequired()])
     remember_me = BooleanField('تذكرني')
     # [تحسين] حقل الإجابة مطلوب فقط إذا تم عرض السؤال

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import Any, Dict
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -133,6 +134,9 @@ def enqueue_scan(scan_id: str, target_url: str, owner: str, options: Dict[str, A
             "status": "queued",
             "progress": 0,
             "phase": "Queued",
+            "queued_at_epoch": time.time(),
+            "started_at_epoch": 0,
+            "finished_at_epoch": 0,
             "target_url": target_url,
             "owner": owner,
             "requests_made": 0,

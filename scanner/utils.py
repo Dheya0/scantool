@@ -400,24 +400,42 @@ def send_confirmation_email(user_email: str):
         logger.error(f"Failed to send confirmation email to {user_email}: {e}", exc_info=True)
 
 
-def send_password_reset_email(user_email: str):
-    """Sends a password reset email."""
+def send_password_reset_email(user_email: str) -> bool:
+    """Send a password-reset link only through a configured mailbox channel."""
     from . import mail
     from .models import User
-    user = User.query.filter_by(email=user_email).first()
-    if not user: return
 
-    token = generate_token(user_email, salt='password-reset-salt')
-    reset_url = url_for('main.reset_password_route', token=token, _external=True)
-    html = render_template('email/reset_password.html', reset_url=reset_url, user=user)
-    msg = Message('Password Reset Request - Ethical Scanner',
-                  sender=current_app.config['MAIL_USERNAME'],
-                  recipients=[user_email],
-                  html=html)
+    if hasattr(user_email, "email"):
+        user_email = user_email.email
+    user_email = str(user_email or "").strip().lower()
+    if not user_email:
+        return False
+
+    required_mail_settings = ("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")
+    if not all(current_app.config.get(key) for key in required_mail_settings):
+        logger.warning("Password reset email is unavailable because SMTP is not configured.")
+        return False
+
     try:
+        user = User.query.filter_by(email=user_email).first()
+        if not user:
+            return False
+
+        token = generate_token(user_email, salt="password-reset-salt")
+        reset_url = url_for("main.reset_password_route", token=token, _external=True)
+        html = render_template("email/reset_password.html", reset_url=reset_url, user=user)
+        sender = current_app.config.get("MAIL_DEFAULT_SENDER") or current_app.config.get("MAIL_USERNAME")
+        msg = Message(
+            "Password Reset Request - Ethical Scanner",
+            sender=sender,
+            recipients=[user_email],
+            html=html,
+        )
         mail.send(msg)
-    except Exception as e:
-        logger.error(f"Failed to send password reset email to {user.email}: {e}", exc_info=True)
+        return True
+    except Exception:
+        logger.exception("Failed to send password reset email.")
+        return False
 
 
 # ========================================================================

@@ -23,6 +23,7 @@ from flask import (Blueprint, Response, current_app, flash, jsonify,
                    url_for, abort)
 from flask_login import current_user, login_required, login_user, logout_user
 from flask_wtf.csrf import generate_csrf
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 # [الإصلاح الحرج 1] استيراد Message الصحيح الخاص بـ Flask-Mail
 from flask_mail import Message
@@ -113,7 +114,7 @@ def register_route():
         }
         user = User(
             username=form.username.data,
-            email=form.email.data,
+            email=form.email.data.strip().lower(),
             is_email_confirmed=preview_auto_confirm,
         )
         user.set_password(form.password.data)
@@ -186,7 +187,14 @@ def login_route():
                 flash('إجابة التحقق غير صحيحة.', 'danger')
                 return redirect(url_for('main.login_route'))
 
-        user = User.query.filter_by(email=form.email.data).first()
+        login_identifier = form.identifier.data.strip()
+        normalized_identifier = login_identifier.casefold()
+        user = User.query.filter(
+            or_(
+                func.lower(User.email) == normalized_identifier,
+                func.lower(User.username) == normalized_identifier,
+            )
+        ).first()
         if user and user.check_password(form.password.data):
             if not user.is_email_confirmed:
                 flash('يرجى تأكيد بريدك الإلكتروني قبل تسجيل الدخول.', 'warning')
@@ -205,7 +213,7 @@ def login_route():
             return redirect(url_for('main.index_route'))
 
         session['login_attempts'] = attempts + 1
-        flash('البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
+        flash('اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
         return redirect(url_for('main.login_route'))
 
     return render_template('login.html', title='تسجيل الدخول', form=form,
@@ -355,13 +363,34 @@ def request_reset_route():
     if current_user.is_authenticated:
         return redirect(url_for('main.index_route'))
     form = RequestResetForm()
+    mail_available = all(
+        current_app.config.get(key)
+        for key in ("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")
+    )
     if form.validate_on_submit():
-        user = User.query.filter_by(email=form.email.data).first()
-        if user:
-            send_password_reset_email(user)
-        flash('إذا كان حسابك موجودًا، فقد تم إرسال بريد إلكتروني يحتوي على تعليمات لإعادة تعيين كلمة المرور.', 'info')
+        email = (form.email.data or "").strip().lower()
+        user = User.query.filter_by(email=email).first()
+        if not mail_available:
+            # Do not generate or reveal reset links in a public preview without
+            # mailbox verification. The preview must fail closed.
+            flash(
+                "استعادة كلمة المرور غير متاحة حاليًا: خدمة البريد SMTP غير مهيأة على النسخة التجريبية.",
+                "warning",
+            )
+        else:
+            if user:
+                send_password_reset_email(user.email)
+            flash(
+                "إذا كان الحساب موجودًا، فستصل تعليمات إعادة التعيين إلى بريده الإلكتروني.",
+                "info",
+            )
         return redirect(url_for('main.login_route'))
-    return render_template('request_reset.html', title='طلب إعادة تعيين كلمة المرور', form=form)
+    return render_template(
+        'request_reset.html',
+        title='طلب إعادة تعيين كلمة المرور',
+        form=form,
+        mail_available=mail_available,
+    )
 
 
 @main_bp.route("/reset-password/<token>", methods=['GET', 'POST'])
@@ -391,12 +420,19 @@ def reset_password_route(token):
 @login_required
 @limiter.limit("5 per 10 minutes")
 def scan_route():
+    is_async_request = request.headers.get("X-Requested-With", "").lower() == "xmlhttprequest"
+
+    def scan_error(message, status_code=400):
+        if is_async_request:
+            return jsonify({"status": "error", "message": message}), status_code
+        flash(message, "danger")
+        return redirect(url_for('main.index_route'))
+
     try:
         options = validate_scan_options(request.form)
         target_url = options['target_url']
     except ValueError as exc:
-        flash(str(exc), "danger")
-        return redirect(url_for('main.index_route'))
+        return scan_error(str(exc), 400)
 
     scan_id = str(uuid.uuid4())
     try:
@@ -413,8 +449,15 @@ def scan_route():
         # request/daemon thread. Secrets in options are Fernet-encrypted in Redis.
         enqueue_scan(scan_id, target_url, str(current_user.id), options)
 
+        progress_url = url_for('main.scan_progress_route', scan_id=scan_id)
+        if is_async_request:
+            return jsonify({
+                "status": "queued",
+                "scan_id": scan_id,
+                "progress_url": progress_url,
+            }), 202
         flash(f"تم إرسال الفحص إلى طابور التنفيذ: {target_url}", "success")
-        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
+        return redirect(progress_url)
 
     except ScanQueueError as exc:
         db.session.rollback()
@@ -423,15 +466,18 @@ def scan_route():
             scan.status = 'error'
             db.session.commit()
         logger.error("Unable to queue scan %s: %s", scan_id, exc)
-        flash(
-            "تعذر إرسال الفحص إلى عامل التنفيذ. تحقق من Redis ومفتاح تشفير مهام الفحص.",
-            "danger"
-        )
+        message = "تعذر إرسال الفحص إلى عامل التنفيذ. تحقق من Redis ومفتاح تشفير مهام الفحص."
+        if is_async_request:
+            return jsonify({"status": "error", "message": message}), 503
+        flash(message, "danger")
         return redirect(url_for('main.index_route'))
     except Exception as exc:
         db.session.rollback()
         logger.critical("Failed to create scan %s for %s: %s", scan_id, target_url, exc, exc_info=True)
-        flash("حدث خطأ غير متوقع أثناء إنشاء مهمة الفحص.", "danger")
+        message = "حدث خطأ غير متوقع أثناء إنشاء مهمة الفحص. راجع سجلات الخادم."
+        if is_async_request:
+            return jsonify({"status": "error", "message": message}), 500
+        flash(message, "danger")
         return redirect(url_for('main.index_route'))
 
 
@@ -454,7 +500,7 @@ def scan_status_route(scan_id):
         if redis_client:
             pipe = redis_client.pipeline()
             pipe.hgetall(f"scan:{scan_id}")
-            pipe.lrange(f"scan_log:{scan_id}", -15, -1)
+            pipe.lrange(f"scan_log:{scan_id}", -200, -1)
             redis_data, log = pipe.execute()
             if redis_data:
                 info = redis_data
@@ -468,10 +514,24 @@ def scan_status_route(scan_id):
     # [مهم] تأكد أن رابط النتائج يظهر في كل حالات النهاية
     is_finished = status in ['completed', 'error', 'aborted']
     results_url = url_for('main.results_route', scan_id=scan_id) if is_finished else None
+    try:
+        started_at = float(info.get("started_at_epoch") or 0)
+        queued_at = float(info.get("queued_at_epoch") or 0)
+        finished_at = float(info.get("finished_at_epoch") or 0)
+    except (TypeError, ValueError):
+        started_at = queued_at = finished_at = 0.0
+    elapsed_end = finished_at if is_finished and finished_at > 0 else time.time()
+    elapsed_seconds = max(0, int(elapsed_end - started_at)) if started_at > 0 else 0
+    queue_wait_seconds = (
+        max(0, int((started_at or time.time()) - queued_at))
+        if queued_at > 0 else 0
+    )
 
     return jsonify({
         'status': status,
         'progress': int(info.get('progress', 0)),
+        'elapsed_seconds': elapsed_seconds,
+        'queue_wait_seconds': queue_wait_seconds,
         'phase': info.get('phase', 'Processing'),
         'log': log,
         'results_url': results_url,
@@ -866,7 +926,12 @@ def scan_progress_route(scan_id):
     if scan.status in ['completed', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
-    return render_template('scan_progress.html', scan_id=scan_id, target_url=scan.target_url)
+    return render_template(
+        'scan_progress.html',
+        scan_id=scan_id,
+        target_url=scan.target_url,
+        initial_status=scan.status,
+    )
 
 
 

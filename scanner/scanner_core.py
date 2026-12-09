@@ -745,6 +745,8 @@ class EthicalSecurityScannerV7:
                     "status": "running",
                     "phase": "Initialization",
                     "progress": 1,
+                    "started_at_epoch": time.time(),
+                    "finished_at_epoch": 0,
                 })
             self._update_progress(1, "Engine started. Orchestrating modules...")
 
@@ -1900,6 +1902,7 @@ class EthicalSecurityScannerV7:
                 pipe.hset(f"scan:{self.scan_id}", mapping={
                     "status": status,
                     "phase": "Finalized",
+                    "finished_at_epoch": time.time(),
                     "report_persisted": "1" if save_success else "0",
                 })
                 if status == "completed" and save_success:

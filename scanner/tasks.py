@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 import re
 from datetime import datetime, timezone
 
@@ -307,6 +308,7 @@ def _set_scan_error(app, scan_id: str, message: str):
             pipe.hset(f"scan:{scan_id}", mapping={
                 "status": "error",
                 "phase": "Worker Error",
+                "finished_at_epoch": time.time(),
             })
             pipe.rpush(
                 f"scan_log:{scan_id}",
