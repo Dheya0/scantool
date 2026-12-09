@@ -431,7 +431,7 @@ def test_nested_json_input_path_rejects_unbounded_array_growth():
     import pytest
 
     body = {"items": []}
-    with pytest.raises(ValueError, match="array index"):
+    with pytest.raises(ValueError, match="JSON input path"):
         ScannerModule._set_nested_value(
             body, ["items", 10**9, "name"], "synthetic"
         )
