@@ -71,7 +71,7 @@ def test_ssrf_post_canary_requires_read_only_contract():
 
     inventory = module.context.shared["ssrf_input_inventory"]
     preview = next(item for item in inventory if item["url"].endswith("search-preview"))
-    update = next(item for item in inventory if item["url"].endswith("webhook/update"))
+    update = next(item for item in inventory if item["url"].endswith("webhook/notify"))
 
     assert preview["oast_probe_sent"] is True
     assert update["oast_probe_sent"] is False
