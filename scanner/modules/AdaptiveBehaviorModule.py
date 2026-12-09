@@ -234,7 +234,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             if not anomalies:
                 if probe_budget_exhausted:
                     finish_point("budget_exhausted")
-                elif successful_probe_count:
+                elif successful_probe_count and successful_probe_count == probes_attempted:
                     finish_point("assessed_no_anomaly")
                 else:
                     finish_point("probe_requests_failed")
