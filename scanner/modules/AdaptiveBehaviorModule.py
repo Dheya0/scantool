@@ -347,8 +347,15 @@ class AdaptiveBehaviorModule(ScannerModule):
         if point_path == target_path:
             return True
         # Graph routes may contain stable path templates such as /records/{id}.
-        pattern = re.escape(target_path)
-        pattern = re.sub(r"\\\\\{[^/{}]+\\\\\}", r"[^/]+", pattern)
+        segments = target_path.strip("/").split("/") if target_path != "/" else []
+        if not segments:
+            return False
+        pattern = "/".join(
+            r"[^/]+" if part.startswith("{") and part.endswith("}") else re.escape(part)
+            for part in segments
+        )
+        if target_path.startswith("/"):
+            pattern = "/" + pattern
         return bool(re.fullmatch(pattern, point_path))
 
     @classmethod
@@ -368,7 +375,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             and task.get("decision") == "read_only_candidate"
             and task.get("execution_performed") is False
             and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
-            and str(task.get("method") or "").upper() in cls._SAFE_METHODS
+            and str(task.get("method") or "").lower() in cls._SAFE_METHODS
         ]
 
         decorated = []
@@ -379,7 +386,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             point = dict(raw_point)
             point_method = str(point.get("method") or "GET").upper()
             matches = []
-            if point_method in cls._SAFE_METHODS:
+            if point_method.lower() in cls._SAFE_METHODS:
                 for task in eligible:
                     task_method = str(task.get("method") or "").upper()
                     if task_method != point_method:
