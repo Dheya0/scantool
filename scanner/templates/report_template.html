@@ -71,9 +71,40 @@
         .workflow-table th, .workflow-table td { border: 1px solid var(--color-border); padding: 7px 8px; text-align: start; vertical-align: top; }
         .workflow-table th { background: #f2f4f7; color: var(--color-primary); }
         .workflow-note { font-size: 9pt; color: #667085; margin: 8px 0 14px; }
+        .pdf-state-banner {
+            margin: 18px 0 24px; padding: 13px 16px; border: 1px solid var(--color-border);
+            border-radius: 7px; background: #f9fafb; font-size: 10pt; line-height: 1.7;
+        }
+        .pdf-state-banner strong { display:block; margin-bottom:4px; }
+        .pdf-state-banner.state-completed { border-left:6px solid #027a48; }
+        .pdf-state-banner.state-error { border-left:6px solid #d92d20; }
+        .pdf-state-banner.state-aborted { border-left:6px solid #f79009; }
+        .pdf-state-banner .warning { display:block; margin-top:4px; font-weight:700; }
     </style>
 </head>
 <body>
+    {% set report_status = scan_status|default(results.get('scan_stats', {}).get('status', 'completed')) %}
+    <div class="pdf-state-banner state-{{ report_status }}">
+        <strong>
+            {% if report_status == 'completed' %}
+                {% if lang == 'ar' %}اكتمل التقييم الأمني{% else %}Security assessment completed{% endif %}
+            {% elif report_status == 'aborted' %}
+                {% if lang == 'ar' %}أُوقف التقييم قبل اكتماله{% else %}Assessment aborted before completion{% endif %}
+            {% else %}
+                {% if lang == 'ar' %}تعذر إكمال التقييم الأمني{% else %}Security assessment did not complete{% endif %}
+            {% endif %}
+        </strong>
+        <span>
+            {% if report_status == 'completed' %}
+                {% if lang == 'ar' %}النتائج تخص النطاق والاختبارات المنفذة لهذه الجلسة فقط؛ غياب النتائج لا يثبت خلو التطبيق بالكامل.{% else %}Findings apply only to this session's scope and executed tests; an empty result does not prove the application is vulnerability-free.{% endif %}
+            {% elif report_status == 'aborted' %}
+                {% if lang == 'ar' %}قد تكون النتائج جزئية ولا تمثل تغطية كاملة.{% else %}Available findings may be partial and do not represent full coverage.{% endif %}
+            {% else %}
+                {% if lang == 'ar' %}قد تكون بعض المراحل لم تُنفذ؛ لا يمكن استنتاج سلامة التطبيق من هذه الجلسة.{% else %}Some assessment stages may not have run; application safety cannot be inferred from this session.{% endif %}
+            {% endif %}
+        </span>
+        {% if report_warning %}<span class="warning">{{ report_warning }}</span>{% endif %}
+    </div>
 
     <!-- Cover Page -->
     <div class="cover-page">
@@ -387,7 +418,15 @@
             </div>
             {% endfor %}
         {% else %}
-            <p>{{ tr.no_vulns_found }}</p>
+            <p>
+                {% if report_status == 'completed' %}
+                    {% if lang == 'ar' %}لم تُرصد ثغرات ضمن الاختبارات المنفذة. هذه النتيجة لا تثبت خلو التطبيق بالكامل، ويجب مراجعة النطاق وفجوات التغطية.{% else %}No vulnerabilities were observed in the executed tests. This does not prove the application is vulnerability-free; review scope and coverage gaps.{% endif %}
+                {% elif report_status == 'aborted' %}
+                    {% if lang == 'ar' %}أُوقف الفحص قبل اكتماله، ولا تُعد هذه النتائج تقييمًا كاملًا.{% else %}The scan was aborted before completion; these results are not a full assessment.{% endif %}
+                {% else %}
+                    {% if lang == 'ar' %}تعذر إكمال الفحص؛ لا يمكن استنتاج سلامة التطبيق من هذا التقرير الجزئي.{% else %}The scan did not complete; application safety cannot be inferred from this partial report.{% endif %}
+                {% endif %}
+            </p>
         {% endif %}
     </div>
 

@@ -1115,34 +1115,98 @@ def scan_progress_route(scan_id):
 def download_report_route(scan_id, lang='en'):
     scan = Scan.query.filter_by(id=scan_id, user_id=current_user.id).first_or_404()
 
-    # [التعديل الحاسم] السماح بتحميل التقارير الموق��فة أيضاً
-    if scan.status not in ['completed', 'error', 'aborted']:
-        flash("التقرير غير جاهز بعد.", 'warning')
-        return redirect(url_for('main.scan_progress_route', scan_id=scan_id))
-
-
+    # A PDF is another view of the same persisted assessment, so it must use
+    # the same reconciled terminal state and completeness warnings as HTML.
+    reconcile_scan_state(scan)
+    db.session.refresh(scan)
+    redis_status = ""
     try:
-        results = json.loads(scan.results or '{}')
-    except (json.JSONDecodeError, TypeError):
-        flash("خطأ في بيانات التقرير.", 'danger')
-        return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
+        if redis_client is not None:
+            redis_status = redis_client.hget(f"scan:{scan_id}", "status") or ""
+    except Exception:
+        logger.debug("Unable to read cached status for PDF report %s.", scan_id, exc_info=True)
+    status = _resolve_scan_status(scan.status, redis_status)
+    if status not in {"completed", "error", "aborted"}:
+        flash("التقرير غير جاهز بعد.", "warning")
+        return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
+
+    lang = lang if lang in {"ar", "en"} else "en"
+    report_warning = None
+    try:
+        results = json.loads(scan.results or "{}")
+        if not isinstance(results, dict):
+            raise ValueError("Persisted report is not a JSON object.")
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        logger.error("PDF report data parse failed for scan %s: %s", scan_id, exc)
+        results = {}
+        report_warning = (
+            "تعذر تحميل التقرير المحفوظ بالكامل؛ البيانات المعروضة قد تكون غير مكتملة."
+            if lang == "ar" else
+            "The persisted report could not be fully loaded; the exported data may be incomplete."
+        )
+
+    if not results:
+        results = {
+            "scan_id": scan.id,
+            "target": scan.target_url,
+            "scan_time": scan.created_at.isoformat() if scan.created_at else datetime.now(timezone.utc).isoformat(),
+            "risk_score": 0,
+            "vulnerabilities": [],
+            "scan_stats": {},
+        }
+    results["scan_id"] = results.get("scan_id") or scan.id
+    results["target"] = results.get("target") or scan.target_url
+    vulnerabilities = results.get("vulnerabilities")
+    if not isinstance(vulnerabilities, list):
+        vulnerabilities = []
+        report_warning = report_warning or (
+            "قائمة النتائج الفنية غير صالحة؛ قد يكون التقرير جزئيًا."
+            if lang == "ar" else
+            "The technical findings list is invalid; this report may be partial."
+        )
+    results["vulnerabilities"] = [item for item in vulnerabilities if isinstance(item, dict)]
+    scan_stats = results.get("scan_stats")
+    if not isinstance(scan_stats, dict):
+        scan_stats = {}
+    scan_stats["status"] = status
+    results["scan_stats"] = scan_stats
+
+    if status == "error":
+        report_warning = report_warning or (
+            "توقف الفحص بسبب خطأ؛ النتائج المتاحة جزئية ولا تمثل تغطية كاملة."
+            if lang == "ar" else
+            "The scan ended with an error; available findings are partial and do not represent full coverage."
+        )
+    elif status == "aborted":
+        report_warning = report_warning or (
+            "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
+            if lang == "ar" else
+            "The scan was aborted before completion; available findings are partial."
+        )
+    elif not results["vulnerabilities"]:
+        report_warning = report_warning or (
+            "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة؛ هذا لا يثبت خلو التطبيق بالكامل."
+            if lang == "ar" else
+            "No vulnerabilities were observed within this session's scope and tests; this does not prove the application is vulnerability-free."
+        )
 
     context = _prepare_report_context(results, lang)
+    context["scan_status"] = status
+    context["report_warning"] = report_warning
     rendered_html = render_template('report_template.html', **context)
 
     try:
         config_path = os.getenv('WKHTMLTOPDF_PATH')
         config = pdfkit.configuration(wkhtmltopdf=config_path) if config_path else None
 
-        # [أمان] منع wkhtmltopdf من قراءة الملفات المحلية (LFI)
-        # ملاحظة: 'enable-local-file-access' كانت تُمكّن الوصول عكس ما يقصده التعليق.
+        # Block local-file reads by wkhtmltopdf. Do not enable local-file access.
         options = {
-            'javascript-delay': '2000',  # انتظر ثانيتين ليرسم Chart.js
+            'javascript-delay': '2000',
             'disable-local-file-access': '',
             'encoding': "UTF-8",
             'quiet': ''
         }
-        pdf = pdfkit.from_string(rendered_html, False, options=options)
+        pdf = pdfkit.from_string(rendered_html, False, options=options, configuration=config)
 
         response = make_response(pdf)
         response.headers['Content-Type'] = 'application/pdf'
@@ -1150,10 +1214,9 @@ def download_report_route(scan_id, lang='en'):
         return response
 
     except Exception as e:
-        logger.error(f"PDF Generation Error: {e}", exc_info=True)
+        logger.error("PDF Generation Error for scan %s: %s", scan_id, e, exc_info=True)
         flash("خطأ أثناء إنشاء ملف PDF. تأكد من تثبيت وتكوين 'wkhtmltopdf'.", "danger")
         return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
-
 
 # ========================= OAuth Login =========================
 @main_bp.route('/login/<provider>')

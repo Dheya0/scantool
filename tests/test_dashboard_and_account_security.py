@@ -225,3 +225,21 @@ def test_progress_page_never_claims_oast_is_connected_without_verification():
     assert "لا تُعرض هنا حالة اتصال غير متحقق منها" in template
     assert "OOB Service" not in template
     assert "Connected" not in template
+
+
+def test_pdf_export_reconciles_status_and_includes_completeness_warning():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+    template = (ROOT / "scanner" / "templates" / "report_template.html").read_text(encoding="utf-8")
+
+    start = routes.index("def download_report_route(scan_id, lang='en'):")
+    end = routes.index("# ========================= OAuth Login", start)
+    route = routes[start:end]
+    assert "reconcile_scan_state(scan)" in route
+    assert "_resolve_scan_status(scan.status, redis_status)" in route
+    assert 'context["scan_status"] = status' in route
+    assert 'context["report_warning"] = report_warning' in route
+    assert 'lang in {"ar", "en"}' in route
+    assert "pdf-state-banner" in template
+    assert "أُوقف التقييم قبل اكتماله" in template
+    assert "تعذر إكمال التقييم الأمني" in template
+    assert "لا تثبت خلو التطبيق بالكامل" in template
