@@ -171,7 +171,7 @@ def build_adaptive_test_plan(
                 "graphql_query_review", "graphql_mutation_review"
             } else 0,
         }
-        score = _clamp_score(20 + sum(component.values()))
+        score = _clamp_score(float(score) + sum(component.values()))
         identity = f"{asset_key}|{family}|{str(operation.get('key') or '') if operation else ''}"
         task_id = _digest(identity)[:24]
         task = {
@@ -205,12 +205,15 @@ def build_adaptive_test_plan(
         if existing is None or task["priority_score"] > existing["priority_score"]:
             tasks_by_id[task_id] = task
 
-    endpoints = [
-        node for node in nodes
-        if node.get("type") in _ENDPOINT_TYPES
-        and node.get("locator")
-        and node.get("attributes", {}).get("in_scope", True) is not False
-    ]
+    endpoints = []
+    for node in nodes:
+        if node.get("type") not in _ENDPOINT_TYPES or not node.get("locator"):
+            continue
+        attrs = node.get("attributes", {})
+        attrs = attrs if isinstance(attrs, dict) else {}
+        if attrs.get("in_scope", True) is False:
+            continue
+        endpoints.append(node)
     for endpoint in endpoints:
         key = str(endpoint.get("key") or "")
         attrs = endpoint.get("attributes", {})
@@ -230,20 +233,55 @@ def build_adaptive_test_plan(
         related_invariants = set()
         workflow_linked = False
         response_anomaly = False
-        for edge in outgoing[key] + incoming[key]:
-            source = by_key.get(str(edge.get("source_key") or ""), {})
-            target = by_key.get(str(edge.get("target_key") or ""), {})
-            for candidate in (source, target):
-                if candidate.get("type") == "input_field":
-                    related_fields.add(str(candidate.get("key") or ""))
-                if candidate.get("type") == "business_invariant":
-                    related_invariants.add(str(candidate.get("label") or "").casefold().replace(" ", "_"))
-                if candidate.get("type") in {"workflow", "workflow_step", "workflow_test_case"}:
-                    workflow_linked = True
-                if candidate.get("type") == "response_variation":
-                    response_anomaly = True
-        if any(edge.get("type") == "targets_endpoint" for edge in incoming[key]):
-            workflow_linked = True
+
+        # Follow only meaningful local relationships. Avoid traversing site/host
+        # containment edges, which would incorrectly associate every asset together.
+        for edge in outgoing[key]:
+            relation = str(edge.get("type") or "")
+            child_key = str(edge.get("target_key") or "")
+            child = by_key.get(child_key, {})
+            if relation in {"accepts_input", "receives_browser_form"} and child:
+                for field_edge in outgoing[child_key]:
+                    if field_edge.get("type") == "contains_input":
+                        field_key = str(field_edge.get("target_key") or "")
+                        if field_key in by_key:
+                            related_fields.add(field_key)
+            if relation == "has_response_variation":
+                response_anomaly = True
+        for edge in incoming[key]:
+            relation = str(edge.get("type") or "")
+            parent_key = str(edge.get("source_key") or "")
+            parent = by_key.get(parent_key, {})
+            if relation == "targets_endpoint" and parent.get("type") == "workflow_step":
+                workflow_linked = True
+                for workflow_edge in incoming[parent_key]:
+                    if workflow_edge.get("type") == "contains_step":
+                        workflow_key = str(workflow_edge.get("source_key") or "")
+                        workflow_node = by_key.get(workflow_key, {})
+                        if workflow_node.get("type") == "workflow":
+                            workflow_linked = True
+                            for invariant_edge in outgoing[workflow_key]:
+                                if invariant_edge.get("type") == "encodes_invariant":
+                                    invariant_key = str(invariant_edge.get("target_key") or "")
+                                    invariant_node = by_key.get(invariant_key, {})
+                                    invariant_attrs = invariant_node.get("attributes", {})
+                                    invariant_attrs = invariant_attrs if isinstance(invariant_attrs, dict) else {}
+                                    invariant_code = str(invariant_attrs.get("invariant_code") or "")
+                                    if invariant_code:
+                                        related_invariants.add(invariant_code.casefold())
+            if relation == "loads_endpoint" and parent.get("type") == "page":
+                pass
+        # A field can also connect to an invariant discovered from a workflow case.
+        for field_key in list(related_fields):
+            for invariant_edge in outgoing[field_key]:
+                if invariant_edge.get("type") != "associated_with_invariant":
+                    continue
+                invariant_node = by_key.get(str(invariant_edge.get("target_key") or ""), {})
+                invariant_attrs = invariant_node.get("attributes", {})
+                invariant_attrs = invariant_attrs if isinstance(invariant_attrs, dict) else {}
+                invariant_code = str(invariant_attrs.get("invariant_code") or "")
+                if invariant_code:
+                    related_invariants.add(invariant_code.casefold())
         if any(edge.get("type") == "has_response_variation" for edge in outgoing[key]):
             response_anomaly = True
 
