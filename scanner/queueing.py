@@ -228,6 +228,69 @@ def reconcile_scan_state(scan) -> bool:
     if job_status in {"queued", "started", "deferred", "scheduled"}:
         return False
 
+    if job_status == "finished":
+        # RQ keeps the return value after the worker exits. A finished job is
+        # not a missing job: restore its explicit terminal status and reconcile
+        # it with the persisted report before falling back to a worker-crash error.
+        try:
+            job_result = job.return_value()
+        except Exception:
+            job_result = None
+
+        reported_status = (
+            str(job_result.get("status", "")).strip().lower()
+            if isinstance(job_result, dict) else ""
+        )
+        if reported_status in {"completed", "error", "aborted"}:
+            try:
+                results = json.loads(scan.results or "{}")
+                if not isinstance(results, dict):
+                    results = {}
+            except (json.JSONDecodeError, TypeError):
+                results = {}
+
+            has_persisted_report = (
+                isinstance(results.get("vulnerabilities"), list)
+                and isinstance(results.get("scan_stats"), dict)
+            )
+            if has_persisted_report:
+                stats = results["scan_stats"]
+                stats["status"] = reported_status
+                stats.pop("recovery_reason", None)
+                scan.status = reported_status
+                scan.results = json.dumps(results, ensure_ascii=False)
+                try:
+                    scanner.db.session.commit()
+                except Exception:
+                    scanner.db.session.rollback()
+                    return False
+
+                try:
+                    connection = _redis()
+                    update = {
+                        "status": reported_status,
+                        "phase": "Finalized",
+                        "finished_at_epoch": (
+                            stats.get("end_time") or __import__("time").time()
+                        ),
+                    }
+                    if reported_status == "completed":
+                        update["progress"] = 100
+                    connection.hset(f"scan:{scan.id}", mapping=update)
+                    connection.rpush(
+                        f"scan_log:{scan.id}",
+                        f"[RECOVERY] Restored terminal status '{reported_status}' "
+                        "from the completed RQ job and persisted report."
+                    )
+                    connection.ltrim(f"scan_log:{scan.id}", -200, -1)
+                    connection.delete(payload_key(scan.id))
+                except Exception:
+                    pass
+                return True
+
+        # A finished RQ job without a trustworthy terminal result/report is
+        # genuinely inconsistent; continue to the fail-closed recovery path.
+
     scan.status = "error"
     recovery_reason = "No active RQ worker job exists for this scan."
     try:

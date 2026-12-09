@@ -86,3 +86,128 @@ def test_rq_job_timeout_accepts_exact_cleanup_headroom(monkeypatch):
     queueing.get_scan_queue()
 
     assert captured["default_timeout"] == 5700
+
+def test_finished_rq_job_restores_completed_scan_from_persisted_report(monkeypatch, tmp_path):
+    import json
+    import uuid
+
+    import scanner
+    from scanner.models import Scan, User
+
+    scan_id = str(uuid.uuid4())
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "finished-job.sqlite"))
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+    monkeypatch.setattr(scanner, "redis_client", None)
+
+    app = scanner.create_app()
+    report = {
+        "scan_id": scan_id,
+        "target": "https://authorized.example.test/",
+        "vulnerabilities": [{"name": "Persisted finding", "severity": "Medium"}],
+        "risk_score": 4,
+        "scan_stats": {
+            "status": "completed",
+            "requests_made": 19,
+            "start_time": 1000,
+            "end_time": 1034,
+        },
+    }
+
+    with app.app_context():
+        owner = User(
+            username=f"finished-job-{scan_id[:8]}",
+            email=f"finished-job-{scan_id[:8]}@example.test",
+            password_hash="not-used",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.flush()
+        scan = Scan(
+            id=scan_id,
+            target_url="https://authorized.example.test/",
+            user_id=owner.id,
+            status="queued",
+            results=json.dumps(report),
+        )
+        scanner.db.session.add(scan)
+        scanner.db.session.commit()
+
+        class FinishedJob:
+            def get_status(self, refresh=True):
+                return "finished"
+
+            def return_value(self):
+                return {"scan_id": scan_id, "status": "completed"}
+
+        class FinishedQueue:
+            def fetch_job(self, requested_id):
+                assert requested_id == scan_id
+                return FinishedJob()
+
+        monkeypatch.setattr(queueing, "get_scan_queue", lambda: FinishedQueue())
+
+        assert queueing.reconcile_scan_state(scan) is True
+        assert scan.status == "completed"
+        saved = json.loads(scan.results)
+        assert saved["scan_stats"]["status"] == "completed"
+        assert saved["vulnerabilities"][0]["name"] == "Persisted finding"
+
+        scanner.db.session.delete(scan)
+        scanner.db.session.delete(owner)
+        scanner.db.session.commit()
+
+
+def test_finished_rq_job_without_a_persisted_report_fails_closed(monkeypatch, tmp_path):
+    import json
+    import uuid
+
+    import scanner
+    from scanner.models import Scan, User
+
+    scan_id = str(uuid.uuid4())
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "finished-no-report.sqlite"))
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+    monkeypatch.setattr(scanner, "redis_client", None)
+
+    app = scanner.create_app()
+    with app.app_context():
+        owner = User(
+            username=f"finished-no-report-{scan_id[:8]}",
+            email=f"finished-no-report-{scan_id[:8]}@example.test",
+            password_hash="not-used",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.flush()
+        scan = Scan(
+            id=scan_id,
+            target_url="https://authorized.example.test/",
+            user_id=owner.id,
+            status="queued",
+            results=json.dumps({"scan_id": scan_id, "vulnerabilities": []}),
+        )
+        scanner.db.session.add(scan)
+        scanner.db.session.commit()
+
+        class FinishedJob:
+            def get_status(self, refresh=True):
+                return "finished"
+
+            def return_value(self):
+                return {"scan_id": scan_id, "status": "completed"}
+
+        class FinishedQueue:
+            def fetch_job(self, requested_id):
+                return FinishedJob()
+
+        monkeypatch.setattr(queueing, "get_scan_queue", lambda: FinishedQueue())
+
+        assert queueing.reconcile_scan_state(scan) is True
+        assert scan.status == "error"
+        saved = json.loads(scan.results)
+        assert saved["scan_stats"]["status"] == "error"
+        assert "recovery_reason" in saved["scan_stats"]
+
+        scanner.db.session.delete(scan)
+        scanner.db.session.delete(owner)
+        scanner.db.session.commit()
