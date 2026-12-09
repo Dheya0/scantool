@@ -52,6 +52,33 @@ from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
 from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
                       sign_captcha, verify_captcha)
 
+
+_PRIVATE_ASSESSMENT_ENDPOINTS = {
+    "main.scan_progress_route",
+    "main.scan_status_route",
+    "main.results_route",
+    "main.download_report_route",
+    "main.export_report_route",
+    "main.site_profiles_route",
+    "main.site_map_route",
+}
+
+
+def _apply_private_assessment_headers(response):
+    """Prevent browsers and intermediary caches from retaining tenant assessment data."""
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@main_bp.after_request
+def _protect_assessment_responses(response):
+    if request.endpoint in _PRIVATE_ASSESSMENT_ENDPOINTS:
+        return _apply_private_assessment_headers(response)
+    return response
+
 # ========================= Public Routes =========================
 # [فحص 2026-12 — نتيجة M7] حُذف ثابت CAPTCHA_SECRET الميت (كود مكرر عن captcha.py
 # الذي يدير سره بشكل صحيح من البيئة).
