@@ -37,7 +37,7 @@ class GraphQLSecurityModule(ScannerModule):
 
     def run(self):
         self.logger.info("GraphQL module: starting...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_adaptive_read_only_checks()
             return
 
@@ -55,7 +55,7 @@ class GraphQLSecurityModule(ScannerModule):
         for endpoint in endpoints:
             if tested >= self.MAX_ENDPOINTS:
                 break
-            if not is_critical_route_active_test_allowed(endpoint, self.context.options):
+            if not is_critical_route_active_test_allowed(endpoint, getattr(self.context, "options", {})):
                 continue
             if self._confirm_graphql(endpoint):
                 tested += 1
@@ -85,7 +85,7 @@ class GraphQLSecurityModule(ScannerModule):
         for endpoint in endpoints[:self.MAX_ENDPOINTS]:
             if self.context.remaining_scan_seconds <= 0:
                 break
-            if not is_critical_route_active_test_allowed(endpoint, self.context.options):
+            if not is_critical_route_active_test_allowed(endpoint, getattr(self.context, "options", {})):
                 summary["critical_routes_skipped_without_approval"] += 1
                 continue
             probe = self._post_query(endpoint, "{ __typename }")
