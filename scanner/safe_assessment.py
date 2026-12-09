@@ -93,6 +93,64 @@ def _is_read_only_route(url: str, explicit: bool = False) -> bool:
     return bool(tokens.intersection(_READ_ONLY_ROUTE_HINTS)) or explicit
 
 
+_CRITICAL_ROUTE_MARKERS = frozenset({
+    "login", "signin", "logout", "signout", "oauth", "authorize",
+    "authorization", "token", "session", "password", "reset", "forgot",
+    "register", "signup", "mfa", "otp", "2fa", "sso", "saml", "oidc",
+    "admin", "administrator", "user", "users", "role", "roles",
+    "permission", "permissions", "privilege", "privileges", "acl",
+    "access-control", "staff", "payment", "payments", "checkout",
+    "purchase", "cart", "refund", "transfer", "withdraw", "deposit",
+    "payout", "wallet", "billing", "invoice", "invoices", "bank",
+    "funds", "subscription", "export", "download", "backup", "report",
+    "reports", "document", "documents", "file", "files", "record",
+    "records", "customer", "customers", "client", "clients", "profile",
+    "profiles", "account", "accounts", "delete", "remove", "destroy",
+    "create", "update", "submit", "confirm", "approve", "revoke",
+    "disable", "enable", "upload", "import", "invite", "cancel",
+    "archive", "publish", "restore",
+})
+
+
+def is_critical_route(url: str) -> bool:
+    """Conservatively identify routes that need a separate human-approved test."""
+    try:
+        path = unquote(urlparse(str(url or "")).path or "").casefold()
+    except (TypeError, ValueError):
+        return True
+    tokens = {
+        token for token in re.split(r"[/_.\\-]+", path)
+        if token and token not in {"api", "v1", "v2", "v3"}
+    }
+    return bool(tokens.intersection(_CRITICAL_ROUTE_MARKERS))
+
+
+def is_critical_route_test_authorized(url: str, options: dict | None = None) -> bool:
+    """Require the audited, exact-path child-scan consent workflow for critical routes."""
+    options = options if isinstance(options, dict) else {}
+    if options.get("critical_route_test") is not True:
+        return False
+    if not options.get("critical_route_parent_scan_id") or not options.get("critical_route_asset_key"):
+        return False
+    raw_paths = options.get("scope_paths", [])
+    if isinstance(raw_paths, str):
+        paths = {raw_paths}
+    elif isinstance(raw_paths, (list, tuple, set)):
+        paths = {str(item) for item in raw_paths if item}
+    else:
+        paths = set()
+    try:
+        selected_path = urlparse(str(url or "")).path or "/"
+    except (TypeError, ValueError):
+        return False
+    return bool(paths and selected_path in paths)
+
+
+def is_critical_route_active_test_allowed(url: str, options: dict | None = None) -> bool:
+    """Non-critical routes remain governed by the ordinary safe-assessment policy."""
+    return not is_critical_route(url) or is_critical_route_test_authorized(url, options)
+
+
 def is_read_only_assessment_endpoint(
     url: str,
     context: dict | None = None,
