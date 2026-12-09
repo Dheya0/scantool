@@ -28,6 +28,7 @@ from .safe_assessment import (
     check_safe_request,
     is_critical_route_active_test_allowed,
     has_stateful_operation_parameters,
+    has_method_override_headers,
     is_stateful_request_target,
     is_safe_assessment,
 )
@@ -1572,9 +1573,12 @@ class EthicalSecurityScannerV7:
 
         # Mutation-bearing structured inputs are forbidden in every scan
         # profile. General target authorization is not consent to alter records.
-        if any(
-            has_stateful_operation_parameters(kwargs.get(field))
-            for field in ("params", "data", "json", "headers")
+        if (
+            any(
+                has_stateful_operation_parameters(kwargs.get(field))
+                for field in ("params", "data", "json")
+            )
+            or has_method_override_headers(kwargs.get("headers"))
         ):
             reason = "stateful_operation_parameter_not_probeable"
             with self.vulnerability_lock:
