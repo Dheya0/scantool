@@ -68,3 +68,76 @@ def test_ordinary_routes_remain_under_the_existing_safe_request_policy():
     url = "https://app.example.test/catalog/search"
     assert not is_critical_route(url)
     assert is_critical_route_active_test_allowed(url, {})
+
+
+def test_sensitive_query_object_references_require_separate_approval():
+    for key in (
+        "user_id", "account_id", "customer_id", "tenant_id",
+        "owner_id", "role_id", "payment_id", "document_id",
+        "access_token", "session",
+    ):
+        url = f"https://app.example.test/api/lookup?{key}=fixture"
+        assert is_critical_route(url), url
+        assert not is_critical_route_active_test_allowed(url, {}), url
+
+
+def test_sensitive_query_route_is_allowed_only_for_exact_approved_path():
+    url = "https://app.example.test/api/lookup?user_id=fixture"
+    approved = {
+        "critical_route_test": True,
+        "critical_route_parent_scan_id": "source-scan",
+        "critical_route_asset_key": "route-asset",
+        "scope_paths": ["/api/lookup"],
+    }
+    assert is_critical_route_active_test_allowed(url, approved)
+    assert not is_critical_route_active_test_allowed(
+        "https://app.example.test/api/other?user_id=fixture", approved
+    )
+
+
+def test_central_request_gate_blocks_critical_routes_in_every_scan_profile(monkeypatch):
+    import logging
+    import threading
+
+    import scanner.scanner_core as scanner_core
+
+    monkeypatch.setattr(scanner_core, "redis_client", None)
+    scanner = object.__new__(scanner_core.EthicalSecurityScannerV7)
+    scanner.options = {"assessment_mode": "full"}
+    scanner.vulnerability_lock = threading.Lock()
+    scanner.results = {"scan_stats": {}}
+    scanner.logger = logging.getLogger("critical-route-central-gate-test")
+
+    allowed = scanner._safe_request_permitted(
+        "GET", "https://app.example.test/api/lookup?user_id=fixture", {}
+    )
+    assert allowed is False
+    assert scanner.results["scan_stats"]["critical_route_policy_blocks"] == 1
+    assert scanner.results["scan_stats"]["requests_blocked"] == 1
+
+
+def test_central_request_gate_accepts_only_the_audited_exact_critical_path(monkeypatch):
+    import logging
+    import threading
+
+    import scanner.scanner_core as scanner_core
+
+    monkeypatch.setattr(scanner_core, "redis_client", None)
+    scanner = object.__new__(scanner_core.EthicalSecurityScannerV7)
+    scanner.options = {
+        "assessment_mode": "full",
+        "critical_route_test": True,
+        "critical_route_parent_scan_id": "source-scan",
+        "critical_route_asset_key": "route-asset",
+        "scope_paths": ["/api/lookup"],
+    }
+    scanner.vulnerability_lock = threading.Lock()
+    scanner.results = {"scan_stats": {}}
+    scanner.logger = logging.getLogger("critical-route-central-gate-allowed-test")
+
+    assert scanner._safe_request_permitted(
+        "GET", "https://app.example.test/api/lookup?user_id=fixture", {}
+    )
+    assert not scanner._safe_request_permitted(
+        "GET", "https://app.example.test/api/other?user_id=fixture", {}
+    )
