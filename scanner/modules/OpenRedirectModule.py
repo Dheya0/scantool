@@ -8,7 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import is_safe_assessment, is_critical_route_active_test_allowed
 
 
 class OpenRedirectModule(ScannerModule):
@@ -71,6 +71,9 @@ class OpenRedirectModule(ScannerModule):
             point for point in self._collect_redirect_points()
             if str(point.get("method", "get")).lower() == "get"
             and str(point.get("input_location", "query")).lower() == "query"
+            and is_critical_route_active_test_allowed(
+                str(point.get("url") or ""), self.context.options
+            )
         ]
         summary = {
             "mode": "adaptive_no_follow",
