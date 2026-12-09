@@ -14,7 +14,11 @@ from selenium.webdriver.support import expected_conditions as EC
 
 from ..base_module import ScannerModule
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment
+from ..safe_assessment import (
+    is_safe_assessment,
+    is_critical_route,
+    is_critical_route_test_authorized,
+)
 
 
 class AccessControlModule(ScannerModule):
@@ -240,6 +244,7 @@ class AccessControlModule(ScannerModule):
             "configured_test_accounts": bool(attacker_cookies and victim_cookies),
             "endpoints_tested": 0,
             "same_resource_access_candidates": 0,
+            "critical_routes_skipped_without_approval": 0,
             "state_changing_requests_sent": False,
             "identifier_mutation_attempted": False,
             "redirects_followed": False,
@@ -311,6 +316,9 @@ class AccessControlModule(ScannerModule):
                 for name, values in params.items()
             )
             if not has_object_ref:
+                continue
+            if is_critical_route(url) and not is_critical_route_test_authorized(url, self.context.options):
+                summary["critical_routes_skipped_without_approval"] += 1
                 continue
 
             # Keep query value handling local; do not retain record identifiers in the report.
