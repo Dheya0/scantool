@@ -102,10 +102,17 @@ def test_async_crawler_skips_sensitive_route_without_resolving_or_connecting():
     assert content_type == ""
 
 
-def test_async_crawler_rechecks_sensitive_redirect_before_following_it():
+def test_async_crawler_rechecks_sensitive_redirect_before_following_it(monkeypatch):
     import asyncio
     from types import SimpleNamespace
+    import importlib
 
+    crawler_module = importlib.import_module("scanner.modules.UniversalCrawlerModule")
+    monkeypatch.setattr(
+        crawler_module,
+        "aiohttp",
+        SimpleNamespace(ClientTimeout=lambda **_kwargs: object()),
+    )
     crawler = build_crawler({"example.test"})
     crawler.polite_delay = 0
     crawler.context.options = {}
