@@ -461,14 +461,14 @@ def test_incomplete_or_executed_plan_never_changes_adaptive_point_order():
 def test_evidence_plan_matches_parameterized_route_template_by_one_segment():
     module = make_module(FakeContext())
     points = [
-        {"url": "https://app.example.test/records/123?view=compact", "method": "GET", "param": "view"},
-        {"url": "https://app.example.test/records/123/history", "method": "GET", "param": "view"},
+        {"url": "https://app.example.test/catalog/123?view=compact", "method": "GET", "param": "view"},
+        {"url": "https://app.example.test/catalog/123/history", "method": "GET", "param": "view"},
     ]
     plan = {
         "status": "ready",
         "tasks": [{
             "id": "record-detail",
-            "target_locator": "https://app.example.test/records/{id}",
+            "target_locator": "https://app.example.test/catalog/{id}",
             "method": "GET",
             "decision": "read_only_candidate",
             "execution_performed": False,
