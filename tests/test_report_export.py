@@ -26,7 +26,7 @@ def test_safe_export_redacts_target_credentials_queries_and_raw_evidence():
             "severity": "Medium",
             "cwe": "CWE-79",
             "confidence": 0.55,
-            "description": "A bounded test detected an input-dependent response.",
+            "description": "A bounded test detected an input-dependent response; access_token=secret-description and https://example.test/private/path?key=value.",
             "remediation": "Encode output according to its context.",
             "evidence": {
                 "url": "https://operator:top-secret@example.test/search?q=private&session=secret",
