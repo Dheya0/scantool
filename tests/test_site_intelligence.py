@@ -1090,6 +1090,27 @@ def test_site_map_profile_exposes_only_owned_sanitized_adaptive_plan(tmp_path):
             user_id=user.id,
             status="completed",
             results=json.dumps({
+                "context": {
+                    "adaptive_behavior_summary": {
+                        "adaptive_plan_status": "ready",
+                        "adaptive_plan_read_only_tasks": 4,
+                        "planned_points_matched": 3,
+                        "planned_points_selected": 2,
+                        "planned_points_tested": 2,
+                        "input_points_found": 8,
+                        "input_points_tested": 2,
+                        "probes_sent": 11,
+                        "requests_sent": 11,
+                        "skipped_sensitive": 1,
+                        "skipped_high_risk_route": 2,
+                        "skipped_stateful": 1,
+                        "skipped_out_of_scope": 0,
+                        "candidate_count": 1,
+                        "confirmed_anomalies": 0,
+                        "plan_driven_point_ordering": True,
+                        "untrusted_extra": "must not be exposed",
+                    },
+                },
                 "site_intelligence": {
                     "adaptive_test_plan": {
                         "version": 1,
@@ -1144,6 +1165,12 @@ def test_site_map_profile_exposes_only_owned_sanitized_adaptive_plan(tmp_path):
         denied = get_site_profile_for_owner(user.id + 999, profile.id)
 
         assert owned is not None
+        runtime = owned["adaptive_behavior_summary"]
+        assert runtime["planned_points_matched"] == 3
+        assert runtime["planned_points_selected"] == 2
+        assert runtime["planned_points_tested"] == 2
+        assert runtime["plan_driven_point_ordering"] is True
+        assert "untrusted_extra" not in repr(runtime)
         plan = owned["adaptive_test_plan"]
         assert plan["status"] == "ready"
         assert plan["execution_performed"] is False
