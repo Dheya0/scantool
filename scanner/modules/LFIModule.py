@@ -21,7 +21,7 @@ class LFIModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = int(self.context.options.get('thread_count', 20))
+        self.max_workers = int(getattr(self.context, "options", {}).get('thread_count', 20))
 
         # رسائل خطأ تشير بقوة لاحتمالية ثغرة LFI/RFI (PHP & Java & ASP)
         self.error_signatures = [
@@ -35,7 +35,7 @@ class LFIModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Local File Inclusion (LFI) module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_operator_canary_assessment()
             return
 
@@ -100,9 +100,9 @@ class LFIModule(ScannerModule):
 
     def _run_operator_canary_assessment(self):
         """Confirm LFI only with a caller-provided canary file and known marker."""
-        canary_path = self.context.options.get("lfi_canary_path")
+        canary_path = getattr(self.context, "options", {}).get("lfi_canary_path")
         canary_marker = str(
-            self.context.options.get("lfi_canary_marker", "ESSCAN_LFI_CANARY")
+            getattr(self.context, "options", {}).get("lfi_canary_marker", "ESSCAN_LFI_CANARY")
         )
         points = []
         for point in self._collect_injection_points():
@@ -165,7 +165,7 @@ class LFIModule(ScannerModule):
         for point, item in zip(points[:20], candidates[:20]):
             if self.context.remaining_scan_seconds <= 0:
                 break
-            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), self.context.options):
+            if not is_critical_route_active_test_allowed(str(point.get("url") or ""), getattr(self.context, "options", {})):
                 item["skip_reason"] = "critical_route_requires_separate_operator_approval"
                 continue
             baseline, _ = self._send_payload(point, self._baseline_value(point))
