@@ -113,6 +113,26 @@
             <div class="col-6 col-lg-3"><div class="map-stat"><small>مرشحة لقراءة آمنة</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
             <div class="col-6 col-lg-3"><div class="map-stat"><small>مراجعات سلبية</small><strong>{{ adaptive_summary.get('passive_reviews', 0) }}</strong></div></div>
         </div>
+        {% set adaptive_runtime = site_profile.get('adaptive_behavior_summary', {}) %}
+        {% if adaptive_runtime.get('adaptive_plan_status') == 'ready' %}
+        <section class="mb-3" aria-labelledby="adaptive-runtime-heading">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                <h3 class="h6 fw-bold mb-0" id="adaptive-runtime-heading">قياس التوجيه والتنفيذ في الفحص الأخير</h3>
+                <span class="small {{ 'text-success' if adaptive_runtime.get('plan_driven_point_ordering') else 'text-secondary' }}">
+                    {{ 'تم توجيه الطابور وفق الخطة' if adaptive_runtime.get('plan_driven_point_ordering') else 'لم تتحقق مطابقة تنفيذية للخطة' }}
+                </span>
+            </div>
+            <div class="row g-2">
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط طابقت الخطة</small><strong>{{ adaptive_runtime.get('planned_points_matched', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>أُدرجت في حد التنفيذ</small><strong>{{ adaptive_runtime.get('planned_points_selected', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>اختُبرت فعلياً</small><strong>{{ adaptive_runtime.get('planned_points_tested', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>طلبات وحدة السلوك</small><strong>{{ adaptive_runtime.get('requests_sent', 0) }}</strong></div></div>
+            </div>
+            <p class="small text-secondary mt-2 mb-0">
+                تُعرض هنا مؤشرات تشغيل من نتيجة الفحص المحفوظة؛ عدد المهام في الخطة لا يساوي عدد الاختبارات المنفّذة. قد تُستبعد نقاط بعد المطابقة بسبب سياسة النطاق أو بوابات السلامة أو عدم استقرار خط الأساس.
+            </p>
+        </section>
+        {% endif %}
         <div class="adaptive-plan-workflow" aria-label="مراحل دورة الاختبار التكيفي">
             <div class="adaptive-plan-stage"><strong><i class="bi bi-diagram-3 me-1"></i> 01 · اكتشاف السطح</strong><span>رسم الأصول والعلاقات والعمليات داخل النطاق المصرّح.</span></div>
             <div class="adaptive-plan-stage"><strong><i class="bi bi-filter-circle me-1"></i> 02 · مطابقة الأدلة</strong><span>ربط المهام بنقاط الإدخال الفعلية، مع استبعاد المهام الحساسة من التوجيه الآمن.</span></div>
