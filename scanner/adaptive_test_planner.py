@@ -350,7 +350,7 @@ def build_adaptive_test_plan(
             add_task(
                 endpoint,
                 family,
-                45,
+                50,
                 reasons + ["A prior finding is due for revalidation."],
                 evidence=["historical_finding_memory"],
                 approval_reasons=(
