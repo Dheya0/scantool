@@ -2063,6 +2063,7 @@ def persist_site_intelligence(
                     for value in (entry.get("point_fingerprints", []) or [])[:20]
                     if value
                 ],
+                "input_fingerprint": str(entry.get("input_fingerprint") or "")[:64],
             }
             _upsert_memory(profile.id, scan_id, memory_key, {
                 "memory_type": "adaptive_task",
