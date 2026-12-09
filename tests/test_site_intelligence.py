@@ -1070,3 +1070,86 @@ def test_application_graph_exposes_scope_fingerprint_and_changes_with_scope():
     assert narrow["scope_fingerprint"]
     assert expanded["scope_fingerprint"]
     assert narrow["scope_fingerprint"] != expanded["scope_fingerprint"]
+
+
+def test_site_map_profile_exposes_only_owned_sanitized_adaptive_plan(tmp_path):
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-plan-owner",
+            email="site-plan-owner@example.test",
+            password_hash="test-only",
+        )
+        db.session.add(user)
+        db.session.flush()
+
+        scan = Scan(
+            id="site-plan-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="completed",
+            results=json.dumps({
+                "site_intelligence": {
+                    "adaptive_test_plan": {
+                        "version": 1,
+                        "status": "ready",
+                        "strategy": "evidence_weighted_non_executing",
+                        "execution_performed": False,
+                        "summary": {
+                            "tasks": 1,
+                            "approval_required": 1,
+                            "read_only_candidates": 0,
+                            "passive_reviews": 0,
+                        },
+                        "tasks": [{
+                            "id": "task-1",
+                            "family": "authorization_boundary_review",
+                            "target_type": "api_endpoint",
+                            "target_locator": "https://app.example.test/admin/users",
+                            "target_label": "Admin users",
+                            "method": "GET",
+                            "priority_score": 82,
+                            "priority_band": "critical",
+                            "decision": "requires_operator_approval",
+                            "approval_required": True,
+                            "execution_performed": False,
+                            "reasons": ["Critical route classification."],
+                            "approval_reasons": ["Operator approval is required."],
+                            "candidate_modules": ["AccessControlModule"],
+                            "untrusted_extra": "must not be exposed",
+                        }],
+                    }
+                }
+            }, ensure_ascii=False),
+        )
+        db.session.add(scan)
+        db.session.flush()
+
+        profile = SiteProfile(
+            owner_id=user.id,
+            profile_key="a" * 64,
+            canonical_origin="https://app.example.test",
+            scope_fingerprint="b" * 64,
+            graph_fingerprint="c" * 64,
+            graph_json=json.dumps({"nodes": [], "edges": [], "summary": {}}),
+            scan_count=1,
+            last_scan_id=scan.id,
+            last_scan_status="completed",
+        )
+        db.session.add(profile)
+        db.session.commit()
+
+        owned = get_site_profile_for_owner(user.id, profile.id)
+        denied = get_site_profile_for_owner(user.id + 999, profile.id)
+
+        assert owned is not None
+        plan = owned["adaptive_test_plan"]
+        assert plan["status"] == "ready"
+        assert plan["execution_performed"] is False
+        assert plan["summary"]["approval_required"] == 1
+        assert len(plan["tasks"]) == 1
+        assert plan["tasks"][0]["approval_required"] is True
+        assert plan["tasks"][0]["execution_performed"] is False
+        assert "untrusted_extra" not in repr(plan)
+        assert denied is None
