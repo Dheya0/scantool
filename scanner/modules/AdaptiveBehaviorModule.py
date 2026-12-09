@@ -12,6 +12,7 @@ import logging
 import math
 import re
 import unicodedata
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from urllib.parse import urlparse, parse_qs
 
@@ -78,20 +79,42 @@ class AdaptiveBehaviorModule(ScannerModule):
         plan = self.context.get_shared_data("adaptive_test_plan", {}) or {}
         points, plan_metrics = self._prioritize_points_with_plan(points, plan, options)
         summary.update(plan_metrics)
+        selected_points = points[: self.MAX_POINTS]
+        task_ledger = self._build_task_execution_ledger(plan, points, selected_points)
+        summary["adaptive_tasks_supported"] = len(task_ledger)
+        summary["adaptive_tasks_matched"] = sum(1 for item in task_ledger.values() if item["matched_points"] > 0)
+        summary["adaptive_tasks_queued"] = sum(1 for item in task_ledger.values() if item["selected_points"] > 0)
+        summary["adaptive_tasks_deferred"] = int((plan.get("summary", {}) or {}).get("deferred_known_clean", 0)) if isinstance(plan, dict) else 0
         request_count = 0
         reasoning_traces = []
 
         # Safe mode is invariant: configuration cannot silently enable POST/PUT/PATCH/DELETE.
-        for point in points[: self.MAX_POINTS]:
+        for point in selected_points:
+            point_requests_before = request_count
+            point_tested = False
+            point_plan = point.get("_adaptive_test_plan", {})
+            point_task_ids = point_plan.get("task_ids", []) if isinstance(point_plan, dict) else []
+            point_fingerprint = self._adaptive_point_fingerprint(point)
+
+            def finish_point(state):
+                self._record_task_execution(
+                    task_ledger, point_task_ids, state,
+                    requests_sent=request_count - point_requests_before,
+                    tested=point_tested, point_fingerprint=point_fingerprint,
+                )
+
             if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
-                break
+                finish_point("budget_exhausted")
+                continue
 
             method = str(point.get("method", "get")).lower()
             if method not in self._SAFE_METHODS:
                 summary["skipped_stateful"] += 1
+                finish_point("blocked_policy")
                 continue
             if method == "post" and not self._is_read_only_post(point):
                 summary["skipped_stateful"] += 1
+                finish_point("blocked_policy")
                 continue
             if method == "post":
                 point.setdefault("context", {})["assessment_read_only"] = True
@@ -100,32 +123,39 @@ class AdaptiveBehaviorModule(ScannerModule):
             location = str(point.get("input_location", "query")).lower()
             if self._is_sensitive_input(parameter, location):
                 summary["skipped_sensitive"] += 1
+                finish_point("blocked_policy")
                 continue
 
             url = str(point.get("url", ""))
             if not url or not self.context.is_in_scope(url):
                 summary["skipped_out_of_scope"] += 1
+                finish_point("blocked_policy")
                 continue
             if not is_critical_route_active_test_allowed(url, options):
                 summary["skipped_high_risk_route"] += 1
+                finish_point("blocked_policy")
                 continue
             if self._is_high_risk_route(url, parameter):
                 summary["skipped_high_risk_route"] += 1
+                finish_point("blocked_policy")
                 continue
 
             baseline_value = self._raw_baseline_value(point)
             probes = self._generate_probes(baseline_value, point)[: self.MAX_PROBES_PER_POINT]
             if not probes:
+                finish_point("no_probe_available")
                 continue
 
             if request_count + 2 > self.MAX_REQUESTS:
-                break
+                finish_point("budget_exhausted")
+                continue
             baseline_response, _ = self._send_payload(point, baseline_value)
             request_count += 1
             control_response, _ = self._send_payload(point, baseline_value)
             request_count += 1
             summary["probes_sent"] += 2
             if baseline_response is None or control_response is None:
+                finish_point("baseline_failed")
                 continue
 
             baseline = self._profile(baseline_response)
@@ -133,13 +163,17 @@ class AdaptiveBehaviorModule(ScannerModule):
             baseline_noise, baseline_signals = self._distance(baseline, control)
             if baseline_noise >= self.MAX_BASELINE_NOISE:
                 summary["unstable_baselines"] += 1
+                finish_point("baseline_unstable")
                 continue
 
+            point_tested = True
             summary["input_points_tested"] += 1
             if point.get("_adaptive_test_plan"):
                 summary["planned_points_tested"] += 1
             threshold = max(self.MIN_ANOMALY_SCORE, baseline_noise + 0.15)
             evaluated = []
+            successful_probe_count = 0
+            probe_budget_exhausted = False
 
             # Active learning: evaluate cheap type/shape probes first. A later probe
             # is considered only if the earlier one was inconclusive or exposed a new
@@ -149,6 +183,7 @@ class AdaptiveBehaviorModule(ScannerModule):
             probes_attempted = 0
             while pending_probes and probes_attempted < self.MAX_PROBES_PER_POINT:
                 if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
+                    probe_budget_exhausted = True
                     break
 
                 if first_anomaly is not None:
@@ -166,6 +201,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 if response is None:
                     continue
 
+                successful_probe_count += 1
                 observed = self._profile(response)
                 score, signals = self._distance(baseline, observed)
                 item = {
@@ -195,6 +231,12 @@ class AdaptiveBehaviorModule(ScannerModule):
 
             anomalies = [item for item in evaluated if item["score"] >= threshold]
             if not anomalies:
+                if probe_budget_exhausted:
+                    finish_point("budget_exhausted")
+                elif successful_probe_count:
+                    finish_point("assessed_no_anomaly")
+                else:
+                    finish_point("probe_requests_failed")
                 continue
 
             best = max(anomalies, key=lambda item: item["score"])
@@ -202,6 +244,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 summary["candidate_count"] += 1
                 summary["rejected_unstable_anomalies"] += 1
                 reasoning_traces.append(self._reasoning_trace(point, baseline, best, False, "verification_budget_exhausted"))
+                finish_point("budget_exhausted")
                 continue
 
             confirm_response, _ = self._send_payload(point, best["raw_value"])
@@ -215,6 +258,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 summary["candidate_count"] += 1
                 summary["rejected_unstable_anomalies"] += 1
                 reasoning_traces.append(self._reasoning_trace(point, baseline, best, False, "confirmation_request_failed"))
+                finish_point("confirmation_failed")
                 continue
 
             confirmation_profile = self._profile(confirm_response)
@@ -255,11 +299,20 @@ class AdaptiveBehaviorModule(ScannerModule):
                     anomaly=best,
                     anomaly_count=len(anomalies),
                 )
+                finish_point("behavioral_anomaly")
+            else:
+                finish_point("anomaly_not_reproducible")
 
+        finalized_ledger = self._finalize_task_execution_ledger(task_ledger)
+        summary["adaptive_tasks_assessed"] = sum(1 for item in finalized_ledger if item["tested_points"] > 0)
+        summary["adaptive_tasks_clean"] = sum(1 for item in finalized_ledger if item["result_state"] == "assessed_no_anomaly")
+        summary["adaptive_tasks_anomalous"] = sum(1 for item in finalized_ledger if item["result_state"] == "behavioral_anomaly")
+        summary["adaptive_tasks_inconclusive"] = sum(1 for item in finalized_ledger if item["result_state"] in {"inconclusive", "partially_assessed"})
         summary["requests_sent"] = request_count
         summary["input_points_truncated"] = max(0, len(points) - self.MAX_POINTS)
         self.context.set_shared_data("adaptive_behavior_summary", summary)
         self.context.set_shared_data("adaptive_reasoning_traces", reasoning_traces[:100])
+        self.context.set_shared_data("adaptive_task_execution_ledger", finalized_ledger)
         self.logger.info("Adaptive reasoning summary: %s", summary)
 
     @classmethod
@@ -443,6 +496,153 @@ class AdaptiveBehaviorModule(ScannerModule):
             "planned_points_tested": 0,
             "plan_driven_point_ordering": bool(matched_count),
         }
+
+    @classmethod
+    def _adaptive_point_fingerprint(cls, point):
+        """Hash an input-point identity; never retain its raw parameter name or value."""
+        point = point if isinstance(point, dict) else {}
+        context = point.get("context", {})
+        context = context if isinstance(context, dict) else {}
+        route = cls._normalized_route_identity(point.get("url"))
+        identity = {
+            "route": list(route) if route else [],
+            "method": str(point.get("method") or "GET").upper(),
+            "location": str(point.get("input_location") or "query").lower(),
+            "parameter_hash": hashlib.sha256(
+                str(point.get("param") or "").casefold().encode("utf-8", "replace")
+            ).hexdigest(),
+            "body_kind": str(point.get("body_kind") or "none").lower(),
+            "json_path_hash": hashlib.sha256(
+                json.dumps(context.get("json_path", []), ensure_ascii=False, sort_keys=True, default=str)
+                .encode("utf-8", "replace")
+            ).hexdigest(),
+        }
+        return hashlib.sha256(
+            json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+
+    @classmethod
+    def _build_task_execution_ledger(cls, plan, ordered_points, selected_points):
+        """Create one bounded execution record per eligible task and matched input asset."""
+        plan = plan if isinstance(plan, dict) else {}
+        tasks = plan.get("tasks", [])
+        if not isinstance(tasks, list):
+            tasks = []
+        eligible = [
+            task for task in tasks
+            if isinstance(task, dict)
+            and task.get("decision") == "read_only_candidate"
+            and task.get("execution_performed") is False
+            and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
+        ]
+        selected_fingerprints = {
+            cls._adaptive_point_fingerprint(point)
+            for point in (selected_points or [])
+            if isinstance(point, dict) and point.get("_adaptive_test_plan")
+        }
+        ledger = {}
+        for task in eligible[:300]:
+            task_id = str(task.get("id") or "")[:32]
+            if not task_id:
+                continue
+            matching = [
+                point for point in (ordered_points or [])
+                if isinstance(point, dict)
+                and task_id in (
+                    (point.get("_adaptive_test_plan") or {}).get("task_ids", [])
+                    if isinstance(point.get("_adaptive_test_plan"), dict) else []
+                )
+            ]
+            fingerprints = list(dict.fromkeys(
+                cls._adaptive_point_fingerprint(point) for point in matching
+            ))[:20]
+            selected = [value for value in fingerprints if value in selected_fingerprints]
+            initial_state = "queued" if selected else "matched_not_selected" if matching else "no_matching_input"
+            ledger[task_id] = {
+                "task_id": task_id,
+                "family": str(task.get("family") or "")[:64],
+                "target_asset_key": str(task.get("target_asset_key") or "")[:64],
+                "target_locator": str(task.get("target_locator") or "")[:2048],
+                "target_fingerprint": str(task.get("target_fingerprint") or "")[:64],
+                "priority_score": max(0, min(100, int(task.get("priority_score", 0) or 0))),
+                "matched_points": len(fingerprints),
+                "selected_points": len(selected),
+                "tested_points": 0,
+                "requests_sent": 0,
+                "point_fingerprints": fingerprints,
+                "tested_point_fingerprints": [],
+                "outcomes": [],
+                "initial_state": initial_state,
+                "result_state": initial_state,
+            }
+        return ledger
+
+    @staticmethod
+    def _record_task_execution(ledger, task_ids, outcome, *, requests_sent=0, tested=False, point_fingerprint=""):
+        if not isinstance(ledger, dict):
+            return
+        for task_id in task_ids or []:
+            entry = ledger.get(str(task_id))
+            if not isinstance(entry, dict):
+                continue
+            try:
+                entry["requests_sent"] = min(
+                    10000, int(entry.get("requests_sent", 0)) + max(0, int(requests_sent or 0))
+                )
+            except (TypeError, ValueError):
+                entry["requests_sent"] = 0
+            if tested and point_fingerprint:
+                seen = entry.setdefault("tested_point_fingerprints", [])
+                if point_fingerprint not in seen:
+                    seen.append(point_fingerprint)
+                    entry["tested_points"] = min(1000, int(entry.get("tested_points", 0)) + 1)
+            outcomes = entry.setdefault("outcomes", [])
+            if outcome and outcome not in outcomes and len(outcomes) < 12:
+                outcomes.append(str(outcome)[:32])
+
+    @classmethod
+    def _finalize_task_execution_ledger(cls, ledger):
+        """Resolve task state from observed outcomes, not from queue membership."""
+        output = []
+        inconclusive_states = {
+            "baseline_unstable", "baseline_failed", "confirmation_failed",
+            "budget_exhausted", "probe_requests_failed", "anomaly_not_reproducible",
+            "blocked_policy", "no_probe_available",
+        }
+        for task_id, source in (ledger or {}).items():
+            if not isinstance(source, dict):
+                continue
+            entry = dict(source)
+            outcomes = set(entry.get("outcomes", []))
+            matched = max(0, int(entry.get("matched_points", 0) or 0))
+            selected = max(0, int(entry.get("selected_points", 0) or 0))
+            tested = max(0, int(entry.get("tested_points", 0) or 0))
+            if "behavioral_anomaly" in outcomes:
+                state = "behavioral_anomaly"
+            elif outcomes.intersection(inconclusive_states):
+                state = "inconclusive" if tested == 0 else "partially_assessed"
+            elif selected > 0 and tested >= selected:
+                state = "assessed_no_anomaly"
+            elif tested > 0:
+                state = "partially_assessed"
+            elif matched > 0 and selected == 0:
+                state = "matched_not_selected"
+            else:
+                state = str(entry.get("initial_state") or "no_matching_input")
+            point_fingerprints = list(dict.fromkeys(
+                str(value)[:64] for value in entry.get("point_fingerprints", []) if value
+            ))[:20]
+            entry["result_state"] = state
+            entry["evidence_fingerprint"] = hashlib.sha256(
+                "|".join(sorted(point_fingerprints)).encode("utf-8", "replace")
+            ).hexdigest()
+            entry["last_tested_at"] = datetime.now(timezone.utc).isoformat() if tested > 0 else None
+            entry.pop("tested_point_fingerprints", None)
+            entry.pop("outcomes", None)
+            entry.pop("initial_state", None)
+            output.append(entry)
+        output.sort(key=lambda item: (-item["priority_score"], item["target_locator"], item["task_id"]))
+        return output[:300]
 
     @staticmethod
     def _prioritize_probes(probes, point, baseline):
