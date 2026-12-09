@@ -2325,6 +2325,8 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
                             "adaptive_tasks_anomalous",
                             "adaptive_tasks_inconclusive",
                             "adaptive_tasks_deferred",
+                            "adaptive_plan_deferred_tasks",
+                            "deferred_points_skipped",
                             "planned_points_matched",
                             "planned_points_selected",
                             "planned_points_tested",
