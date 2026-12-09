@@ -35,12 +35,12 @@ class OpenRedirectModule(ScannerModule):
 
     def __init__(self, context: ScanContext):
         super().__init__(context)
-        self.max_workers = min(10, int(self.context.options.get('thread_count', 10)))
+        self.max_workers = min(10, int(getattr(self.context, "options", {}).get('thread_count', 10)))
         self.external_host = 'example.org'  # نطاق تجريبي خارجي آمن للإبلاغ فقط
 
     def run(self):
         self.logger.info("Starting Open Redirect module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._run_inert_redirect_checks()
             return
         payloads = self.context.payloads.get('open_redirect', [])
@@ -72,7 +72,7 @@ class OpenRedirectModule(ScannerModule):
             if str(point.get("method", "get")).lower() == "get"
             and str(point.get("input_location", "query")).lower() == "query"
             and is_critical_route_active_test_allowed(
-                str(point.get("url") or ""), self.context.options
+                str(point.get("url") or ""), getattr(self.context, "options", {})
             )
         ]
         summary = {
