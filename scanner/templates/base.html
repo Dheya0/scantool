@@ -41,7 +41,7 @@
         .toast-container { z-index: 2000; }
     </style>
 </head>
-<body class="d-flex flex-column min-vh-100">
+<body {% block body_attrs %}class="d-flex flex-column min-vh-100 {{ 'chat-app-page' if current_user.is_authenticated and request.endpoint == 'main.index_route' else '' }}"{% endblock %}>
 
     <!-- Navbar -->
     <nav class="navbar navbar-expand-lg sticky-top mb-4">
@@ -103,7 +103,7 @@
     </nav>
 
     <!-- Main Container -->
-    <main class="container mb-5 flex-grow-1">
+    <main class="{{ 'chat-app-main' if current_user.is_authenticated and request.endpoint == 'main.index_route' else 'container mb-5 flex-grow-1' }}">
         <!-- Flash Messages (Toasts) -->
         <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3">
             {% with messages = get_flashed_messages(with_categories=true) %}
@@ -146,20 +146,22 @@
         const themeIcon = document.getElementById('theme-icon');
         const htmlEl = document.documentElement;
 
-        themeToggler.addEventListener('click', () => {
-            const currentTheme = htmlEl.getAttribute('data-bs-theme');
-            const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
+        if (themeToggler && themeIcon) {
+            themeToggler.addEventListener('click', () => {
+                const currentTheme = htmlEl.getAttribute('data-bs-theme');
+                const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
 
-            htmlEl.setAttribute('data-bs-theme', newTheme);
-            themeIcon.className = newTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
-            localStorage.setItem('scanner_theme', newTheme);
-        });
+                htmlEl.setAttribute('data-bs-theme', newTheme);
+                themeIcon.className = newTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
+                localStorage.setItem('scanner_theme', newTheme);
+            });
+        }
 
         // [تصحيح حاسم] استرجاع السمة المحفوظة عند تحميل الصفحة
         const savedTheme = localStorage.getItem('scanner_theme');
         if (savedTheme) {
             htmlEl.setAttribute('data-bs-theme', savedTheme); // تم تصحيح data-bs-depth إلى data-bs-theme
-            themeIcon.className = savedTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
+            if (themeIcon) themeIcon.className = savedTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
         }
 
         // إخفاء الـ Toasts تلقائياً بعد 6 ثوانٍ
