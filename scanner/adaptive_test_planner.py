@@ -186,10 +186,22 @@ def build_adaptive_test_plan(
             task_memory.get("target_fingerprint")
             and str(task_memory.get("target_fingerprint")) == str(asset.get("fingerprint") or "")
         )
+        evidence_identity = "|".join(sorted(
+            str(item)[:200] for item in (evidence or []) if item
+        ))
+        operation_identity = str(operation.get("key") or "") if operation else ""
+        task_evidence_fingerprint = _digest(
+            f"{asset.get('fingerprint') or ''}|{evidence_identity}|{operation_identity}"
+        )
+        same_evidence = bool(
+            task_memory.get("evidence_fingerprint")
+            and str(task_memory.get("evidence_fingerprint")) == task_evidence_fingerprint
+        )
         defer_known_clean = (
             mode == "read_only_candidate"
             and prior_state == "assessed_no_anomaly"
             and same_target
+            and same_evidence
             and not prior_due
         )
         if defer_known_clean:
@@ -208,6 +220,7 @@ def build_adaptive_test_plan(
             "family": family,
             "target_asset_key": asset_key,
             "target_fingerprint": str(asset.get("fingerprint") or "")[:64],
+            "evidence_fingerprint": task_evidence_fingerprint,
             "target_type": str(asset.get("type") or "")[:48],
             "target_locator": locator[:2048],
             "target_label": str(asset.get("label") or asset.get("type") or "Asset")[:120],
@@ -228,6 +241,7 @@ def build_adaptive_test_plan(
             "memory": {
                 "previous_state": prior_state[:32],
                 "same_target_fingerprint": same_target,
+                "same_evidence_fingerprint": same_evidence,
                 "due": prior_due,
                 "observation_count": max(0, min(1000000, int(task_memory.get("observation_count", 0) or 0))),
                 "last_tested_at": str(task_memory.get("last_tested_at") or "")[:40] or None,
