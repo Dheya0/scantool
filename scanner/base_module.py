@@ -229,34 +229,65 @@ class ScannerModule:
 
     @staticmethod
     def _set_nested_value(value, path, replacement):
-        """Set a JSON object/list leaf without changing unrelated request fields."""
-        if not path:
-            raise ValueError("JSON input path must not be empty")
+        """Set one JSON leaf while bounding untrusted path depth and array growth."""
+        max_depth = 16
+        max_array_index = 32
+        if not isinstance(path, (list, tuple)) or not path or len(path) > max_depth:
+            raise ValueError("JSON input path must contain between 1 and 16 components")
+
+        for part in path:
+            if (
+                isinstance(part, bool)
+                or not isinstance(part, (str, int))
+                or not str(part)
+                or len(str(part)) > 100
+                or isinstance(part, int) and (part < 0 or part > max_array_index)
+            ):
+                raise ValueError("JSON input path contains an invalid component")
+
+        def array_index(part):
+            if isinstance(part, bool):
+                raise ValueError("Boolean values are not JSON array indexes")
+            if isinstance(part, int):
+                index = part
+            elif isinstance(part, str) and part.isdecimal() and len(part) <= 2:
+                index = int(part)
+            else:
+                raise ValueError("JSON array indexes must be bounded non-negative integers")
+            if index < 0 or index > max_array_index:
+                raise ValueError("JSON array index exceeds the assessment limit")
+            return index
+
         current = value
         for index, part in enumerate(path[:-1]):
             next_part = path[index + 1]
+            next_is_index = (
+                isinstance(next_part, int)
+                or isinstance(next_part, str) and next_part.isdecimal()
+            )
             if isinstance(current, list):
-                list_index = int(part)
+                list_index = array_index(part)
                 while len(current) <= list_index:
-                    current.append({} if not isinstance(next_part, int) else [])
+                    current.append([] if next_is_index else {})
                 if current[list_index] is None:
-                    current[list_index] = {} if not isinstance(next_part, int) else []
+                    current[list_index] = [] if next_is_index else {}
                 current = current[list_index]
             elif isinstance(current, dict):
-                if part not in current or current[part] is None:
-                    current[part] = [] if isinstance(next_part, int) else {}
-                current = current[part]
+                key = str(part)
+                if key not in current or current[key] is None:
+                    current[key] = [] if next_is_index else {}
+                current = current[key]
             else:
                 raise TypeError("JSON path traverses a non-container value")
 
         leaf = path[-1]
         if isinstance(current, list):
-            list_index = int(leaf)
+            list_index = array_index(leaf)
             while len(current) <= list_index:
                 current.append(None)
             current[list_index] = replacement
         elif isinstance(current, dict):
-            current[leaf] = replacement
+            current[str(leaf)] = replacement
         else:
             raise TypeError("JSON path target is not a container")
 
