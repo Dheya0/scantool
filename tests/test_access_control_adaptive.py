@@ -21,7 +21,7 @@ class FakeContext:
         }
         self.remaining_scan_seconds = 120
         self.shared = {
-            "urls_found": {"https://app.example.test/api/users/123"},
+            "urls_found": {"https://app.example.test/api/objects/123"},
         }
         self.findings = []
         self.requests = []
