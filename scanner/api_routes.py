@@ -18,6 +18,20 @@ from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
 
 
+def _apply_private_api_headers(response):
+    """Prevent intermediary and browser caching of authenticated assessment API data."""
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@api_bp.after_request
+def _protect_authenticated_api_responses(response):
+    return _apply_private_api_headers(response)
+
+
 @api_bp.route('/scans', methods=['POST'])
 @api_auth_required
 @limiter.limit("5 per minute")
