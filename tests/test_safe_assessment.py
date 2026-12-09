@@ -356,3 +356,25 @@ def test_stateful_graphql_operation_type_overrides_read_only_flags(operation_typ
             "operation": {"read_only": True},
         },
     )
+
+
+@pytest.mark.parametrize("url", [
+    "https://app.example.test/api/records?action=delete",
+    "https://app.example.test/api/records?do=transfer",
+    "https://app.example.test/api/records?_method=DELETE",
+    "https://app.example.test/api/records?delete=1",
+    "https://app.example.test/api/%2564elete",
+    "https://app.example.test/api/records?form%5Baction%5D=approve",
+])
+def test_query_action_parameters_and_encoded_route_actions_are_blocked(url):
+    allowed, reason = check_safe_request("GET", url, {})
+    assert allowed is False
+    assert reason == "stateful_route_not_probeable_by_default"
+
+
+def test_non_mutating_query_action_does_not_block_read_only_assessment():
+    allowed, reason = check_safe_request(
+        "GET", "https://app.example.test/api/records?action=search", {}
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
