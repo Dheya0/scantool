@@ -35,7 +35,7 @@ class AccessControlModule(ScannerModule):
         super().__init__(context)
 
         # جلسة المهاجم (نسخة من الجلسة الأساسية للمحرك)
-        self.attacker_session = self._build_session(self.context.options.get('cookies'))
+        self.attacker_session = self._build_session(getattr(self.context, "options", {}).get('cookies'))
         self.victim_session = None
 
         self.suspicious_params = re.compile(r'id|user|profile|account|doc|file|order|ticket|invoice', re.I)
@@ -78,18 +78,18 @@ class AccessControlModule(ScannerModule):
     def _login_as_victim(self) -> bool:
         """[مُستوحى من الكود الأول] تسجيل دخول آلي للضحية باستخدام متصفح السياق."""
         # 1. إذا وفر المحرك كوكيز الضحية مسبقاً، استخدمها فوراً
-        victim_cookies = self.context.options.get('victim_cookies')
+        victim_cookies = getattr(self.context, "options", {}).get('victim_cookies')
         if victim_cookies:
             self.victim_session = self._build_session(victim_cookies)
             return True
 
         # 2. إذا لم يوفرها المحرك، قم بتسجيل الدخول هنا (Fallback)
-        v_username = self.context.options.get('username_value_2')
-        v_password = self.context.options.get('password_value_2')
-        login_url = self.context.options.get('login_url')
-        u_selector = self.context.options.get('username_field')
-        p_selector = self.context.options.get('password_field')
-        s_selector = self.context.options.get('submit_button')
+        v_username = getattr(self.context, "options", {}).get('username_value_2')
+        v_password = getattr(self.context, "options", {}).get('password_value_2')
+        login_url = getattr(self.context, "options", {}).get('login_url')
+        u_selector = getattr(self.context, "options", {}).get('username_field')
+        p_selector = getattr(self.context, "options", {}).get('password_field')
+        s_selector = getattr(self.context, "options", {}).get('submit_button')
 
         if not all([v_username, v_password, login_url, u_selector, p_selector, s_selector]):
             self.logger.warning("Victim credentials or login selectors missing. Skipping IDOR scan.")
@@ -132,7 +132,7 @@ class AccessControlModule(ScannerModule):
 
     def run(self):
         self.logger.info("Starting Broken Access Control (IDOR) module...")
-        if is_safe_assessment(self.context.options):
+        if is_safe_assessment(getattr(self.context, "options", {})):
             self._inventory_object_reference_candidates()
             self._verify_read_only_cross_account_access()
             return
@@ -237,8 +237,8 @@ class AccessControlModule(ScannerModule):
 
     def _verify_read_only_cross_account_access(self):
         """Compare two operator-provided test identities on existing GET object references only."""
-        attacker_cookies = self.context.options.get("cookies")
-        victim_cookies = self.context.options.get("victim_cookies")
+        attacker_cookies = getattr(self.context, "options", {}).get("cookies")
+        victim_cookies = getattr(self.context, "options", {}).get("victim_cookies")
         summary = {
             "mode": "read_only_two_account_comparison",
             "configured_test_accounts": bool(attacker_cookies and victim_cookies),
@@ -317,7 +317,7 @@ class AccessControlModule(ScannerModule):
             )
             if not has_object_ref:
                 continue
-            if is_critical_route(url) and not is_critical_route_test_authorized(url, self.context.options):
+            if is_critical_route(url) and not is_critical_route_test_authorized(url, getattr(self.context, "options", {})):
                 summary["critical_routes_skipped_without_approval"] += 1
                 continue
 
