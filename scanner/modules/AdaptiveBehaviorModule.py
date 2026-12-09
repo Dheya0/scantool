@@ -76,7 +76,7 @@ class AdaptiveBehaviorModule(ScannerModule):
         points = self._collect_injection_points()
         summary["input_points_found"] = len(points)
         plan = self.context.get_shared_data("adaptive_test_plan", {}) or {}
-        points, plan_metrics = self._prioritize_points_with_plan(points, plan)
+        points, plan_metrics = self._prioritize_points_with_plan(points, plan, options)
         summary.update(plan_metrics)
         request_count = 0
         reasoning_traces = []
@@ -359,7 +359,7 @@ class AdaptiveBehaviorModule(ScannerModule):
         return bool(re.fullmatch(pattern, point_path))
 
     @classmethod
-    def _prioritize_points_with_plan(cls, points, plan):
+    def _prioritize_points_with_plan(cls, points, plan, options=None):
         """Order real input points using only matching, read-only eligible plan tasks.
 
         This does not broaden scope, enable modules, or relax the module's own
@@ -391,9 +391,18 @@ class AdaptiveBehaviorModule(ScannerModule):
                     task_method = str(task.get("method") or "").upper()
                     if task_method != point_method:
                         continue
-                    if cls._planned_route_matches(
-                        point.get("url"), task.get("target_locator")
-                    ):
+                    url = str(point.get("url") or "")
+                    parameter = str(point.get("param") or "")
+                    location = str(point.get("input_location") or "query").lower()
+                    if cls._is_sensitive_input(parameter, location):
+                        continue
+                    if cls._is_high_risk_route(url, parameter):
+                        continue
+                    if not is_critical_route_active_test_allowed(url, options or {}):
+                        continue
+                    if point_method == "POST" and not cls._is_read_only_post(point):
+                        continue
+                    if cls._planned_route_matches(url, task.get("target_locator")):
                         matches.append(task)
             matches.sort(
                 key=lambda task: (
