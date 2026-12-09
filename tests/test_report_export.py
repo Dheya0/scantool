@@ -61,3 +61,15 @@ def test_csv_cells_are_safe_from_spreadsheet_formula_injection():
     assert _csv_safe_cell("=HYPERLINK(\"https://attacker.test\")").startswith("'=")
     assert _csv_safe_cell("@SUM(1,2)").startswith("'@")
     assert _csv_safe_cell("normal text") == "normal text"
+
+
+def test_private_assessment_responses_are_not_cached():
+    from werkzeug.wrappers import Response
+    from scanner.main_routes import _apply_private_assessment_headers
+
+    response = _apply_private_assessment_headers(Response("private report"))
+
+    assert response.headers["Cache-Control"] == "private, no-store, max-age=0"
+    assert response.headers["Pragma"] == "no-cache"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
