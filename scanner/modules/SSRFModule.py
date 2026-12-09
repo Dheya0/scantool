@@ -8,7 +8,7 @@ from typing import Dict, Any, List
 
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
-from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint
+from ..safe_assessment import is_safe_assessment, is_read_only_assessment_endpoint, is_critical_route_active_test_allowed
 
 
 class SSRFModule(ScannerModule):
@@ -105,6 +105,9 @@ class SSRFModule(ScannerModule):
             })
 
             if not callback_enabled or self.context.remaining_scan_seconds <= 0:
+                continue
+            if not is_critical_route_active_test_allowed(key[0], self.context.options):
+                inventory[-1]["skip_reason"] = "critical_route_requires_separate_operator_approval"
                 continue
             method_name = str(point.get("method", "get")).lower()
             if method_name not in {"get", "post"}:
