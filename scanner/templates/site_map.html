@@ -111,7 +111,7 @@
             <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام المراجعة</small><strong>{{ adaptive_summary.get('tasks', 0) }}</strong></div></div>
             <div class="col-6 col-lg-3"><div class="map-stat"><small>تتطلب موافقة منفصلة</small><strong>{{ adaptive_summary.get('approval_required', 0) }}</strong></div></div>
             <div class="col-6 col-lg-3"><div class="map-stat"><small>مرشحة لقراءة آمنة</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
-            <div class="col-6 col-lg-3"><div class="map-stat"><small>مراجعات سلبية</small><strong>{{ adaptive_summary.get('passive_reviews', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مؤجلة لنتيجة نظيفة حديثة</small><strong>{{ adaptive_summary.get('deferred_known_clean', 0) }}</strong></div></div>
         </div>
         {% set adaptive_runtime = site_profile.get('adaptive_behavior_summary', {}) %}
         {% if adaptive_runtime.get('adaptive_plan_status') == 'ready' %}
@@ -126,6 +126,9 @@
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط طابقت الخطة</small><strong>{{ adaptive_runtime.get('planned_points_matched', 0) }}</strong></div></div>
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>أُدرجت في حد التنفيذ</small><strong>{{ adaptive_runtime.get('planned_points_selected', 0) }}</strong></div></div>
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>اختُبرت فعلياً</small><strong>{{ adaptive_runtime.get('planned_points_tested', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام بلا شذوذ متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_clean', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>شذوذ سلوكي متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_anomalous', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام غير حاسمة</small><strong>{{ adaptive_runtime.get('adaptive_tasks_inconclusive', 0) }}</strong></div></div>
                 <div class="col-6 col-lg-3"><div class="map-stat"><small>طلبات وحدة السلوك</small><strong>{{ adaptive_runtime.get('requests_sent', 0) }}</strong></div></div>
             </div>
             <p class="small text-secondary mt-2 mb-0">
@@ -149,6 +152,7 @@
                 <select class="form-select" id="adaptive-plan-decision">
                     <option value="">كل القرارات</option>
                     <option value="read_only_candidate">مرشحة للقراءة الآمنة</option>
+                    <option value="deferred_known_clean">مؤجلة بسبب نتيجة نظيفة حديثة</option>
                     <option value="requires_operator_approval">تتطلب موافقة المشغّل</option>
                     <option value="passive_review">مراجعة سلبية</option>
                 </select>
@@ -202,6 +206,8 @@
                             <span class="text-warning fw-semibold">يتطلب موافقة مشغّل</span>
                             {% elif task.get('decision') == 'read_only_candidate' %}
                             <span class="text-info fw-semibold">مرشح لقراءة آمنة</span>
+                            {% elif task.get('decision') == 'deferred_known_clean' %}
+                            <span class="text-success fw-semibold">مؤجل — نتيجة نظيفة حديثة</span>
                             {% else %}
                             <span class="text-secondary">مراجعة سلبية</span>
                             {% endif %}
@@ -224,6 +230,43 @@
         <div class="adaptive-plan-empty mt-2" id="adaptive-plan-empty" hidden>لا توجد مهام تطابق عوامل التصفية الحالية.</div>
         {% else %}
         <div class="small text-secondary">لا توجد مهام توصية في هذا الفحص.</div>
+        {% endif %}
+        {% set task_ledger = site_profile.get('adaptive_task_execution_ledger', []) %}
+        {% if task_ledger %}
+        <section class="mt-4" aria-labelledby="adaptive-ledger-heading">
+            <h3 class="h6 fw-bold mb-2" id="adaptive-ledger-heading">سجل التنفيذ والتعلّم حسب الأصل</h3>
+            <p class="small text-secondary mb-2">هذه نتائج من تنفيذ الوحدة الفعلي وليست درجات الخطة. «بلا شذوذ» تعني أن الاختبار السلوكي المحدود لم يسجل فرقاً قابلاً لإعادة الإنتاج، ولا تعني خلو الأصل من الثغرات.</p>
+            <div class="table-responsive">
+                <table class="table table-dark table-sm adaptive-plan-table mb-0">
+                    <thead><tr><th>الأصل</th><th>نوع المهمة</th><th>حالة التنفيذ</th><th>النقاط</th><th>الطلبات</th></tr></thead>
+                    <tbody>
+                    {% for item in task_ledger[:30] %}
+                        <tr>
+                            <td><div class="small text-break">{{ item.get('target_locator', '') }}</div><code class="small">{{ item.get('task_id', '') }}</code></td>
+                            <td>{{ item.get('family', '') }}</td>
+                            <td>
+                                {% if item.get('result_state') == 'assessed_no_anomaly' %}
+                                <span class="text-success fw-semibold">تم التقييم — بلا شذوذ متكرر</span>
+                                {% elif item.get('result_state') == 'behavioral_anomaly' %}
+                                <span class="text-warning fw-semibold">شذوذ سلوكي متكرر — يحتاج تحليل</span>
+                                {% elif item.get('result_state') == 'matched_not_selected' %}
+                                <span class="text-secondary">طابق الخطة ولم يدخل الحد التنفيذي</span>
+                                {% elif item.get('result_state') == 'no_matching_input' %}
+                                <span class="text-secondary">لا توجد نقطة إدخال مطابقة</span>
+                                {% elif item.get('result_state') == 'partially_assessed' %}
+                                <span class="text-warning">تقييم جزئي</span>
+                                {% else %}
+                                <span class="text-secondary">غير حاسم</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ item.get('tested_points', 0) }} / {{ item.get('selected_points', 0) }}</td>
+                            <td>{{ item.get('requests_sent', 0) }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
         {% endif %}
         <div class="alert alert-secondary mt-3 mb-0 py-2 small">
             لا تتحول توصية الخطة وحدها إلى تصريح اختبار. وحدة السلوك التكيفي تستخدم المطابقات المؤهلة لتحديد ترتيب نقاط الإدخال فقط، مع بقاء فحوص القراءة الصريحة وحدود الطلبات والنطاق وبوابات المسارات الحساسة إلزامية.
