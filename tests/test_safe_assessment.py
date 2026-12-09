@@ -499,3 +499,32 @@ def test_method_override_headers_cannot_change_request_semantics(header_name):
     )
     assert allowed is False
     assert reason == "stateful_operation_parameter_not_probeable"
+
+
+def test_browser_metadata_headers_do_not_trigger_stateful_body_policy():
+    browser_headers = {
+        "User-Agent": "Mozilla/5.0 Chrome/120.0",
+        "Sec-Fetch-User": "?1",
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-Mode": "navigate",
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    allowed, reason = check_safe_request(
+        "GET",
+        "https://app.example.test/",
+        {"headers": browser_headers},
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
+
+
+def test_only_explicit_method_override_headers_are_rejected():
+    from scanner.safe_assessment import has_method_override_headers
+
+    assert has_method_override_headers({"X-HTTP-Method-Override": "DELETE"})
+    assert has_method_override_headers({"X-Method-Override": "PATCH"})
+    assert not has_method_override_headers({
+        "User-Agent": "Mozilla/5.0",
+        "Sec-Fetch-User": "?1",
+        "X-Requested-With": "XMLHttpRequest",
+    })
