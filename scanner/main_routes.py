@@ -481,77 +481,178 @@ def scan_route():
         return redirect(url_for('main.index_route'))
 
 
+def _resolve_scan_status(database_status, redis_status):
+    """Resolve stale queue cache state against the authoritative persisted scan row."""
+    aliases = {
+        "finished": "completed",
+        "failed": "error",
+        "canceled": "aborted",
+        "cancelled": "aborted",
+    }
+
+    def normalize(value):
+        normalized = str(value or "").strip().lower()
+        return aliases.get(normalized, normalized)
+
+    database_state = normalize(database_status)
+    redis_state = normalize(redis_status)
+    terminal_states = {"completed", "error", "aborted"}
+
+    # The database is committed before the worker publishes its terminal Redis
+    # event. If Redis is left at "queued"/"running", never hide the final report.
+    if database_state in terminal_states:
+        return database_state
+    if redis_state in terminal_states:
+        return redis_state
+
+    rank = {
+        "": -1,
+        "queued": 0,
+        "deferred": 1,
+        "scheduled": 1,
+        "started": 2,
+        "running": 2,
+    }
+    if rank.get(redis_state, -1) > rank.get(database_state, -1):
+        return redis_state
+    return database_state or redis_state or "queued"
+
+
 @main_bp.route('/scan_status/<scan_id>')
 @login_required
 @limiter.limit("200 per minute")
 def scan_status_route(scan_id):
-    """نقطة نهاية لجلب الحالة الحية من Redis مع معالجة أخطاء قوية."""
-    # [إصلاح 1] تهيئة المتغيرات فوراً لمنع UnboundLocalError
-    info = {}
-    log = []
-
+    """Return reconciled scan status; the persisted report wins over stale cache state."""
     scan = db.session.get(Scan, scan_id)
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error', 'message': 'Access denied'}), 403
 
     reconcile_scan_state(scan)
 
+    # Resolve the connection dynamically. Flask's app factory may reconnect
+    # Redis after blueprints were imported in long-lived worker/web processes.
+    import scanner as scanner_package
+    status_redis = scanner_package.redis_client or redis_client
+
+    info = {}
+    log = []
     try:
-        if redis_client:
-            pipe = redis_client.pipeline()
+        if status_redis is not None:
+            pipe = status_redis.pipeline()
             pipe.hgetall(f"scan:{scan_id}")
             pipe.lrange(f"scan_log:{scan_id}", -200, -1)
             redis_data, log = pipe.execute()
             if redis_data:
                 info = redis_data
-    except Exception as e:
-        logger.error(f"Redis fetch error: {e}")
-        info = {'status': scan.status}
+    except Exception:
+        logger.exception("Redis status read failed for scan %s; falling back to PostgreSQL.", scan_id)
 
-    # تحديد الحالة (الريديس أولاً ثم قاعدة البيانات)
-    status = info.get('status') or scan.status or 'queued'
+    database_status = str(scan.status or "queued").strip().lower()
+    redis_status = info.get("status", "")
+    status = _resolve_scan_status(database_status, redis_status)
+    is_finished = status in {"completed", "error", "aborted"}
 
-    # [مهم] تأكد أن رابط النتائج يظهر في كل حالات النهاية
-    is_finished = status in ['completed', 'error', 'aborted']
+    # Repair stale Redis state from the committed Scan row. This keeps other
+    # clients and subsequent progress reads consistent after a worker succeeds.
+    if is_finished and redis_status != status and status_redis is not None:
+        try:
+            cache_update = {
+                "status": status,
+                "phase": "Finalized" if status != "error" else "Worker Error",
+                "finished_at_epoch": info.get("finished_at_epoch") or time.time(),
+            }
+            if status == "completed":
+                cache_update["progress"] = 100
+            status_redis.hset(f"scan:{scan_id}", mapping=cache_update)
+            info.update(cache_update)
+            terminal_note = (
+                f"[STATE SYNC] Persisted scan state reconciled as {status}; "
+                "the cached queue state was stale."
+            )
+            if terminal_note not in log:
+                log = list(log or []) + [terminal_note]
+        except Exception:
+            logger.exception("Unable to repair stale Redis state for scan %s.", scan_id)
+
     results_url = url_for('main.results_route', scan_id=scan_id) if is_finished else None
+
     try:
-        started_at = float(info.get("started_at_epoch") or 0)
+        report = json.loads(scan.results or "{}")
+        if not isinstance(report, dict):
+            report = {}
+    except (json.JSONDecodeError, TypeError):
+        report = {}
+    scan_stats = report.get("scan_stats")
+    if not isinstance(scan_stats, dict):
+        scan_stats = {}
+
+    def integer_metric(cache_key, report_key, default=0):
+        value = info.get(cache_key)
+        if value in (None, ""):
+            value = scan_stats.get(report_key, default)
+        try:
+            return max(0, int(float(value or 0)))
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+    try:
+        started_at = float(info.get("started_at_epoch") or scan_stats.get("start_time") or 0)
         queued_at = float(info.get("queued_at_epoch") or 0)
-        finished_at = float(info.get("finished_at_epoch") or 0)
-    except (TypeError, ValueError):
+        finished_at = float(info.get("finished_at_epoch") or scan_stats.get("end_time") or 0)
+    except (TypeError, ValueError, OverflowError):
         started_at = queued_at = finished_at = 0.0
+
+    if started_at > 0 and is_finished and finished_at <= 0:
+        finished_at = started_at
     elapsed_end = finished_at if is_finished and finished_at > 0 else time.time()
     elapsed_seconds = max(0, int(elapsed_end - started_at)) if started_at > 0 else 0
+    if elapsed_seconds == 0 and is_finished:
+        duration = scan_stats.get("duration")
+        if isinstance(duration, str):
+            try:
+                elapsed_seconds = max(0, int(float(duration.strip().split()[0])))
+            except (ValueError, IndexError):
+                pass
+
     queue_wait_seconds = (
         max(0, int((started_at or time.time()) - queued_at))
         if queued_at > 0 else 0
     )
 
+    vulnerabilities = report.get("vulnerabilities")
+    if not isinstance(vulnerabilities, list):
+        vulnerabilities = []
+    progress = 100 if status == "completed" else integer_metric("progress", "progress", 0)
+    phase = "Finalized" if is_finished else info.get("phase", "Queued" if status == "queued" else "Processing")
+
+    if is_finished and not log:
+        log = [f"[STATE] Scan finished with status {status}; persisted report is available."]
+
     return jsonify({
         'status': status,
-        'progress': int(info.get('progress', 0)),
+        'progress': progress,
         'elapsed_seconds': elapsed_seconds,
         'queue_wait_seconds': queue_wait_seconds,
-        'phase': info.get('phase', 'Processing'),
+        'phase': phase,
         'log': log,
         'results_url': results_url,
         'live_stats': {
-            'requests_made': info.get('requests_made', '0'),
-            'requests_blocked': info.get('requests_blocked', '0'),
-            'network_operations': info.get('network_operations', '0'),
-            'max_network_operations': info.get('max_network_operations', '0'),
-            'max_duration_seconds': info.get('max_duration_seconds', '0'),
+            'requests_made': integer_metric('requests_made', 'requests_made'),
+            'requests_blocked': integer_metric('requests_blocked', 'requests_blocked'),
+            'network_operations': integer_metric('network_operations', 'network_operations'),
+            'max_network_operations': integer_metric('max_network_operations', 'max_network_operations'),
+            'max_duration_seconds': integer_metric('max_duration_seconds', 'max_duration_seconds'),
             'network_rate_per_second': info.get('network_rate_per_second', '5'),
             'network_rate_burst': info.get('network_rate_burst', '10'),
-            'rate_limit_waits': info.get('rate_limit_waits', '0'),
-            'resource_budget_exhausted': info.get('resource_budget_exhausted', ''),
-            'modules_total': info.get('modules_total', '0'),
-            'modules_completed': info.get('modules_completed', '0'),
-            'modules_cached': info.get('modules_cached', '0'),
-            'modules_failed': info.get('modules_failed', '0'),
-            'modules_active': info.get('modules_active', '0'),
-            'vulnerabilities_found': info.get('vulnerabilities_found', '0'),
-            'errors_encountered': info.get('errors_encountered', '0')
+            'rate_limit_waits': integer_metric('rate_limit_waits', 'rate_limit_waits'),
+            'resource_budget_exhausted': info.get('resource_budget_exhausted', scan_stats.get('resource_budget_exhausted', '')),
+            'modules_total': integer_metric('modules_total', 'modules_total'),
+            'modules_completed': integer_metric('modules_completed', 'modules_completed'),
+            'modules_cached': integer_metric('modules_cached', 'modules_cached'),
+            'modules_failed': integer_metric('modules_failed', 'modules_failed'),
+            'modules_active': integer_metric('modules_active', 'modules_active'),
+            'vulnerabilities_found': integer_metric('vulnerabilities_found', 'vulnerabilities_found', len(vulnerabilities)) or len(vulnerabilities),
+            'errors_encountered': integer_metric('errors_encountered', 'errors_encountered')
         }
     })
 

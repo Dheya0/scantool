@@ -114,7 +114,7 @@
 
                 <div class="status-item">
                     <label class="text-muted small fw-bold d-block mb-1">ELAPSED TIME</label>
-                    <div id="elapsed-time" class="h4 fw-bold text-white">0s</div>
+                    <div id="elapsed-time" class="h4 fw-bold text-white">Queue: 0s</div>
                 </div>
 
                 <div class="row g-3 mt-2">
@@ -182,5 +182,13 @@
 {% endblock %}
 
 {% block page_scripts %}
-    <script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-2" nonce="{{ g.csp_nonce }}"></script>
+    <script nonce="{{ g.csp_nonce }}">
+        window.__ethicalScanProgressLoaded = false;
+        window.__ethicalScanProgressWatchdog = window.setTimeout(function () {
+            if (!window.__ethicalScanProgressLoaded) {
+                window.location.reload();
+            }
+        }, 12000);
+    </script>
+    <script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-3" nonce="{{ g.csp_nonce }}"></script>
 {% endblock %}

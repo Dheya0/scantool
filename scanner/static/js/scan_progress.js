@@ -39,6 +39,7 @@ class ScanProgressManager {
         this.lastServerTime = Date.now();
         this.lastQueueWait = 0;
         this.lastLogSnapshot = null;
+        this.consecutiveFetchFailures = 0;
         this.start();
     }
 
@@ -104,10 +105,23 @@ class ScanProgressManager {
             });
             if (!response.ok) throw new Error('Status endpoint returned HTTP ' + response.status);
             const data = await response.json();
+            this.consecutiveFetchFailures = 0;
             this._updateUI(data);
             this._handleCompletion(data);
         } catch (error) {
+            this.consecutiveFetchFailures += 1;
             console.error('[Progress] Status polling error:', error);
+            if (this.consecutiveFetchFailures >= 3) {
+                this.elements.phaseTop.textContent = 'RECONNECTING TO STATUS SERVICE';
+                this.elements.statusText.textContent = 'STATUS CONNECTION INTERRUPTED';
+                this.elements.statusText.className = 'h5 fw-bold text-warning';
+                const warning = document.createElement('div');
+                warning.className = 'log-line text-warning';
+                warning.textContent = 'تعذر تحديث حالة الفحص. تتم إعادة المحاولة تلقائيًا؛ لا ترسل فحصًا جديدًا.';
+                if (!this.elements.logTerminal.textContent.includes(warning.textContent)) {
+                    this.elements.logTerminal.appendChild(warning);
+                }
+            }
         } finally {
             this.isFetching = false;
         }
@@ -263,4 +277,8 @@ class ScanProgressManager {
     }
 }
 
+window.__ethicalScanProgressLoaded = true;
+if (window.__ethicalScanProgressWatchdog) {
+    window.clearTimeout(window.__ethicalScanProgressWatchdog);
+}
 document.addEventListener('DOMContentLoaded', () => new ScanProgressManager('scan-progress-page'));

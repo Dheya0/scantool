@@ -136,3 +136,35 @@ def test_scan_progress_uses_worker_timestamps_and_truthful_queue_state():
     assert "initial_status or 'queued'" in template
     assert "data.elapsed_seconds" in script
     assert "lastLogSnapshot" in script
+
+def test_terminal_database_status_overrides_stale_redis_queue_state():
+    from scanner.main_routes import _resolve_scan_status
+
+    assert _resolve_scan_status("completed", "queued") == "completed"
+    assert _resolve_scan_status("error", "running") == "error"
+    assert _resolve_scan_status("aborted", "queued") == "aborted"
+    assert _resolve_scan_status("running", "queued") == "running"
+    assert _resolve_scan_status("queued", "running") == "running"
+    assert _resolve_scan_status("queued", "queued") == "queued"
+
+
+def test_scan_status_endpoint_reconciles_redis_with_persisted_report():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+
+    assert "_resolve_scan_status(database_status, redis_status)" in routes
+    assert "status_redis.hset(f\"scan:{scan_id}\"" in routes
+    assert "scan_stats = report.get(\"scan_stats\")" in routes
+    assert "results_url = url_for('main.results_route', scan_id=scan_id) if is_finished else None" in routes
+    assert "terminal_note = (" in routes
+
+
+def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state():
+    template = (ROOT / "scanner" / "templates" / "scan_progress.html").read_text(encoding="utf-8")
+    script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
+
+    assert "__ethicalScanProgressWatchdog" in template
+    assert "v=20261209-3" in template
+    assert "Queue: 0s" in template
+    assert "window.__ethicalScanProgressLoaded = true" in script
+    assert "STATUS CONNECTION INTERRUPTED" in script
+    assert "لا ترسل فحصًا جديدًا" in script
