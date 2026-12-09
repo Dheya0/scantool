@@ -19,8 +19,16 @@ _READ_ONLY_ROUTE_HINTS = frozenset({
 })
 _MUTATING_ROUTE_HINTS = frozenset({
     "create", "update", "delete", "remove", "destroy", "transfer",
-    "checkout", "purchase", "unsubscribe", "revoke",
-    "logout", "reset", "upload", "submit", "confirm",
+    "checkout", "purchase", "unsubscribe", "revoke", "logout", "reset",
+    "upload", "submit", "confirm", "approve", "disable", "enable",
+    "activate", "deactivate", "grant", "invite", "restore", "import",
+    "archive", "publish", "withdraw", "deposit", "payout", "execute",
+    "invoke", "run", "save", "start", "stop",
+})
+_MUTATING_QUERY_KEYS = frozenset({
+    "action", "action_type", "operation", "op", "do", "command", "cmd",
+    "intent", "task", "transition", "submit", "form_action",
+    "workflow_action", "method", "_method", "event",
 })
 
 _BLOCKED_VALUE_PATTERNS = (
@@ -76,14 +84,49 @@ def _route_tokens(url: str) -> set[str]:
     }
 
 
+def _decode_policy_token(value: str, *, rounds: int = 3) -> str:
+    """Decode bounded URL encoding before matching action tokens."""
+    token = str(value or "")
+    for _ in range(rounds):
+        decoded = unquote(token)
+        if decoded == token:
+            break
+        token = decoded
+    return token.casefold()
+
+
 def _is_mutating_route(url: str) -> bool:
-    """Recognize explicit action path segments across GET and POST alike."""
-    segments = {
-        re.sub(r"\.(?:json|xml|html?)$", "", part.casefold())
-        for part in (urlparse(str(url or "")).path or "").split("/")
-        if part
-    }
-    return bool(segments.intersection(_MUTATING_ROUTE_HINTS))
+    """Fail closed on explicit state transitions in paths and action query parameters."""
+    try:
+        parsed = urlparse(str(url or ""))
+        decoded_path = _decode_policy_token(parsed.path or "")
+        # A remaining encoded triplet can hide another path decoding layer.
+        if re.search(r"%[0-9a-f]{2}", decoded_path, re.IGNORECASE):
+            return True
+        segments = {
+            re.sub(r"\\.(?:json|xml|html?)$", "", part)
+            for part in decoded_path.split("/")
+            if part
+        }
+        if segments.intersection(_MUTATING_ROUTE_HINTS):
+            return True
+        query_pairs = parse_qsl(parsed.query, keep_blank_values=True, max_num_fields=100)
+    except (TypeError, ValueError, UnicodeError):
+        # Invalid or excessively large URLs must never become probeable.
+        return True
+
+    for raw_key, raw_value in query_pairs:
+        key = _decode_policy_token(raw_key)
+        value = _decode_policy_token(raw_value)
+        key_tokens = set(re.findall(r"[a-z0-9]+", key))
+        value_tokens = set(re.findall(r"[a-z0-9]+", value))
+        if key_tokens.intersection(_MUTATING_ROUTE_HINTS):
+            return True
+        if key in _MUTATING_QUERY_KEYS and value_tokens.intersection(_MUTATING_ROUTE_HINTS):
+            return True
+        if key in {"method", "_method"} and value in {"put", "patch", "delete", "trace", "connect"}:
+            return True
+    return False
 
 
 def _is_read_only_route(url: str, explicit: bool = False) -> bool:
