@@ -31,7 +31,10 @@ except ImportError:
 from ..base_module import ScannerModule, got_response
 from ..scan_context import ScanContext
 from ..network_policy import AiohttpScopeResolver
-from ..safe_assessment import is_critical_route_active_test_allowed
+from ..safe_assessment import (
+    is_critical_route_active_test_allowed,
+    is_stateful_request_target,
+)
 
 # --- Module Constants ---
 TEXT_MIME_PREFIXES = (
@@ -928,6 +931,9 @@ class UniversalCrawlerModule(ScannerModule):
         # Follow redirects manually. The connector's resolver independently
         # validates and pins each destination immediately before connect().
         for _ in range(6):
+            if is_stateful_request_target(current_url):
+                self.logger.info("Skipped crawler request to a state-changing route.")
+                return None, ""
             if not is_critical_route_active_test_allowed(
                 current_url, getattr(self.context, "options", {})
             ):
