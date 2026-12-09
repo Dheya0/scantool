@@ -281,6 +281,10 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
             "point_fingerprints": [],
         }]
         changed_context["adaptive_task_execution_ledger"] = no_match_ledger
+        second_scan.results = json.dumps({"context": {
+            "adaptive_task_execution_ledger": no_match_ledger,
+        }})
+        db.session.commit()
         second_results = {
             "context": changed_context,
             "scan_coverage": {"module_states": {
@@ -310,7 +314,8 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         assert owned is not None
         assert denied is None
         assert owned["adaptive_task_execution_ledger"][0]["task_id"] == "task-memory-1"
-        assert owned["adaptive_task_execution_ledger"][0]["tested_points"] == 2
+        assert owned["adaptive_task_execution_ledger"][0]["result_state"] == "no_matching_input"
+        assert owned["adaptive_task_execution_ledger"][0]["tested_points"] == 0
         assert "must-not-persist" not in repr(owned["adaptive_task_execution_ledger"])
         historical = [
             node for node in owned["graph"]["nodes"]
