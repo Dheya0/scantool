@@ -202,7 +202,7 @@ class NetworkScopePolicy:
         try:
             self.authorize_url(url)
             return True
-        except ScopeViolation:
+        except (ScopeViolation, TypeError, ValueError, UnicodeError, OSError):
             return False
 
 
