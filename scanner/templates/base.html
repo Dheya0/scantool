@@ -43,13 +43,15 @@
 </head>
 <body {% block body_attrs %}class="d-flex flex-column min-vh-100 {{ 'chat-app-page' if current_user.is_authenticated and request.endpoint == 'main.index_route' else '' }}"{% endblock %}>
 
+    <a class="visually-hidden-focusable position-absolute top-0 start-0 z-3 p-3 bg-light text-dark rounded" href="#main-content">تجاوز إلى المحتوى الرئيسي</a>
+
     <!-- Navbar -->
-    <nav class="navbar navbar-expand-lg sticky-top mb-4">
+    <nav class="navbar navbar-expand-lg sticky-top mb-4" aria-label="التنقل الرئيسي">
         <div class="container">
             <a class="navbar-brand d-flex align-items-center fw-bold" href="{{ url_for('main.index_route') }}">
                 <i class="bi bi-shield-lock-fill text-primary fs-3 me-2"></i> Ethical Scanner
             </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMain">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMain" aria-controls="navbarMain" aria-expanded="false" aria-label="فتح قائمة التنقل">
                 <span class="navbar-toggler-icon"></span>
             </button>
 
@@ -94,7 +96,7 @@
                         <a href="{{ url_for('main.register_route') }}" class="btn btn-primary px-4 shadow">ابدأ الآن</a>
                     {% endif %}
 
-                    <button class="btn btn-dark border-secondary" id="theme-toggler" title="تبديل المظهر">
+                    <button class="btn btn-dark border-secondary" id="theme-toggler" title="تبديل المظهر" aria-label="تبديل المظهر">
                         <i class="bi bi-sun-fill" id="theme-icon"></i>
                     </button>
                 </div>
@@ -103,18 +105,18 @@
     </nav>
 
     <!-- Main Container -->
-    <main class="{{ 'chat-app-main' if current_user.is_authenticated and request.endpoint == 'main.index_route' else 'container mb-5 flex-grow-1' }}">
+    <main id="main-content" class="{{ 'chat-app-main' if current_user.is_authenticated and request.endpoint == 'main.index_route' else 'container mb-5 flex-grow-1' }}" tabindex="-1">
         <!-- Flash Messages (Toasts) -->
-        <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3">
+        <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3" role="region" aria-label="إشعارات النظام" aria-live="polite" aria-relevant="additions text">
             {% with messages = get_flashed_messages(with_categories=true) %}
                 {% if messages %}
                     {% for category, message in messages %}
-                        <div class="toast show align-items-center text-bg-{{ 'danger' if category == 'error' or category == 'danger' else 'primary' }} border-0 shadow-lg" role="alert">
+                        <div class="toast show align-items-center text-bg-{{ 'danger' if category == 'error' or category == 'danger' else 'primary' }} border-0 shadow-lg" role="alert" aria-live="assertive" aria-atomic="true">
                             <div class="d-flex">
                                 <div class="toast-body d-flex align-items-center fw-bold">
                                     <i class="bi bi-info-circle-fill me-2"></i> {{ message }}
                                 </div>
-                                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+                                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="إغلاق الإشعار"></button>
                             </div>
                         </div>
                     {% endfor %}
