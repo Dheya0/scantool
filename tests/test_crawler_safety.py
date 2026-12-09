@@ -162,3 +162,23 @@ def test_dynamic_browser_crawling_is_disabled_until_https_path_interception_exis
 
     assert "Dynamic browser crawling is disabled" in content
     assert "is_critical_route_active_test_allowed" in content
+
+
+def test_async_crawler_blocks_query_action_before_connecting():
+    import asyncio
+
+    crawler = build_crawler({"example.test"})
+    crawler.polite_delay = 0
+    crawler.context.options = {}
+    crawler.context.resolve_outbound_endpoint = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("state-changing action URL must be blocked before DNS")
+    )
+    crawler.context.consume_network_operation = lambda *_args: (_ for _ in ()).throw(
+        AssertionError("state-changing action URL must not consume a network operation")
+    )
+
+    body, content_type = asyncio.run(
+        crawler._fetch_async(object(), "https://example.test/api/search?action=deleteUser")
+    )
+    assert body is None
+    assert content_type == ""
