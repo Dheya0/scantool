@@ -183,6 +183,11 @@ def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
         return True
     if isinstance(value, dict):
         for raw_key, child in value.items():
+            normalized_key = "_".join(
+                re.findall(r"[a-z0-9]+", _decode_policy_token(str(raw_key)))
+            )
+            if normalized_key in {"query", "graphql_query"} and _graphql_document_has_stateful_operation(child):
+                return True
             if _mutating_action_pair(raw_key, child):
                 return True
             if _contains_mutating_action_field(child, depth=depth + 1):
