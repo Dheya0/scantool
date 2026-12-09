@@ -229,7 +229,8 @@ def test_plan_is_deterministic_and_module_priorities_only_reference_known_candid
 
     assert [task["id"] for task in first["tasks"]] == [task["id"] for task in second["tasks"]]
     assert first["module_priority_scores"] == second["module_priority_scores"]
-    assert "AccessControlModule" in first["module_priority_scores"]
+    assert "AdaptiveBehaviorModule" in first["module_priority_scores"]
+    assert "AccessControlModule" not in first["module_priority_scores"]
     assert first["tasks"][0]["priority_score"] >= first["tasks"][-1]["priority_score"]
     assert all(task["execution_performed"] is False for task in first["tasks"])
 
