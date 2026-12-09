@@ -201,6 +201,7 @@ _CRITICAL_ROUTE_MARKERS = frozenset({
     "disable", "enable", "upload", "import", "invite", "cancel",
     "archive", "publish", "restore", "tenant", "owner", "member",
     "employee", "group", "execute", "invoke", "run", "save", "start", "stop",
+    "activate", "deactivate", "grant", "mutation", "write", "stateful",
 })
 
 
