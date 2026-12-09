@@ -2166,6 +2166,58 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
     summary["historical_findings_not_retested"] = historical_findings_added
     graph["summary"] = summary
 
+    adaptive_test_plan = {}
+    if profile.last_scan_id:
+        source_scan = db.session.get(Scan, profile.last_scan_id)
+        if source_scan is not None and int(source_scan.user_id) == int(owner_id):
+            try:
+                source_results = json.loads(source_scan.results or "{}")
+            except (TypeError, ValueError):
+                source_results = {}
+            if isinstance(source_results, dict):
+                site_results = source_results.get("site_intelligence", {})
+                if isinstance(site_results, dict):
+                    candidate_plan = site_results.get("adaptive_test_plan", {})
+                    if isinstance(candidate_plan, dict):
+                        # Expose only bounded, sanitized recommendation metadata.
+                        adaptive_test_plan = {
+                            "version": candidate_plan.get("version", 1),
+                            "status": str(candidate_plan.get("status") or "unavailable")[:32],
+                            "strategy": str(candidate_plan.get("strategy") or "")[:80],
+                            "execution_performed": False,
+                            "summary": candidate_plan.get("summary", {})
+                            if isinstance(candidate_plan.get("summary"), dict) else {},
+                            "tasks": [
+                                {
+                                    "id": str(item.get("id") or "")[:32],
+                                    "family": str(item.get("family") or "")[:64],
+                                    "target_type": str(item.get("target_type") or "")[:48],
+                                    "target_locator": str(item.get("target_locator") or "")[:2048],
+                                    "target_label": str(item.get("target_label") or "")[:120],
+                                    "method": str(item.get("method") or "")[:12],
+                                    "priority_score": max(0, min(100, int(item.get("priority_score") or 0))),
+                                    "priority_band": str(item.get("priority_band") or "normal")[:16],
+                                    "decision": str(item.get("decision") or "passive_review")[:40],
+                                    "approval_required": bool(item.get("approval_required")),
+                                    "execution_performed": False,
+                                    "reasons": [
+                                        str(reason)[:180]
+                                        for reason in (item.get("reasons", []) or [])[:8]
+                                    ],
+                                    "approval_reasons": [
+                                        str(reason)[:180]
+                                        for reason in (item.get("approval_reasons", []) or [])[:5]
+                                    ],
+                                    "candidate_modules": [
+                                        str(name)[:96]
+                                        for name in (item.get("candidate_modules", []) or [])[:8]
+                                    ],
+                                }
+                                for item in (candidate_plan.get("tasks", []) or [])[:300]
+                                if isinstance(item, dict)
+                            ],
+                        }
+
     return {
         "id": profile.id,
         "origin": profile.canonical_origin,
@@ -2173,6 +2225,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
         "last_scan_at": profile.last_scan_at.isoformat() if profile.last_scan_at else None,
         "graph_fingerprint": profile.graph_fingerprint,
         "graph": graph,
+        "adaptive_test_plan": adaptive_test_plan,
         "memory_summary": {
             "total_records": len(memories),
             "known_findings": sum(1 for item in memories if item.memory_type == "finding"),
