@@ -81,6 +81,8 @@ def validate_critical_route_test_target(
     target = str(candidate_url or "").strip()
     if not target or len(target) > 4096:
         raise CriticalRouteTestError("Enter the exact authorized URL for this route.")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in target):
+        raise CriticalRouteTestError("Control characters are not accepted in route URLs.")
     try:
         parsed = urlsplit(target)
     except ValueError as exc:
@@ -111,7 +113,10 @@ def validate_critical_route_test_target(
         if isinstance(item, dict) and item.get("type") == "host" and item.get("locator")
     }
     selected_locator = str(node.get("locator") or "")
-    selected_host = (urlsplit(selected_locator).hostname or "").casefold()
+    try:
+        selected_host = (urlsplit(selected_locator).hostname or "").casefold()
+    except ValueError as exc:
+        raise CriticalRouteTestError("The inventoried route locator is malformed.") from exc
     if not selected_host or selected_host not in allowed_hosts:
         raise CriticalRouteTestError("The endpoint host is not present in the authorized site inventory.")
 
