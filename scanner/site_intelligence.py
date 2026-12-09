@@ -1678,6 +1678,7 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
             "strategy": "baseline_full_discovery",
             "due_modules": [],
             "asset_fingerprints": {},
+            "adaptive_task_memories": {},
         }
 
     graph = {}
@@ -1702,6 +1703,29 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
         item for item in memories
         if item.memory_type == "finding" and item.result_state in {"confirmed", "candidate"}
     ]
+    adaptive_task_memories = {}
+    for item in memories:
+        if item.memory_type != "adaptive_task" or item.module_name != "AdaptiveBehaviorModule":
+            continue
+        try:
+            metadata = json.loads(item.metadata_json or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        metadata = metadata if isinstance(metadata, dict) else {}
+        task_id = str(metadata.get("task_id") or "")[:32]
+        if not task_id:
+            continue
+        adaptive_task_memories[task_id] = {
+            "result_state": str(item.result_state or "")[:32],
+            "target_fingerprint": str(item.target_fingerprint or "")[:64],
+            "evidence_fingerprint": str(item.evidence_fingerprint or "")[:64],
+            "observation_count": max(0, int(item.observation_count or 0)),
+            "last_tested_at": item.last_seen.isoformat() if item.last_seen else None,
+            "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None,
+            "due": _is_due(item.next_review_at, now),
+            "family": str(metadata.get("family") or "")[:64],
+            "locator": str(metadata.get("locator") or "")[:2048],
+        }
     finding_memory_records = []
     for item in finding_memories:
         try:
@@ -1745,6 +1769,7 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
         },
         "known_finding_count": len(finding_memories),
         "finding_memories": finding_memory_records[:500],
+        "adaptive_task_memories": adaptive_task_memories,
         "asset_fingerprints": {item.asset_key: item.fingerprint for item in assets},
         "strategy": "delta_discovery_and_due_revalidation",
     }
@@ -1969,6 +1994,84 @@ def persist_site_intelligence(
         )
         finding_nodes_by_identity[finding_identity] = node
 
+    # Persist task-level feedback without request data or submitted input values.
+    context_results = results.get("context", {})
+    context_results = context_results if isinstance(context_results, dict) else {}
+    task_ledger = context_results.get("adaptive_task_execution_ledger", [])
+    if isinstance(task_ledger, list):
+        allowed_task_states = {
+            "assessed_no_anomaly", "behavioral_anomaly", "inconclusive",
+            "partially_assessed", "matched_not_selected", "no_matching_input",
+        }
+        for entry in task_ledger[:300]:
+            if not isinstance(entry, dict):
+                continue
+            task_id = str(entry.get("task_id") or "")[:32]
+            asset_key = str(entry.get("target_asset_key") or "")[:64]
+            family = str(entry.get("family") or "")[:64]
+            result_state = str(entry.get("result_state") or "")[:32]
+            target_fingerprint = str(entry.get("target_fingerprint") or "")[:64]
+            evidence_fingerprint = str(entry.get("evidence_fingerprint") or "")[:64]
+            if (
+                not task_id or not asset_key or not target_fingerprint
+                or result_state not in allowed_task_states
+            ):
+                continue
+            safe = sanitise_url(
+                str(entry.get("target_locator") or ""),
+                target_url,
+                identity["scope_hosts"],
+                _scope_ports(target_url, options or {}),
+            )
+            if not safe:
+                continue
+            memory_key = _hash(f"adaptive_task|{task_id}")
+            existing_memory = db.session.execute(
+                select(SiteTestMemory).where(
+                    SiteTestMemory.profile_id == profile.id,
+                    SiteTestMemory.memory_key == memory_key,
+                )
+            ).scalar_one_or_none()
+            next_review_at = None
+            if result_state == "assessed_no_anomaly":
+                prior_clean_count = (
+                    int(existing_memory.observation_count or 0)
+                    if existing_memory is not None
+                    and existing_memory.result_state == "assessed_no_anomaly"
+                    else 0
+                )
+                clean_intervals = (24, 72, 168, 336)
+                next_review_at = now + timedelta(
+                    hours=clean_intervals[min(prior_clean_count, len(clean_intervals) - 1)]
+                )
+            elif result_state == "behavioral_anomaly":
+                next_review_at = now + timedelta(hours=12)
+            metadata = {
+                "task_id": task_id,
+                "family": family,
+                "locator": safe["locator"][:2048],
+                "matched_points": max(0, min(1000, int(entry.get("matched_points", 0) or 0))),
+                "selected_points": max(0, min(1000, int(entry.get("selected_points", 0) or 0))),
+                "tested_points": max(0, min(1000, int(entry.get("tested_points", 0) or 0))),
+                "requests_sent": max(0, min(10000, int(entry.get("requests_sent", 0) or 0))),
+                "priority_score": max(0, min(100, int(entry.get("priority_score", 0) or 0))),
+                "point_fingerprints": [
+                    str(value)[:64]
+                    for value in (entry.get("point_fingerprints", []) or [])[:20]
+                    if value
+                ],
+            }
+            _upsert_memory(profile.id, scan_id, memory_key, {
+                "memory_type": "adaptive_task",
+                "module_name": "AdaptiveBehaviorModule",
+                "asset_key": asset_key,
+                "result_state": result_state,
+                "target_fingerprint": target_fingerprint,
+                "evidence_fingerprint": evidence_fingerprint,
+                "next_review_at": next_review_at,
+                "metadata_json": _json(metadata),
+            })
+
     for finding in (results.get("vulnerabilities", []) or [])[:500]:
         if not isinstance(finding, dict):
             continue
@@ -2168,6 +2271,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
 
     adaptive_test_plan = {}
     adaptive_behavior_summary = {}
+    adaptive_task_execution_ledger = []
     if profile.last_scan_id:
         source_scan = db.session.get(Scan, profile.last_scan_id)
         if source_scan is not None and int(source_scan.user_id) == int(owner_id):
@@ -2180,10 +2284,43 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
                 # same owner-scoped completed scan; never return raw point data.
                 context_results = source_results.get("context", {})
                 if isinstance(context_results, dict):
+                    candidate_ledger = context_results.get("adaptive_task_execution_ledger", [])
+                    if isinstance(candidate_ledger, list):
+                        state_labels = {
+                            "assessed_no_anomaly", "behavioral_anomaly", "inconclusive",
+                            "partially_assessed", "matched_not_selected", "no_matching_input",
+                        }
+                        for item in candidate_ledger[:300]:
+                            if not isinstance(item, dict):
+                                continue
+                            state = str(item.get("result_state") or "")
+                            if state not in state_labels:
+                                continue
+                            adaptive_task_execution_ledger.append({
+                                "task_id": str(item.get("task_id") or "")[:32],
+                                "family": str(item.get("family") or "")[:64],
+                                "target_asset_key": str(item.get("target_asset_key") or "")[:64],
+                                "target_locator": str(item.get("target_locator") or "")[:2048],
+                                "result_state": state,
+                                "priority_score": max(0, min(100, int(item.get("priority_score", 0) or 0))),
+                                "matched_points": max(0, min(1000, int(item.get("matched_points", 0) or 0))),
+                                "selected_points": max(0, min(1000, int(item.get("selected_points", 0) or 0))),
+                                "tested_points": max(0, min(1000, int(item.get("tested_points", 0) or 0))),
+                                "requests_sent": max(0, min(10000, int(item.get("requests_sent", 0) or 0))),
+                                "last_tested_at": str(item.get("last_tested_at") or "")[:40] or None,
+                            })
                     candidate_runtime = context_results.get("adaptive_behavior_summary", {})
                     if isinstance(candidate_runtime, dict):
                         for field in (
                             "adaptive_plan_read_only_tasks",
+                            "adaptive_tasks_supported",
+                            "adaptive_tasks_matched",
+                            "adaptive_tasks_queued",
+                            "adaptive_tasks_assessed",
+                            "adaptive_tasks_clean",
+                            "adaptive_tasks_anomalous",
+                            "adaptive_tasks_inconclusive",
+                            "adaptive_tasks_deferred",
                             "planned_points_matched",
                             "planned_points_selected",
                             "planned_points_tested",
@@ -2262,6 +2399,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
         "graph": graph,
         "adaptive_test_plan": adaptive_test_plan,
         "adaptive_behavior_summary": adaptive_behavior_summary,
+        "adaptive_task_execution_ledger": adaptive_task_execution_ledger,
         "memory_summary": {
             "total_records": len(memories),
             "known_findings": sum(1 for item in memories if item.memory_type == "finding"),
