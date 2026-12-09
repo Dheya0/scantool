@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-chat1">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-chat2">
 <style>
     /* تحسينات بصرية إضافية لصفحة التقدم */
     .scan-progress-page { background-color: #0b0e14; overflow-x: hidden; }
@@ -191,5 +191,5 @@
             }
         }, 12000);
     </script>
-    <script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-3" nonce="{{ g.csp_nonce }}"></script>
+    <script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-4" nonce="{{ g.csp_nonce }}"></script>
 {% endblock %}
