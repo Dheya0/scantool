@@ -271,28 +271,30 @@ def test_approval_required_tasks_do_not_prioritize_active_modules():
     assert plan["module_priority_scores"] == {}
 
 def test_unchanged_recently_clean_task_is_deferred_until_review_window():
-    import hashlib
-
     endpoint = _node(
         "endpoint-clean", "api_endpoint", "https://app.example.test/catalog", "Catalog",
         method="GET", route_risk="standard", route_risk_categories=[], in_scope=True,
     )
-    task_id = hashlib.sha256(b"endpoint-clean|endpoint_surface_review|").hexdigest()[:24]
+    graph = _graph([endpoint], [])
+    initial_task = build_adaptive_test_plan(graph)["tasks"][0]
+    task_id = initial_task["id"]
     baseline = {
         "asset_fingerprints": {"endpoint-clean": "fp-endpoint-clean"},
         "adaptive_task_memories": {task_id: {
             "result_state": "assessed_no_anomaly",
             "target_fingerprint": "fp-endpoint-clean",
+            "evidence_fingerprint": initial_task["evidence_fingerprint"],
             "observation_count": 2,
             "due": False,
             "last_tested_at": "2026-12-09T08:00:00+00:00",
         }},
     }
-    plan = build_adaptive_test_plan(_graph([endpoint], []), baseline)
+    plan = build_adaptive_test_plan(graph, baseline)
     task = next(item for item in plan["tasks"] if item["id"] == task_id)
     assert task["decision"] == "deferred_known_clean"
     assert task["deferred_reason"] == "recent_clean_assessment_same_fingerprint"
     assert task["memory"]["previous_state"] == "assessed_no_anomaly"
+    assert task["memory"]["same_evidence_fingerprint"] is True
     assert task["memory"]["observation_count"] == 2
     assert plan["summary"]["deferred_known_clean"] == 1
     assert "AdaptiveBehaviorModule" not in plan["module_priority_scores"]
@@ -317,4 +319,54 @@ def test_changed_asset_or_due_clean_memory_is_requeued():
         })
         task = next(item for item in plan["tasks"] if item["id"] == task_id)
         assert task["decision"] == "read_only_candidate"
+
+def test_new_input_field_evidence_requeues_same_unchanged_endpoint_task():
+    endpoint = _node(
+        "endpoint-inputs", "api_endpoint", "https://app.example.test/catalog",
+        "Catalog", method="GET", route_risk="standard",
+        route_risk_categories=[], in_scope=True,
+    )
+    form = _node("form-inputs", "form", "form:catalog", "Catalog search form")
+    first_field = _node("field-query", "input_field", "field:q", "q")
+    second_field = _node("field-filter", "input_field", "field:filter", "filter")
+    first_graph = _graph(
+        [endpoint, form, first_field],
+        [
+            _edge("endpoint-inputs", "form-inputs", "accepts_input"),
+            _edge("form-inputs", "field-query", "contains_input"),
+        ],
+    )
+    changed_graph = _graph(
+        [endpoint, form, first_field, second_field],
+        [
+            _edge("endpoint-inputs", "form-inputs", "accepts_input"),
+            _edge("form-inputs", "field-query", "contains_input"),
+            _edge("form-inputs", "field-filter", "contains_input"),
+        ],
+    )
+    first_plan = build_adaptive_test_plan(first_graph)
+    first_task = next(item for item in first_plan["tasks"] if item["family"] == "api_input_contract_review")
+    baseline = {
+        "asset_fingerprints": {"endpoint-inputs": "fp-endpoint-inputs"},
+        "adaptive_task_memories": {
+            first_task["id"]: {
+                "result_state": "assessed_no_anomaly",
+                "target_fingerprint": "fp-endpoint-inputs",
+                "evidence_fingerprint": first_task["evidence_fingerprint"],
+                "due": False,
+                "observation_count": 1,
+            }
+        },
+    }
+
+    changed_plan = build_adaptive_test_plan(changed_graph, baseline)
+    changed_task = next(
+        item for item in changed_plan["tasks"]
+        if item["family"] == "api_input_contract_review"
+    )
+
+    assert changed_task["id"] == first_task["id"]
+    assert changed_task["memory"]["same_target_fingerprint"] is True
+    assert changed_task["memory"]["same_evidence_fingerprint"] is False
+    assert changed_task["decision"] == "read_only_candidate"
 
