@@ -716,3 +716,21 @@ def test_eligible_task_on_same_point_overrides_another_tasks_clean_deferral():
     assert "_adaptive_test_deferred" not in ordered[0]
     assert metrics["deferred_points_skipped"] == 0
 
+
+
+def test_graphql_operation_metadata_with_operation_name_is_parsed_safely():
+    from scanner.modules.AdaptiveBehaviorModule import AdaptiveBehaviorModule
+
+    point = {
+        "url": "https://app.example.test/graphql",
+        "method": "POST",
+        "param": "query",
+        "context": {"operation_type": "mutation DeleteUser"},
+    }
+    assert not AdaptiveBehaviorModule._is_read_only_post(point)
+
+    point["context"]["operation_type"] = "subscription WatchPayments"
+    assert not AdaptiveBehaviorModule._is_read_only_post(point)
+
+    point["context"]["operation_type"] = "query SearchUsers"
+    assert AdaptiveBehaviorModule._is_read_only_post(point)
