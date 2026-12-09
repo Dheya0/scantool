@@ -485,3 +485,53 @@ def test_evidence_plan_matches_parameterized_route_template_by_one_segment():
     assert "AdaptiveBehaviorModule" in plan["tasks"][0]["candidate_modules"]
     assert metrics["planned_points_matched"] == 1
 
+def test_plan_priority_never_promotes_sensitive_stateful_or_critical_points():
+    module = make_module(FakeContext())
+    points = [
+        {
+            "url": "https://app.example.test/api/search",
+            "method": "GET",
+            "param": "q",
+            "input_location": "query",
+        },
+        {
+            "url": "https://app.example.test/api/search",
+            "method": "GET",
+            "param": "access_token",
+            "input_location": "query",
+        },
+        {
+            "url": "https://app.example.test/api/account/update",
+            "method": "POST",
+            "param": "display_name",
+            "input_location": "body",
+            "context": {"read_only": True},
+        },
+        {
+            "url": "https://app.example.test/api/payments/preview",
+            "method": "GET",
+            "param": "q",
+            "input_location": "query",
+        },
+    ]
+    plan = {
+        "status": "ready",
+        "tasks": [{
+            "id": "search-plan",
+            "target_locator": "https://app.example.test/api/search",
+            "method": "GET",
+            "decision": "read_only_candidate",
+            "execution_performed": False,
+            "priority_score": 95,
+            "family": "api_input_contract_review",
+            "candidate_modules": ["AdaptiveBehaviorModule"],
+        }],
+    }
+
+    ordered, metrics = module._prioritize_points_with_plan(points, plan, {})
+
+    assert sum(bool(item.get("_adaptive_test_plan")) for item in ordered) == 1
+    assert next(item for item in ordered if item["param"] == "q")["_adaptive_test_plan"]["task_ids"] == ["search-plan"]
+    assert not any(item.get("_adaptive_test_plan") for item in ordered if item["param"] == "access_token")
+    assert metrics["planned_points_matched"] == 1
+
