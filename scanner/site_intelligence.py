@@ -18,7 +18,7 @@ from . import db
 from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
 
 
-_GRAPH_VERSION = 3
+_GRAPH_VERSION = 4
 _MAX_NODES = 1800
 _MAX_EDGES = 3600
 _SENSITIVE_NAME = re.compile(
@@ -436,6 +436,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         add_edge(parent_key, endpoint_key, relation_type)
 
     endpoint_nodes = {}
+    input_field_nodes_by_name = {}
     sources = (
         ("urls_found", "route", "crawler"),
         ("interesting_paths", "route", "path_inventory"),
@@ -590,6 +591,33 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         })
         if endpoint_key:
             add_edge(endpoint_key, form_key, "accepts_input", {"method": method})
+        for field in fields:
+            field_name = str(field.get("name") or "")[:100]
+            if not field_name or _SENSITIVE_NAME.search(field_name):
+                continue
+            field_location = str(field.get("location") or "body")[:20]
+            json_path = field.get("json_path", [])
+            field_locator = (
+                f"{form_locator}|field:{field_location}:"
+                f"{field_name.casefold()}:{_hash(json_path)}"
+            )
+            field_key = add_node(
+                "input_field",
+                field_locator,
+                field_name,
+                {
+                    "field_type": str(field.get("type") or "unknown")[:40],
+                    "location": field_location,
+                    "json_path": json_path if isinstance(json_path, list) else [],
+                    "source": "form_inventory",
+                },
+            )
+            if field_key:
+                input_field_nodes_by_name.setdefault(field_name.casefold(), set()).add(field_key)
+                add_edge(form_key, field_key, "contains_input", {
+                    "location": field_location,
+                    "field_type": str(field.get("type") or "unknown")[:40],
+                })
 
     # Explicitly authorized open TCP ports are mapped as host assets. They are
     # never inferred from a port number and are not probed by this graph builder.
@@ -712,6 +740,73 @@ def build_application_graph(target_url: str, options: dict, results: dict):
                     {"parent_type": type_name, "protocol": "graphql"},
                 )
                 add_edge(type_key, field_key, "defines_field")
+
+    # GraphQL root fields are operations, not merely untyped schema fields.
+    # The introspection adapter records names only; return types and argument values
+    # are intentionally not guessed or persisted.
+    for schema_record in _items(context.get("graphql_schema_inventory", []))[:8]:
+        if not isinstance(schema_record, dict):
+            continue
+        safe = safe_url(str(schema_record.get("url", "")))
+        if not safe:
+            continue
+        endpoint_key = endpoint_nodes.get(safe["locator"])
+        if not endpoint_key:
+            continue
+        root_types = schema_record.get("root_types", {})
+        if not isinstance(root_types, dict):
+            continue
+        type_records = [
+            item for item in _items(schema_record.get("types", []))
+            if isinstance(item, dict)
+        ]
+        for root_kind, root_type_name in root_types.items():
+            root_kind = str(root_kind or "")[:32]
+            root_type_name = str(root_type_name or "")[:120]
+            if root_kind not in {"queryType", "mutationType", "subscriptionType"} or not root_type_name:
+                continue
+            root_record = next(
+                (item for item in type_records if str(item.get("name") or "") == root_type_name),
+                None,
+            )
+            if not root_record:
+                continue
+            type_key = add_node(
+                "api_type",
+                f"{safe['locator']}|type:{root_type_name}",
+                root_type_name,
+                {"kind": str(root_record.get("kind") or "OBJECT")[:32], "protocol": "graphql"},
+            )
+            operation_kind = root_kind[:-4].casefold()
+            requires_review = operation_kind in {"mutation", "subscription"}
+            for field_name in _items(root_record.get("fields", []))[:80]:
+                field_name = str(field_name or "")[:100]
+                if not field_name or field_name.startswith("__") or _SENSITIVE_NAME.search(field_name):
+                    continue
+                operation_key = add_node(
+                    "api_operation",
+                    f"{safe['locator']}|graphql|{operation_kind}|{field_name.casefold()}",
+                    field_name,
+                    {
+                        "protocol": "graphql",
+                        "operation_kind": operation_kind,
+                        "root_type": root_type_name,
+                        "operator_review_required": requires_review,
+                        "active_test_policy": (
+                            "manual_approval_and_non_destructive_profile"
+                            if requires_review else "read_only_query_only"
+                        ),
+                        "return_type_inferred": False,
+                    },
+                )
+                add_edge(endpoint_key, operation_key, "exposes_operation", {
+                    "protocol": "graphql",
+                    "operation_kind": operation_kind,
+                    "operator_review_required": requires_review,
+                })
+                add_edge(type_key, operation_key, "declares_operation", {
+                    "operation_kind": operation_kind,
+                })
 
     # Contract inventory contributes typed operation and asynchronous channel nodes.
     surface_inventory = context.get("universal_application_surface", {})
@@ -898,22 +993,503 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         add_edge(site_key, key, "speaks_protocol")
 
     workflow_inventory = context.get("business_logic_workflow_inventory", [])
-    for workflow in _items(workflow_inventory)[:100]:
+    invariant_field_hints = {
+        "price_and_amount_integrity": {
+            "price", "amount", "total", "subtotal", "fee", "balance",
+            "credit", "debit", "cost", "rate",
+        },
+        "quantity_and_inventory": {
+            "quantity", "qty", "stock", "inventory", "unit", "units",
+            "available", "count",
+        },
+        "object_ownership_and_authorization": {
+            "user", "owner", "account", "cart", "order", "invoice",
+            "profile", "tenant", "resource", "customer", "member",
+            "project", "document",
+        },
+        "coupon_and_discount_rules": {
+            "coupon", "promo", "discount", "voucher", "reward",
+        },
+        "workflow_state_transitions": {
+            "status", "state", "stage", "transaction", "payment",
+            "confirm", "approve", "cancel",
+        },
+    }
+
+    def semantic_tokens(value):
+        return set(re.findall(r"[a-z0-9]+", str(value or "").casefold()))
+
+    def associate_field_with_invariant(field_name, invariant_name):
+        tokens = semantic_tokens(field_name)
+        hints = invariant_field_hints.get(str(invariant_name or "").casefold(), set())
+        return bool(tokens.intersection(hints))
+
+    workflow_inventory = workflow_inventory if isinstance(workflow_inventory, (list, tuple, set)) else []
+    for workflow_index, workflow in enumerate(_items(workflow_inventory)[:100]):
         if not isinstance(workflow, dict):
             continue
-        label = str(workflow.get("workflow_name") or workflow.get("workflow_file") or "workflow")[:120]
-        key = add_node("workflow", _hash(label), label, {
-            "endpoint_count": len(_items(workflow.get("endpoint_steps", []))),
-            "invariant_count": len(_items(workflow.get("business_invariants_detected", []))),
+        raw_label = str(workflow.get("workflow_name") or workflow.get("workflow_file") or "workflow")[:120]
+        label = raw_label if not _SENSITIVE_NAME.search(raw_label) else "Sensitive workflow (redacted)"
+        workflow_identity = _hash({
+            "workflow": label.casefold(),
+            "source": str(workflow.get("workflow_file") or "")[:160],
+            "index": workflow_index,
+        })
+        steps = _items(workflow.get("endpoint_steps", []))[:40]
+        invariants = [
+            str(item)[:100] for item in _items(workflow.get("business_invariants_detected", []))[:30]
+            if item and not _SENSITIVE_NAME.search(str(item))
+        ]
+        key = add_node("workflow", f"workflow:{workflow_identity}", label, {
+            "endpoint_count": len(steps),
+            "invariant_count": len(invariants),
             "contains_stateful_steps": bool(workflow.get("contains_state_changing_steps")),
+            "contains_auth_flow": bool(workflow.get("contains_auth_flow")),
+            "read_only_only": bool(workflow.get("read_only_only")),
+            "source": "workflow_definition",
         })
         add_edge(site_key, key, "contains_workflow")
-        for step in _items(workflow.get("endpoint_steps", []))[:30]:
+
+        step_nodes_by_id = {}
+        step_nodes_by_path = {}
+        ordered_step_keys = []
+        for step_index, step in enumerate(steps):
             if not isinstance(step, dict):
                 continue
-            safe = safe_url(str(step.get("url") or step.get("path") or ""))
-            if safe and safe["locator"] in endpoint_nodes:
-                add_edge(key, endpoint_nodes[safe["locator"]], "uses_endpoint")
+            method = str(step.get("method") or "GET").upper()[:12]
+            if not re.fullmatch(r"[A-Z]{1,12}", method):
+                method = "GET"
+            raw_endpoint = str(step.get("url") or step.get("path") or "")
+            safe = safe_url(raw_endpoint)
+            if not safe:
+                continue
+            endpoint_key = endpoint_nodes.get(safe["locator"])
+            if not endpoint_key:
+                endpoint_key = add_node(
+                    "api_endpoint", safe["locator"], safe["path"],
+                    {
+                        "host": safe["host"],
+                        "method": method,
+                        "source": "workflow_definition",
+                        **_classify_route_risk(safe["path"], method),
+                    },
+                )
+                if endpoint_key:
+                    endpoint_nodes[safe["locator"]] = endpoint_key
+                    attach_endpoint(safe["host"], safe["path"], endpoint_key, "exposes")
+            if not endpoint_key:
+                continue
+
+            step_locator = f"{workflow_identity}|step:{step_index}|{method}|{safe['locator']}"
+            step_key = add_node(
+                "workflow_step",
+                step_locator,
+                f"{step_index + 1}. {method} {safe['path']}",
+                {
+                    "sequence_index": step_index,
+                    "method": method,
+                    "endpoint_locator": safe["locator"],
+                    "state_changing": method not in {"GET", "HEAD", "OPTIONS"},
+                    "execution_attempted": False,
+                },
+            )
+            if not step_key:
+                continue
+            add_edge(key, step_key, "contains_step", {
+                "declared_position": step_index + 1,
+                "execution_attempted": False,
+            })
+            add_edge(step_key, endpoint_key, "targets_endpoint", {"method": method})
+            if ordered_step_keys:
+                add_edge(ordered_step_keys[-1], step_key, "declared_before", {
+                    "sequence_semantics": "workflow_definition_order",
+                    "causality_proven": False,
+                })
+            ordered_step_keys.append(step_key)
+            step_id = str(step.get("step_id") or "")[:160]
+            if step_id:
+                step_nodes_by_id[step_id] = step_key
+            step_nodes_by_path[(method, safe["locator"])] = step_key
+
+        invariant_keys = {}
+        for invariant in invariants:
+            invariant_name = invariant[:100]
+            invariant_identity = re.sub(r"[^a-z0-9_-]+", "_", invariant_name.casefold()).strip("_")[:100]
+            invariant_key = add_node(
+                "business_invariant",
+                f"{workflow_identity}|invariant:{invariant_identity or _hash(invariant_name)}",
+                invariant_name.replace("_", " "),
+                {
+                    "invariant_code": invariant_name,
+                    "association_basis": "workflow_metadata",
+                    "security_finding": False,
+                },
+            )
+            invariant_keys[invariant_name.casefold()] = invariant_key
+            add_edge(key, invariant_key, "encodes_invariant", {
+                "assessment_only": True,
+                "security_finding": False,
+            })
+            for field_name, field_keys in input_field_nodes_by_name.items():
+                if associate_field_with_invariant(field_name, invariant_name):
+                    for field_key in field_keys:
+                        add_edge(field_key, invariant_key, "associated_with_invariant", {
+                            "association_basis": "field_name_semantics",
+                            "automated_confidence": "heuristic",
+                            "security_finding": False,
+                        })
+
+        test_cases = _items(workflow.get("test_cases", []))[:40]
+        for case_index, case in enumerate(test_cases):
+            if not isinstance(case, dict):
+                continue
+            raw_case_name = str(case.get("name") or f"Test case {case_index + 1}")[:120]
+            case_name = raw_case_name if not _SENSITIVE_NAME.search(raw_case_name) else f"Test case {case_index + 1} (redacted)"
+            case_key = add_node(
+                "workflow_test_case",
+                f"{workflow_identity}|case:{case_index}|{_hash(case_name)}",
+                case_name,
+                {
+                    "assertion_type": str(case.get("assertion_type") or "unspecified")[:48],
+                    "has_prerequisites": bool(case.get("has_prerequisites")),
+                    "execution_skipped": bool(case.get("execution_skipped", True)),
+                    "state_change_attempted": False,
+                },
+            )
+            add_edge(key, case_key, "defines_test_case", {"execution_skipped": True})
+
+            target_step_id = str(case.get("target_step") or "")[:160]
+            target_step_key = step_nodes_by_id.get(target_step_id)
+            if not target_step_key:
+                target_method = str(case.get("target_method") or "GET").upper()[:12]
+                target_safe = safe_url(str(case.get("target_path") or ""))
+                if target_safe:
+                    target_step_key = step_nodes_by_path.get((target_method, target_safe["locator"]))
+            if target_step_key:
+                add_edge(case_key, target_step_key, "targets_workflow_step", {
+                    "execution_skipped": True,
+                })
+
+            for raw_field_name in _items(case.get("mutated_fields", []))[:80]:
+                field_name = str(raw_field_name or "")[:100]
+                if not field_name or _SENSITIVE_NAME.search(field_name):
+                    continue
+                field_keys = input_field_nodes_by_name.get(field_name.casefold(), set())
+                if not field_keys:
+                    field_key = add_node(
+                        "input_field",
+                        f"{workflow_identity}|workflow-field:{field_name.casefold()}",
+                        field_name,
+                        {
+                            "field_type": "unknown",
+                            "location": "workflow_definition",
+                            "source": "workflow_test_case",
+                        },
+                    )
+                    field_keys = {field_key} if field_key else set()
+                    if field_key:
+                        input_field_nodes_by_name.setdefault(field_name.casefold(), set()).add(field_key)
+                for field_key in field_keys:
+                    add_edge(case_key, field_key, "targets_input", {
+                        "execution_skipped": True,
+                        "field_name_only": True,
+                    })
+
+    # Merge passive browser flow, page, and loader correlations into the durable graph.
+    # Session IDs and loader IDs are deliberately discarded; observed ordering never
+    # becomes a claim of causality, and this phase itself sends no requests.
+    browser_graph = context.get("browser_workflow_graph", {})
+    browser_graph = browser_graph if isinstance(browser_graph, dict) else {}
+
+    def ensure_browser_page(raw_page):
+        safe = safe_url(str(raw_page or ""))
+        if not safe:
+            return None, None
+        page_key = add_node(
+            "page",
+            safe["locator"],
+            safe["path"],
+            {"host": safe["host"], "source": "browser_navigation"},
+        )
+        return page_key, safe
+
+    def ensure_browser_endpoint(raw_endpoint, fallback_method="GET"):
+        text_value = str(raw_endpoint or "").strip()
+        match = re.match(r"^([A-Z]{1,12})\\s+(.+)$", text_value)
+        if match:
+            method = match.group(1).upper()
+            raw_url = match.group(2)
+        else:
+            method = str(fallback_method or "GET").upper()[:12]
+            raw_url = text_value
+        if not re.fullmatch(r"[A-Z]{1,12}", method):
+            method = "GET"
+        safe = safe_url(raw_url)
+        if not safe:
+            return None, None, method
+        endpoint_key = endpoint_nodes.get(safe["locator"])
+        if not endpoint_key:
+            endpoint_key = add_node(
+                "api_endpoint",
+                safe["locator"],
+                safe["path"],
+                {
+                    "host": safe["host"],
+                    "method": method,
+                    "source": "browser_workflow",
+                    **_classify_route_risk(safe["path"], method),
+                },
+            )
+            if endpoint_key:
+                endpoint_nodes[safe["locator"]] = endpoint_key
+                attach_endpoint(safe["host"], safe["path"], endpoint_key, "communicates_with")
+        elif endpoint_key in nodes:
+            methods = set(_items(nodes[endpoint_key]["attributes"].get("observed_methods", [])))
+            methods.add(method)
+            nodes[endpoint_key]["attributes"]["observed_methods"] = sorted(methods)
+            nodes[endpoint_key]["fingerprint"] = _hash({
+                "type": nodes[endpoint_key]["type"],
+                "locator": nodes[endpoint_key]["locator"],
+                "attributes": nodes[endpoint_key]["attributes"],
+            })
+        return endpoint_key, safe, method
+
+    flows = _items(browser_graph.get("flows", []))[:200]
+    for flow in flows:
+        if not isinstance(flow, dict):
+            continue
+        source_page_key, source_page_safe = ensure_browser_page(flow.get("source_page"))
+        prepared_steps = []
+        for step in _items(flow.get("steps", []))[:100]:
+            if not isinstance(step, dict):
+                continue
+            endpoint_key, safe, method = ensure_browser_endpoint(
+                f"{str(step.get('method') or 'GET').upper()} {step.get('endpoint') or ''}"
+            )
+            if endpoint_key and safe:
+                prepared_steps.append((step, endpoint_key, safe, method))
+        if not prepared_steps:
+            continue
+        flow_fingerprint = _hash({
+            "page": source_page_safe["locator"] if source_page_safe else "",
+            "steps": [(method, safe["locator"]) for _step, _endpoint, safe, method in prepared_steps],
+        })
+        flow_key = add_node(
+            "browser_flow",
+            f"browser-flow:{flow_fingerprint}",
+            f"Observed flow from {source_page_safe['path']}" if source_page_safe else "Observed browser flow",
+            {
+                "source_page": source_page_safe["locator"] if source_page_safe else "",
+                "step_count": len(prepared_steps),
+                "sequence_semantics": "observed_order_only",
+                "causality_proven": False,
+                "source": "passive_browser_telemetry",
+            },
+        )
+        if source_page_key:
+            add_edge(source_page_key, flow_key, "initiates_observed_flow", {
+                "causality_proven": False,
+            })
+        previous_step_key = None
+        for step_index, (step, endpoint_key, safe, method) in enumerate(prepared_steps):
+            try:
+                response_status = int(step.get("status") or 0)
+            except (TypeError, ValueError):
+                response_status = 0
+            step_key = add_node(
+                "browser_flow_step",
+                f"{flow_fingerprint}|step:{step_index}|{method}|{safe['locator']}",
+                f"{step_index + 1}. {method} {safe['path']}",
+                {
+                    "sequence_index": step_index,
+                    "method": method,
+                    "endpoint_locator": safe["locator"],
+                    "response_status": response_status,
+                    "status_class": str(step.get("status_class") or "unknown")[:12],
+                    "resource_type": str(step.get("resource_type") or "")[:24],
+                    "protocol": str(step.get("protocol") or "http_api")[:32],
+                    "initiator_type": str(step.get("initiator_type") or "")[:32],
+                    "failed": bool(step.get("failed")),
+                    "state_changing": bool(step.get("state_changing")),
+                    "sequence_semantics": "observed_order_only",
+                    "causality_proven": False,
+                },
+            )
+            add_edge(flow_key, step_key, "contains_observed_step", {
+                "sequence_index": step_index,
+                "causality_proven": False,
+            })
+            add_edge(step_key, endpoint_key, "calls_endpoint", {
+                "method": method,
+                "relationship": "observed_request",
+                "causality_proven": False,
+            })
+            if previous_step_key:
+                add_edge(previous_step_key, step_key, "observed_before", {
+                    "sequence_semantics": "observed_order_only",
+                    "causality_proven": False,
+                })
+            previous_step_key = step_key
+
+    # Endpoint-to-page edges use source-page metadata collected by the browser analyzer.
+    for endpoint in _items(browser_graph.get("endpoints", []))[:500]:
+        if not isinstance(endpoint, dict):
+            continue
+        endpoint_key, safe, method = ensure_browser_endpoint(
+            str(endpoint.get("key") or ""),
+            next(iter(_items(endpoint.get("methods", []))), "GET"),
+        )
+        if not endpoint_key or not safe:
+            continue
+        for source_page in _items(endpoint.get("source_pages", []))[:80]:
+            page_key, page_safe = ensure_browser_page(source_page)
+            if page_key:
+                add_edge(page_key, endpoint_key, "loads_endpoint", {
+                    "method": method,
+                    "observations": min(10000, max(0, int(endpoint.get("observations") or 0))),
+                    "correlation": "browser_source_page_observation",
+                    "causality_proven": False,
+                })
+
+    # CDP loader correlation links page navigations to API requests without
+    # retaining frame IDs, browser session IDs, loader IDs, or request bodies.
+    for session in _items(browser_graph.get("browser_sessions", []))[:200]:
+        if not isinstance(session, dict):
+            continue
+        for page_step in _items(session.get("page_steps", []))[:100]:
+            if not isinstance(page_step, dict):
+                continue
+            page_key, page_safe = ensure_browser_page(
+                page_step.get("to_page") or page_step.get("from_page")
+            )
+            if not page_key:
+                continue
+            for endpoint_text in _items(page_step.get("unique_api_endpoints", []))[:80]:
+                endpoint_key, safe, method = ensure_browser_endpoint(endpoint_text)
+                if endpoint_key:
+                    add_edge(page_key, endpoint_key, "loader_observed_request", {
+                        "relationship": "observed_navigation_and_loader_correlation",
+                        "causality_proven": False,
+                    })
+
+    for transition in _items(browser_graph.get("dom_transitions", []))[:250]:
+        if not isinstance(transition, dict):
+            continue
+        page_key, page_safe = ensure_browser_page(transition.get("page"))
+        if not page_key or not page_safe:
+            continue
+        features = [
+            str(item)[:80] for item in _items(transition.get("changed_features", []))[:40]
+            if item and not _SENSITIVE_NAME.search(str(item))
+        ]
+        try:
+            transition_count = max(0, min(10000, int(transition.get("transition_count") or 0)))
+        except (TypeError, ValueError):
+            transition_count = 0
+        transition_key = add_node(
+            "dom_transition",
+            f"{page_safe['locator']}|dom:{_hash(sorted(features))}",
+            f"DOM transition on {page_safe['path']}",
+            {"transition_count": transition_count, "changed_features": features},
+        )
+        add_edge(page_key, transition_key, "observed_dom_transition", {
+            "causality_proven": False,
+        })
+
+    for browser_form in _items(browser_graph.get("browser_forms", []))[:500]:
+        if not isinstance(browser_form, dict):
+            continue
+        endpoint_key, safe, method = ensure_browser_endpoint(
+            str(browser_form.get("endpoint") or ""),
+            browser_form.get("method") or "GET",
+        )
+        if not endpoint_key or not safe:
+            continue
+        page_key, page_safe = ensure_browser_page(browser_form.get("source_page"))
+        form_fields = []
+        for raw_name in _items(browser_form.get("input_names", []))[:80]:
+            name = str(raw_name or "")[:100]
+            if not name or _SENSITIVE_NAME.search(name):
+                continue
+            form_fields.append(name)
+        form_key = add_node(
+            "browser_form",
+            f"{safe['locator']}|{method}|browser-form:{_hash(sorted(set(form_fields)))}",
+            f"{method} {safe['path']} (browser form)",
+            {
+                "method": method,
+                "field_count": len(set(form_fields)),
+                "values_redacted": True,
+                "source": "passive_browser_telemetry",
+            },
+        )
+        add_edge(endpoint_key, form_key, "receives_browser_form", {"method": method})
+        if page_key:
+            add_edge(page_key, form_key, "contains_browser_form", {
+                "causality_proven": False,
+            })
+        for field_name in sorted(set(form_fields)):
+            field_locator = f"{safe['locator']}|browser-form:{method}|field:{field_name.casefold()}"
+            field_key = add_node(
+                "input_field",
+                field_locator,
+                field_name,
+                {
+                    "field_type": "unknown",
+                    "location": "browser_observed",
+                    "source": "browser_form",
+                },
+            )
+            if field_key:
+                input_field_nodes_by_name.setdefault(field_name.casefold(), set()).add(field_key)
+                add_edge(form_key, field_key, "contains_input", {
+                    "location": "browser_observed",
+                })
+
+    for navigation in _items(browser_graph.get("page_navigation_edges", []))[:500]:
+        if not isinstance(navigation, dict):
+            continue
+        source_key, source_safe = ensure_browser_page(navigation.get("from_page"))
+        target_key, target_safe = ensure_browser_page(navigation.get("to_page"))
+        if source_key and target_key:
+            try:
+                observations_count = max(0, min(10000, int(navigation.get("observations") or 0)))
+            except (TypeError, ValueError):
+                observations_count = 0
+            add_edge(source_key, target_key, "observed_navigation", {
+                "observations": observations_count,
+                "event_types": [
+                    str(item)[:40] for item in _items(navigation.get("event_types", []))[:20]
+                ],
+                "relationship": "observed_navigation_only",
+                "causality_proven": False,
+            })
+
+    for variation in _items(browser_graph.get("response_variations", []))[:250]:
+        if not isinstance(variation, dict):
+            continue
+        endpoint_key, safe, method = ensure_browser_endpoint(
+            str(variation.get("endpoint") or "")
+        )
+        if not endpoint_key:
+            continue
+        variation_key = add_node(
+            "response_variation",
+            f"{safe['locator'] if safe else 'unknown'}|statuses:{_hash(sorted(_items(variation.get('statuses', []))))}",
+            f"Response variation for {safe['path'] if safe else 'endpoint'}",
+            {
+                "statuses": sorted({
+                    int(item) for item in _items(variation.get("statuses", []))
+                    if str(item).isdigit()
+                })[:20],
+                "observations": min(10000, max(0, int(variation.get("observations") or 0))),
+                "interpretation": str(variation.get("interpretation") or "state_or_input_dependent_response")[:80],
+                "confirmed_vulnerability": False,
+            },
+        )
+        add_edge(endpoint_key, variation_key, "has_response_variation", {
+            "confirmed_vulnerability": False,
+        })
 
     # Findings become graph nodes with metadata only; proof strings/payloads are excluded.
     for finding in _items(results.get("vulnerabilities", []))[:500]:
@@ -1014,6 +1590,15 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "api_types": sum(1 for item in node_list if item["type"] == "api_type"),
             "api_fields": sum(1 for item in node_list if item["type"] == "api_field"),
             "api_operations": sum(1 for item in node_list if item["type"] == "api_operation"),
+            "input_fields": sum(1 for item in node_list if item["type"] == "input_field"),
+            "workflow_steps": sum(1 for item in node_list if item["type"] == "workflow_step"),
+            "business_invariants": sum(1 for item in node_list if item["type"] == "business_invariant"),
+            "workflow_test_cases": sum(1 for item in node_list if item["type"] == "workflow_test_case"),
+            "browser_flows": sum(1 for item in node_list if item["type"] == "browser_flow"),
+            "browser_flow_steps": sum(1 for item in node_list if item["type"] == "browser_flow_step"),
+            "browser_pages": sum(1 for item in node_list if item["type"] == "page"),
+            "browser_navigation_edges": sum(1 for item in edge_list if item["type"] == "observed_navigation"),
+            "browser_observed_order_edges": sum(1 for item in edge_list if item["type"] == "observed_before"),
             "message_channels": sum(1 for item in node_list if item["type"] == "message_channel"),
             "messaging_servers": sum(1 for item in node_list if item["type"] == "messaging_server"),
             "rpc_endpoints": sum(1 for item in node_list if item["type"] == "rpc_endpoint"),
