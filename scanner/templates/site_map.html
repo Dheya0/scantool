@@ -27,6 +27,12 @@
 .map-stat { background: #101525; border: 1px solid rgba(150,160,190,.12); border-radius: 12px; padding: .9rem; }
 .map-stat strong { display: block; font-size: 1.35rem; }
 .map-stat small { color: #9ba4bd; }
+.adaptive-plan-panel { background:#151927; border:1px solid rgba(150,160,190,.16); border-radius:16px; }
+.adaptive-plan-table { color:#e7eaf2; }
+.adaptive-plan-table th { color:#9ba4bd; font-size:.78rem; font-weight:600; white-space:nowrap; }
+.adaptive-plan-table td { vertical-align:top; font-size:.86rem; }
+.adaptive-plan-reasons { color:#aeb9d3; font-size:.78rem; margin:0; padding-inline-start:1.1rem; }
+.adaptive-plan-score { font-variant-numeric:tabular-nums; font-weight:700; white-space:nowrap; }
 @media(max-width:767px){.site-map-canvas{height:66vh;min-height:460px}.site-map-node text{font-size:10px}}
 .critical-route-warning { border:1px solid rgba(255,100,100,.42); background:rgba(100,24,34,.22); border-radius:12px; padding:14px; margin-bottom:12px; }
 .critical-route-warning.high { border-color:rgba(244,180,94,.42); background:rgba(113,76,20,.18); }
@@ -76,6 +82,86 @@
         <div class="col-6 col-lg-2"><div class="map-stat"><small>طرق RPC</small><strong>{{ summary.get('rpc_methods', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
     </div>
+
+    {% set adaptive_plan = site_profile.get('adaptive_test_plan', {}) %}
+    {% if adaptive_plan.get('status') == 'ready' %}
+    {% set adaptive_summary = adaptive_plan.get('summary', {}) %}
+    <div class="adaptive-plan-panel p-3 p-lg-4 mb-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
+            <div>
+                <h2 class="h5 fw-bold mb-1"><i class="bi bi-cpu text-primary me-2"></i>خطة الاختبارات التكيفية المبنية على الأدلة</h2>
+                <p class="small text-secondary mb-0">ترتيب توصيات الفحص وفق الأصول المكتشفة والعلاقات والذاكرة السابقة. هذه الخطة لا ترسل طلبات ولا تنفّذ اختبارات تلقائياً.</p>
+            </div>
+            <span class="small text-secondary">الإصدار {{ adaptive_plan.get('version', 1) }}</span>
+        </div>
+        <div class="row g-2 mb-3">
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام المراجعة</small><strong>{{ adaptive_summary.get('tasks', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>تتطلب موافقة منفصلة</small><strong>{{ adaptive_summary.get('approval_required', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مرشحة لقراءة آمنة</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>مراجعات سلبية</small><strong>{{ adaptive_summary.get('passive_reviews', 0) }}</strong></div></div>
+        </div>
+        {% if adaptive_plan.get('tasks') %}
+        <div class="table-responsive">
+            <table class="table table-dark table-sm table-hover adaptive-plan-table mb-0">
+                <thead>
+                    <tr>
+                        <th>الأولوية</th>
+                        <th>الأصل / العملية</th>
+                        <th>نوع المراجعة</th>
+                        <th>القرار</th>
+                        <th>مبررات الترتيب</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for task in adaptive_plan.get('tasks', [])[:30] %}
+                    <tr>
+                        <td>
+                            <span class="adaptive-plan-score">{{ task.get('priority_score', 0) }}/100</span>
+                            <div class="small text-secondary">{{ task.get('priority_band', 'normal') }}</div>
+                        </td>
+                        <td>
+                            <div class="fw-semibold">{{ task.get('target_label', task.get('target_type', 'Asset')) }}</div>
+                            <div class="small text-secondary">{{ task.get('method') or 'الطريقة غير محددة' }}</div>
+                            <code class="small text-break">{{ task.get('target_locator', '') }}</code>
+                        </td>
+                        <td>
+                            <div>{{ task.get('family', '') }}</div>
+                            {% if task.get('candidate_modules') %}
+                            <div class="small text-secondary">{{ task.get('candidate_modules')|join(', ') }}</div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if task.get('approval_required') %}
+                            <span class="text-warning fw-semibold">يتطلب موافقة مشغّل</span>
+                            {% elif task.get('decision') == 'read_only_candidate' %}
+                            <span class="text-info fw-semibold">مرشح لقراءة آمنة</span>
+                            {% else %}
+                            <span class="text-secondary">مراجعة سلبية</span>
+                            {% endif %}
+                            {% if task.get('approval_reasons') %}
+                            <ul class="adaptive-plan-reasons mt-1">
+                                {% for reason in task.get('approval_reasons', [])[:3] %}<li>{{ reason }}</li>{% endfor %}
+                            </ul>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <ul class="adaptive-plan-reasons">
+                                {% for reason in task.get('reasons', [])[:4] %}<li>{{ reason }}</li>{% endfor %}
+                            </ul>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="small text-secondary">لا توجد مهام توصية في هذا الفحص.</div>
+        {% endif %}
+        <div class="alert alert-secondary mt-3 mb-0 py-2 small">
+            المهام المصنفة «تتطلب موافقة مشغّل» لا تدخل في ترتيب الوحدات النشطة ولا تُنفّذ تلقائياً. الاختبارات الحساسة لا تبدأ إلا عبر إجراء الموافقة المنفصل المرتبط بالمسار المحدد.
+        </div>
+    </div>
+    {% endif %}
 
     {% set completeness = graph.get('completeness') %}
     {% if completeness is none %}
