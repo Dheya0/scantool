@@ -1044,3 +1044,29 @@ def test_observation_reordering_does_not_invalidate_topology_fingerprint():
     assert first["observation_fingerprint"] != reordered["observation_fingerprint"]
     assert first["full_fingerprint"] != reordered["full_fingerprint"]
     assert first["fingerprint"] != expanded["fingerprint"]
+
+
+def test_application_graph_exposes_scope_fingerprint_and_changes_with_scope():
+    context = {
+        "urls_found": {"https://app.example.test/"},
+        "apis_found": set(),
+        "js_endpoints": set(),
+        "interesting_paths": set(),
+        "forms_found": [],
+        "browser_network_observations": [],
+        "technologies": {},
+        "surface_routing_plan": {},
+    }
+    narrow = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+    expanded = build_application_graph(
+        "https://app.example.test/",
+        {"scope_domains": "api.example.test"},
+        {"context": context, "vulnerabilities": []},
+    )
+    assert narrow["scope_fingerprint"]
+    assert expanded["scope_fingerprint"]
+    assert narrow["scope_fingerprint"] != expanded["scope_fingerprint"]
