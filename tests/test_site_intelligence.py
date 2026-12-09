@@ -981,3 +981,66 @@ def test_graphql_root_fields_are_typed_as_operations_with_mutation_review():
     assert by_name["updateAccount"]["operator_review_required"] is True
     assert by_name["updateAccount"]["return_type_inferred"] is False
     assert graph["summary"]["api_operations"] == 3
+
+
+def test_observation_reordering_does_not_invalidate_topology_fingerprint():
+    def build_with_steps(steps):
+        context = {
+            "urls_found": set(),
+            "apis_found": set(),
+            "js_endpoints": set(),
+            "interesting_paths": set(),
+            "forms_found": [],
+            "browser_network_observations": [],
+            "technologies": {},
+            "surface_routing_plan": {},
+            "browser_workflow_graph": {
+                "flows": [{
+                    "source_page": "/dashboard",
+                    "steps": steps,
+                }],
+                "endpoints": [
+                    {
+                        "key": "GET /api/a",
+                        "methods": ["GET"],
+                        "source_pages": ["/dashboard"],
+                        "observations": 1,
+                    },
+                    {
+                        "key": "POST /api/b",
+                        "methods": ["POST"],
+                        "source_pages": ["/dashboard"],
+                        "observations": 1,
+                    },
+                ],
+                "page_navigation_edges": [],
+                "browser_sessions": [],
+                "dom_transitions": [],
+                "browser_forms": [],
+                "response_variations": [],
+            },
+        }
+        return build_application_graph(
+            "https://app.example.test/",
+            {},
+            {"context": context, "vulnerabilities": []},
+        )
+
+    first = build_with_steps([
+        {"method": "GET", "endpoint": "/api/a", "status": 200},
+        {"method": "POST", "endpoint": "/api/b", "status": 201},
+    ])
+    reordered = build_with_steps([
+        {"method": "POST", "endpoint": "/api/b", "status": 201},
+        {"method": "GET", "endpoint": "/api/a", "status": 200},
+    ])
+    expanded = build_with_steps([
+        {"method": "GET", "endpoint": "/api/a", "status": 200},
+        {"method": "POST", "endpoint": "/api/b", "status": 201},
+        {"method": "GET", "endpoint": "/api/new-route", "status": 200},
+    ])
+
+    assert first["fingerprint"] == reordered["fingerprint"]
+    assert first["observation_fingerprint"] != reordered["observation_fingerprint"]
+    assert first["full_fingerprint"] != reordered["full_fingerprint"]
+    assert first["fingerprint"] != expanded["fingerprint"]
