@@ -8,6 +8,7 @@ data extraction, or server-side access to private destinations.
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlparse
@@ -165,32 +166,64 @@ def _graphql_document_has_stateful_operation(document: Any) -> bool:
     ))
 
 
+def _mutating_action_pair(key_value: Any, child: Any) -> bool:
+    key = _decode_policy_token(str(key_value))
+    key_tokens = re.findall(r"[a-z0-9]+", key)
+    normalized_key = "_".join(key_tokens)
+    if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
+        return True
+    if normalized_key in _MUTATING_QUERY_KEYS:
+        return _contains_mutating_action_content(child)
+    return False
+
+
 def _contains_mutating_action_field(value: Any, *, depth: int = 0) -> bool:
     """Find state-changing operation fields inside structured request parameters."""
     if depth > 12:
         return True
     if isinstance(value, dict):
         for raw_key, child in value.items():
-            key = _decode_policy_token(str(raw_key))
-            key_tokens = re.findall(r"[a-z0-9]+", key)
-            normalized_key = "_".join(key_tokens)
-            if set(key_tokens).intersection(_MUTATING_ROUTE_HINTS):
-                return True
-            if normalized_key in {"query", "graphql_query"} and _graphql_document_has_stateful_operation(child):
-                return True
-            if (
-                normalized_key in _MUTATING_QUERY_KEYS
-                and _contains_mutating_action_content(child)
-            ):
+            if _mutating_action_pair(raw_key, child):
                 return True
             if _contains_mutating_action_field(child, depth=depth + 1):
                 return True
         return False
-    if isinstance(value, (list, tuple, set)):
+    if isinstance(value, (list, tuple)):
+        # requests accepts both mappings and [(name, value), ...] pairs.
+        if (
+            isinstance(value, tuple)
+            and len(value) == 2
+            and isinstance(value[0], (str, bytes))
+            and _mutating_action_pair(
+                value[0].decode("utf-8", "replace") if isinstance(value[0], bytes) else value[0],
+                value[1],
+            )
+        ):
+            return True
         return any(
             _contains_mutating_action_field(item, depth=depth + 1)
             for item in value
         )
+    if isinstance(value, str):
+        if len(value) > 64_000:
+            return True
+        candidate = value.strip()
+        if candidate.startswith(("{", "[")):
+            try:
+                decoded = json.loads(candidate)
+            except (TypeError, ValueError):
+                decoded = None
+            if isinstance(decoded, (dict, list)):
+                return _contains_mutating_action_field(decoded, depth=depth + 1)
+        if "=" in candidate and not candidate.startswith("<"):
+            try:
+                pairs = parse_qsl(candidate, keep_blank_values=True, max_num_fields=100)
+            except ValueError:
+                return True
+            if pairs and _contains_mutating_action_field(
+                [(key, item) for key, item in pairs], depth=depth + 1
+            ):
+                return True
     return False
 
 
