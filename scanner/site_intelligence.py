@@ -2167,6 +2167,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
     graph["summary"] = summary
 
     adaptive_test_plan = {}
+    adaptive_behavior_summary = {}
     if profile.last_scan_id:
         source_scan = db.session.get(Scan, profile.last_scan_id)
         if source_scan is not None and int(source_scan.user_id) == int(owner_id):
@@ -2175,6 +2176,40 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
             except (TypeError, ValueError):
                 source_results = {}
             if isinstance(source_results, dict):
+                # Expose only allow-listed numeric execution telemetry from the
+                # same owner-scoped completed scan; never return raw point data.
+                context_results = source_results.get("context", {})
+                if isinstance(context_results, dict):
+                    candidate_runtime = context_results.get("adaptive_behavior_summary", {})
+                    if isinstance(candidate_runtime, dict):
+                        for field in (
+                            "adaptive_plan_read_only_tasks",
+                            "planned_points_matched",
+                            "planned_points_selected",
+                            "planned_points_tested",
+                            "input_points_found",
+                            "input_points_tested",
+                            "probes_sent",
+                            "requests_sent",
+                            "skipped_sensitive",
+                            "skipped_high_risk_route",
+                            "skipped_stateful",
+                            "skipped_out_of_scope",
+                            "candidate_count",
+                            "confirmed_anomalies",
+                        ):
+                            try:
+                                adaptive_behavior_summary[field] = max(
+                                    0, min(1000000, int(candidate_runtime.get(field, 0) or 0))
+                                )
+                            except (TypeError, ValueError, OverflowError):
+                                adaptive_behavior_summary[field] = 0
+                        adaptive_behavior_summary["adaptive_plan_status"] = str(
+                            candidate_runtime.get("adaptive_plan_status") or "unavailable"
+                        )[:32]
+                        adaptive_behavior_summary["plan_driven_point_ordering"] = (
+                            candidate_runtime.get("plan_driven_point_ordering") is True
+                        )
                 site_results = source_results.get("site_intelligence", {})
                 if isinstance(site_results, dict):
                     candidate_plan = site_results.get("adaptive_test_plan", {})
@@ -2226,6 +2261,7 @@ def get_site_profile_for_owner(owner_id: int, profile_id: int):
         "graph_fingerprint": profile.graph_fingerprint,
         "graph": graph,
         "adaptive_test_plan": adaptive_test_plan,
+        "adaptive_behavior_summary": adaptive_behavior_summary,
         "memory_summary": {
             "total_records": len(memories),
             "known_findings": sum(1 for item in memories if item.memory_type == "finding"),
