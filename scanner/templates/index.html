@@ -1,5 +1,13 @@
 {% extends "base.html" %}
 
+{% block head_extra %}
+<style>
+    /* Keep scan tabs usable even if the Bootstrap CDN script is unavailable. */
+    #scanTabsContent > .tab-pane { display: none; }
+    #scanTabsContent > .tab-pane.show.active { display: block; opacity: 1; }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="container py-4">
     {% if current_user.is_authenticated %}
@@ -13,7 +21,7 @@
                         </h4>
                     </div>
                     <div class="card-body p-4 p-lg-5">
-                        <form id="scan-form" action="{{ url_for('main.scan_route') }}" method="post" novalidate>
+                        <form id="scan-form" data-persistence-key="ethical-scanner-options-v1:{{ current_user.id }}" action="{{ url_for('main.scan_route') }}" method="post" novalidate>
 
                             <input type="hidden" name="csrf_token" value="{{ csrf_token_for_form }}">
                             <input type="hidden" name="scan_verification_token" value="{{ scan_verification_token }}">
@@ -21,12 +29,12 @@
                             <!-- تبويبات التحكم -->
                             <ul class="nav nav-pills nav-fill gap-2 p-1 small bg-dark rounded-5 shadow-sm mb-5" id="scanTabs" role="tablist">
                                 <li class="nav-item" role="presentation">
-                                    <button class="nav-link rounded-5 active fw-bold" id="basic-tab" data-bs-toggle="tab" data-bs-target="#basic-panel" type="button" role="tab">
+                                    <button class="nav-link rounded-5 active fw-bold" id="basic-tab" data-bs-toggle="tab" data-bs-target="#basic-panel" aria-controls="basic-panel" aria-selected="true" type="button" role="tab">
                                         <i class="bi bi-sliders me-1"></i> الإعدادات الأساسية
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
-                                    <button class="nav-link rounded-5 fw-bold" id="advanced-tab" data-bs-toggle="tab" data-bs-target="#advanced-panel" type="button" role="tab">
+                                    <button class="nav-link rounded-5 fw-bold" id="advanced-tab" data-bs-toggle="tab" data-bs-target="#advanced-panel" aria-controls="advanced-panel" aria-selected="false" type="button" role="tab">
                                         <i class="bi bi-gear-wide-connected me-1"></i> خيارات متقدمة
                                     </button>
                                 </li>
@@ -298,6 +306,6 @@
 
 {% block page_scripts %}
     {% if current_user.is_authenticated %}
-        <script src="{{ url_for('static', filename='js/index.js') }}" nonce="{{ g.csp_nonce }}"></script>
+        <script src="{{ url_for('static', filename='js/index.js') }}?v=20261209-2" nonce="{{ g.csp_nonce }}"></script>
     {% endif %}
 {% endblock %}

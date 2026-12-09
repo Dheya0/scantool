@@ -16,14 +16,14 @@
                 <form method="POST" action="{{ url_for('main.login_route') }}" novalidate>
                     {{ form.hidden_tag() }}
 
-                    <!-- Email Field -->
+                    <!-- Username or email field -->
                     <div class="mb-3">
-                        {{ form.email.label(class="form-label") }}
+                        {{ form.identifier.label(class="form-label") }}
                         <div class="input-group">
-                            <span class="input-group-text"><i class="bi bi-envelope-fill"></i></span>
-                            {{ form.email(class="form-control" + (" is-invalid" if form.email.errors else ""), autocomplete="email", placeholder="you@example.com") }}
+                            <span class="input-group-text"><i class="bi bi-person-vcard-fill"></i></span>
+                            {{ form.identifier(class="form-control" + (" is-invalid" if form.identifier.errors else ""), autocomplete="username", placeholder="username or name@example.com") }}
                         </div>
-                        {% for error in form.email.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
+                        {% for error in form.identifier.errors %}<div class="invalid-feedback d-block">{{ error }}</div>{% endfor %}
                     </div>
 
                     <!--  Password Field - Re-added the missing input field -->

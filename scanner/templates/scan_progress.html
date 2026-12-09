@@ -54,6 +54,7 @@
 {% block content %}
 <div class="row g-0" id="scan-progress-page"
      data-scan-id="{{ scan_id }}"
+     data-initial-status="{{ initial_status or 'queued' }}"
      data-status-url="{{ url_for('main.scan_status_route', scan_id=scan_id) }}">
 
     <!-- المنطقة الرئيسية (اليسرى) -->
@@ -91,11 +92,8 @@
                     <div class="terminal-dot dot-green"></div>
                     <small class="ms-2 text-muted fw-bold">SCANNER_LOGS</small>
                 </div>
-                <div id="log-terminal" class="log-terminal">
-                    <div class="log-line">
-                        <span class="timestamp">[{{ datetime.now().strftime('%H:%M:%S') }}]</span>
-                        <span class="text-info">System: Kernel ready. Awaiting data...</span>
-                    </div>
+                <div id="log-terminal" class="log-terminal" aria-live="polite">
+                    <div class="log-line text-info">Waiting for the scan worker to claim this job...</div>
                 </div>
             </div>
         </div>
@@ -111,9 +109,7 @@
             <div class="vstack gap-4">
                 <div class="status-item">
                     <label class="text-muted small fw-bold d-block mb-1">CURRENT STATUS</label>
-                    <div id="scan-status" class="h5 fw-bold text-success">
-                        <span class="pulsing-indicator me-2"></span>RUNNING
-                    </div>
+                    <div id="scan-status" class="h5 fw-bold text-info">{{ (initial_status or 'queued')|upper }}</div>
                 </div>
 
                 <div class="status-item">
@@ -186,5 +182,5 @@
 {% endblock %}
 
 {% block page_scripts %}
-    <script src="{{ url_for('static', filename='js/scan_progress.js') }}" nonce="{{ g.csp_nonce }}"></script>
+    <script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-2" nonce="{{ g.csp_nonce }}"></script>
 {% endblock %}
