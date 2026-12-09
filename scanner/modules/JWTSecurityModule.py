@@ -152,7 +152,7 @@ class JWTSecurityModule(ScannerModule):
         # 2) alg=none — إرسال رمز بلا توقيع ومقارنة الحالة بخط الأساس
         # Local signature analysis above remains available without network access.
         if alg.lower() != 'none':
-            if not is_critical_route_active_test_allowed(source_url, self.context.options):
+            if not is_critical_route_active_test_allowed(source_url, getattr(self.context, "options", {})):
                 return
             baseline = self.context.make_request('get', source_url)
             baseline_status = baseline.status_code if got_response(baseline) else None
