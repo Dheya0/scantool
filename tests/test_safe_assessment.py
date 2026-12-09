@@ -410,3 +410,35 @@ def test_safe_query_operation_body_remains_permitted():
     )
     assert allowed is True
     assert reason == "adaptive_read_only_probe"
+
+
+@pytest.mark.parametrize("document", [
+    "mutation DeleteUser { deleteUser(id: \"fixture\") { id } }",
+    "subscription WatchPayments { payments { id } }",
+])
+def test_safe_graphql_policy_rejects_mutation_and_subscription_documents(document):
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/graphql",
+        {"json": {"query": document}},
+        assessment_read_only=True,
+    )
+    assert allowed is False
+    assert reason == "stateful_operation_parameter_not_probeable"
+
+
+def test_safe_graphql_policy_allows_read_query_with_write_word_in_string_or_comment():
+    document = '''
+        # mutation DeleteUser { this is only a comment }
+        query FindText {
+            search(query: "the word mutation is ordinary text") { id }
+        }
+    '''
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/graphql",
+        {"json": {"query": document}},
+        assessment_read_only=True,
+    )
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
