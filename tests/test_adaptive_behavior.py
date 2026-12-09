@@ -643,7 +643,7 @@ def test_partial_probe_failures_are_not_persisted_as_clean_task_results():
 
     ledger = context.shared["adaptive_task_execution_ledger"]
     assert len(ledger) == 1
-    assert ledger[0]["result_state"] == "inconclusive"
+    assert ledger[0]["result_state"] == "partially_assessed"
     assert ledger[0]["tested_points"] == 1
     assert ledger[0]["requests_sent"] >= 3
     assert context.shared["adaptive_behavior_summary"]["adaptive_tasks_clean"] == 0
