@@ -329,6 +329,10 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     context = context if isinstance(context, dict) else {}
     origin, _target_host, allowed_hosts = _scope_hosts(target_url, options or {})
     allowed_ports = _scope_ports(target_url, options or {})
+    scope_fingerprint = _hash({
+        "hosts": sorted(allowed_hosts),
+        "ports": sorted(allowed_ports),
+    })
 
     def safe_url(url):
         return sanitise_url(url, target_url, allowed_hosts, allowed_ports)
@@ -1610,6 +1614,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     return {
         "version": _GRAPH_VERSION,
         "origin": origin,
+        "scope_fingerprint": scope_fingerprint,
         "fingerprint": graph_fingerprint,
         "observation_fingerprint": observation_fingerprint,
         "full_fingerprint": full_graph_fingerprint,
