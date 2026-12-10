@@ -19,6 +19,40 @@
     .severity-low { border-right: 5px solid #00ccff !important; }
     .severity-info { border-right: 5px solid #999999 !important; }
     .badge-tech { background: rgba(13, 110, 253, 0.1); color: #0d6efd; border: 1px solid rgba(13, 110, 253, 0.2); }
+
+    .severity-breakdown { min-height: 200px; }
+    .severity-breakdown-row { display:grid; grid-template-columns:86px minmax(80px,1fr) 34px; align-items:center; gap:12px; margin:12px 0; font-size:12px; }
+    .severity-breakdown-track { display:block; height:9px; overflow:hidden; border-radius:99px; background:var(--es-inset,#0b1627); }
+    .severity-breakdown-track > span { display:block; height:100%; border-radius:inherit; }
+    .finding-list { display:grid; gap:12px; }
+    .finding-detail { overflow:hidden; border:1px solid var(--es-line,rgba(166,187,222,.14)); border-inline-start:4px solid var(--es-primary,#7188ff); border-radius:14px; background:var(--es-surface,#121e31); }
+    .finding-detail.severity-critical { border-inline-start-color:#ed777d; }
+    .finding-detail.severity-high { border-inline-start-color:#e8b65b; }
+    .finding-detail.severity-medium { border-inline-start-color:#7188ff; }
+    .finding-detail.severity-low { border-inline-start-color:#4dc9b0; }
+    .finding-summary { display:flex; align-items:center; gap:14px; min-height:66px; padding:14px 17px; cursor:pointer; list-style:none; }
+    .finding-summary::-webkit-details-marker { display:none; }
+    .finding-severity { min-width:82px; text-align:center; }
+    .finding-name { flex:1; min-width:0; color:var(--es-text,#eaf0fb); font-size:14px; font-weight:750; overflow-wrap:anywhere; }
+    .finding-toggle { display:grid; width:30px; height:30px; place-items:center; border:1px solid var(--es-line,rgba(166,187,222,.14)); border-radius:9px; color:var(--es-muted,#9aaac2); transition:transform .18s ease; }
+    .finding-detail[open] .finding-toggle { transform:rotate(180deg); }
+    .finding-summary:hover { background:rgba(113,136,255,.055); }
+    .finding-content { padding:17px; border-top:1px solid var(--es-line,rgba(166,187,222,.14)); text-align:start; }
+    .finding-info-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    .finding-info-block { padding:14px; border:1px solid var(--es-line,rgba(166,187,222,.14)); border-radius:11px; background:var(--es-surface-raised,#18273d); }
+    .finding-info-block h4,.finding-section-title { margin:0 0 8px; color:var(--es-primary,#7188ff); font-size:12px; font-weight:800; }
+    .finding-info-block p { margin:0; color:var(--es-text,#eaf0fb); font-size:12px; line-height:1.85; white-space:pre-line; }
+    .finding-remediation { border-inline-start:3px solid var(--es-success,#54c89a); }
+    .finding-meta { display:flex; flex-wrap:wrap; align-items:center; gap:12px; color:var(--es-muted,#9aaac2); font-size:11px; }
+    .report-coverage-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+    .report-coverage-item { padding:14px; border:1px solid var(--es-line,rgba(166,187,222,.14)); border-radius:12px; background:var(--es-surface,#121e31); }
+    .report-coverage-item small { display:block; color:var(--es-muted,#9aaac2); font-size:10px; }
+    .report-coverage-item strong { display:block; margin-top:5px; color:var(--es-text,#eaf0fb); font:700 19px 'Fira Code',monospace; }
+    .report-coverage-details { border:1px solid var(--es-line,rgba(166,187,222,.14)); border-radius:12px; background:var(--es-surface,#121e31); }
+    .report-coverage-details summary { padding:13px 15px; cursor:pointer; color:var(--es-text,#eaf0fb); font-size:12px; font-weight:750; }
+    .report-coverage-detail-body { padding:0 15px 15px; }
+    .report-coverage-detail-body p { margin:6px 0; color:var(--es-muted,#9aaac2); font-size:11px; }
+    @media(max-width:768px) { .report-coverage-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.finding-info-grid{grid-template-columns:1fr}.finding-summary{gap:8px;padding:12px}.finding-name{font-size:12px}.severity-breakdown-row{grid-template-columns:72px minmax(55px,1fr) 26px} }
 </style>
 {% endblock %}
 
@@ -124,12 +158,80 @@
                 </div>
             </div>
 
-            <!-- رسم بياني -->
-            <div class="stat-card mt-3 py-3" style="height: 200px;">
-                <canvas id="vulnChart"></canvas>
+            {% set severity_total = chart_data.critical + chart_data.high + chart_data.medium + chart_data.low + chart_data.info %}
+            <div class="stat-card mt-3 py-3 severity-breakdown" aria-label="توزيع النتائج حسب الخطورة">
+                <div class="d-flex align-items-center justify-content-between mb-3"><strong>توزيع النتائج</strong><span class="small text-secondary">{{ severity_total }} نتيجة</span></div>
+                {% for severity_label, severity_count, severity_color in [
+                    ('حرجة', chart_data.critical, '#ed777d'), ('عالية', chart_data.high, '#e8b65b'),
+                    ('متوسطة', chart_data.medium, '#7188ff'), ('منخفضة', chart_data.low, '#4dc9b0'),
+                    ('معلوماتية', chart_data.info, '#8492a6')
+                ] %}
+                <div class="severity-breakdown-row"><span>{{ severity_label }}</span><span class="severity-breakdown-track"><span style="width: {{ ((severity_count / severity_total * 100)|round(1)) if severity_total else 0 }}%; background: {{ severity_color }}"></span></span><strong>{{ severity_count }}</strong></div>
+                {% endfor %}
+                {% if not severity_total %}<p class="small text-secondary mb-0 mt-2">لا توجد نتائج مصنفة في هذه الجلسة.</p>{% endif %}
             </div>
         </div>
     </div>
+
+    <section class="card recon-card mb-4 text-start" aria-labelledby="report-coverage-heading">
+        <div class="card-header d-flex align-items-center justify-content-between gap-2">
+            <strong id="report-coverage-heading"><i class="bi bi-radar me-2 text-primary"></i>نطاق الاكتشاف الفعلي</strong>
+            <span class="small text-secondary">بيانات الجلسة المحفوظة</span>
+        </div>
+        <div class="card-body">
+            <div class="report-coverage-grid">
+                <div class="report-coverage-item"><small>صفحات وروابط مكتشفة</small><strong>{{ report_coverage.pages }}</strong></div>
+                <div class="report-coverage-item"><small>نماذج إدخال</small><strong>{{ report_coverage.forms }}</strong></div>
+                <div class="report-coverage-item"><small>مسارات مرشحة</small><strong>{{ report_coverage.interesting_paths }}</strong></div>
+                <div class="report-coverage-item"><small>ملفات ثابتة</small><strong>{{ report_coverage.static_assets }}</strong></div>
+                <div class="report-coverage-item"><small>واجهات API مكتشفة</small><strong>{{ report_coverage.api_endpoints + report_coverage.javascript_endpoints }}</strong></div>
+                <div class="report-coverage-item"><small>تقنيات محددة</small><strong>{{ report_coverage.technologies }}</strong></div>
+                <div class="report-coverage-item"><small>رصد شبكي من المتصفح</small><strong>{{ report_coverage.network_observations }}</strong></div>
+                <div class="report-coverage-item"><small>عقود API / مخططات GraphQL</small><strong>{{ report_coverage.api_contracts + report_coverage.graphql_schemas }}</strong></div>
+            </div>
+            <details class="report-coverage-details mt-3">
+                <summary>تفاصيل التنفيذ والتغطية</summary>
+                <div class="report-coverage-detail-body">
+                    <p>الطلبات المرسلة: <strong>{{ report_metrics.requests_made if report_metrics.requests_made is not none else 'غير متاح' }}</strong></p>
+                    <p>مدة التنفيذ: <strong>{{ report_metrics.duration or 'غير متاحة' }}</strong></p>
+                    <p>الوحدات المكتملة: <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else 'غير متاح' }}</strong> من <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else 'غير متاح' }}</strong></p>
+                    <p>الوحدات المتعثرة: <strong>{{ report_metrics.modules_failed if report_metrics.modules_failed is not none else 'غير متاح' }}</strong></p>
+                    <p>الوحدات المتجاوزة بالسياسة: <strong>{{ report_metrics.modules_skipped if report_metrics.modules_skipped is not none else 'غير متاح' }}</strong></p>
+                    <p>الوحدات التي لم تبدأ: <strong>{{ report_metrics.modules_unstarted if report_metrics.modules_unstarted is not none else 'غير متاح' }}</strong></p>
+                    <p>ملفات Source Map: <strong>{{ report_coverage.source_maps }}</strong> · تدفقات المتصفح: <strong>{{ report_coverage.browser_flows }}</strong></p>
+                    <p>هذه الأعداد تصف عناصر جُمعت أثناء الفحص، ولا تعني أن كل عنصر خضع لاختبار أمني نشط.</p>
+                    {% for title, key in [('الصفحات المكتشفة', 'pages'), ('المسارات المثيرة للاهتمام', 'interesting_paths'), ('واجهات API', 'api_endpoints'), ('الأصول الثابتة CSS / JS', 'static_assets')] %}
+                    <details class="report-coverage-details mt-2">
+                        <summary>{{ title }} · {{ report_surface[key]|length }}</summary>
+                        <div class="report-coverage-detail-body">
+                            {% if report_surface[key] %}
+                                <ul class="mb-0">{% for item in report_surface[key] %}<li><code dir="ltr">{{ item }}</code></li>{% endfor %}</ul>
+                            {% else %}
+                                <p>لم تُجمع عناصر من هذا النوع في هذه الجلسة.</p>
+                            {% endif %}
+                        </div>
+                    </details>
+                    {% endfor %}
+                    <details class="report-coverage-details mt-2">
+                        <summary>نماذج الإدخال · {{ report_surface.forms|length }}</summary>
+                        <div class="report-coverage-detail-body">
+                            {% if report_surface.forms %}
+                                <ul class="mb-0">{% for form in report_surface.forms %}<li><code dir="ltr">{{ form.method }} {{ form.path }}</code> · {{ form.field_count }} حقل</li>{% endfor %}</ul>
+                            {% else %}<p>لم تُكتشف نماذج إدخال في الصفحات التي زارها الزاحف.</p>{% endif %}
+                        </div>
+                    </details>
+                    <details class="report-coverage-details mt-2">
+                        <summary>التقنيات المكتشفة · {{ report_surface.technologies|length }}</summary>
+                        <div class="report-coverage-detail-body">
+                            {% if report_surface.technologies %}
+                                <p>{{ report_surface.technologies|join(' · ') }}</p>
+                            {% else %}<p>لم تُسجل تقنيات محددة في هذه الجلسة.</p>{% endif %}
+                        </div>
+                    </details>
+                </div>
+            </details>
+        </div>
+    </section>
 
     <!-- ======================= قسم الاستطلاع (آمن) ======================= -->
     <div class="row g-4 mb-5 text-start">
@@ -213,103 +315,68 @@
     </div>
     {% endif %}
 
-    <!-- ======================= قائمة الثغرات التفصيلية ======================= -->
-    <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>النتائج الفنية التفصيلية</h3>
-
-    <div class="accordion vulnerability-accordion border-0 shadow-sm" id="findingsAccordion">
+    <!-- Native disclosure controls remain operable without Bootstrap's collapse script. -->
+    <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>النتائج الفنية التفصيلية <span class="small text-secondary">({{ results.vulnerabilities|length }})</span></h3>
+    <div class="finding-list" id="findings-list">
         {% if results.vulnerabilities %}
             {% for vuln in results.vulnerabilities %}
             {% set sev_class = (severity_map or {}).get(vuln.severity|lower, 'secondary') %}
-            <div class="accordion-item mb-3 rounded-3 overflow-hidden border-0 shadow-sm">
-                <h2 class="accordion-header">
-                    <button class="accordion-button collapsed py-3 severity-{{ vuln.severity|lower }}" type="button" data-bs-toggle="collapse" data-bs-target="#collapse-{{ loop.index }}">
-                        <span class="badge bg-{{ sev_class }} me-3 px-3 py-2" style="min-width: 80px;">{{ vuln.severity }}</span>
-                        <span class="fw-bold text-white fs-5">{{ vuln.name }}</span>
-                    </button>
-                </h2>
-                <div id="collapse-{{ loop.index }}" class="accordion-collapse collapse" data-bs-parent="#findingsAccordion">
-                    <div class="accordion-body bg-dark text-start">
-                        <ul class="nav nav-pills mb-3 gap-2" role="tablist">
-                            <li class="nav-item"><button class="nav-link active btn-sm" data-bs-toggle="tab" data-bs-target="#desc-{{ loop.index }}">الوصف والأثر</button></li>
-                            <li class="nav-item"><button class="nav-link btn-sm" data-bs-toggle="tab" data-bs-target="#remedy-{{ loop.index }}">خطوات الإصلاح</button></li>
-                            {% if vuln.threat_intelligence %}<li class="nav-item"><button class="nav-link btn-sm btn-outline-danger text-danger border-danger" data-bs-toggle="tab" data-bs-target="#intel-{{ loop.index }}">Threat Intel</button></li>{% endif %}
-                        </ul>
-
-                        <div class="tab-content p-3 border border-secondary border-opacity-25 rounded bg-black bg-opacity-25">
-                            <div class="tab-pane fade show active" id="desc-{{ loop.index }}"><p>{{ vuln.description_translated or vuln.description }}</p></div>
-                            <div class="tab-pane fade" id="remedy-{{ loop.index }}"><p class="text-success">{{ vuln.remediation_translated or vuln.remediation }}</p></div>
-                            {% if vuln.threat_intelligence %}
-                            <div class="tab-pane fade" id="intel-{{ loop.index }}">
-                                {% for intel in vuln.threat_intelligence %}
-                                <div class="p-2 mb-2 rounded bg-opacity-10 {{ 'bg-danger border border-danger' if intel.is_active else 'bg-info border border-info' }}">
-                                    <div class="fw-bold small">{{ intel.provider }}</div>
-                                    <div class="small">{{ intel.summary }}</div>
-                                </div>
-                                {% endfor %}
-                            </div>
-                            {% endif %}
+            <details class="finding-detail severity-{{ vuln.severity|lower }}" id="finding-{{ loop.index }}">
+                <summary class="finding-summary">
+                    <span class="badge bg-{{ sev_class }} finding-severity">{{ vuln.severity }}</span>
+                    <span class="finding-name">{{ vuln.name }}</span>
+                    <span class="finding-toggle" aria-hidden="true"><i class="bi bi-chevron-down"></i></span>
+                </summary>
+                <div class="finding-content">
+                    <div class="finding-info-grid">
+                        <section class="finding-info-block"><h4>الوصف والأثر</h4><p>{{ vuln.description_translated or vuln.description }}</p></section>
+                        <section class="finding-info-block finding-remediation"><h4>خطوات الإصلاح</h4><p>{{ vuln.remediation_translated or vuln.remediation }}</p></section>
+                    </div>
+                    {% if vuln.threat_intelligence %}
+                    <section class="finding-info-block mt-3">
+                        <h4>معلومات استخبارات التهديدات</h4>
+                        {% for intel in vuln.threat_intelligence %}
+                        <div class="p-2 mb-2 rounded bg-opacity-10 {{ 'bg-danger border border-danger' if intel.is_active else 'bg-info border border-info' }}">
+                            <div class="fw-bold small">{{ intel.provider }}</div><div class="small">{{ intel.summary }}</div>
                         </div>
-
-                        <h6 class="fw-bold mt-4 mb-2 text-primary"><i class="bi bi-terminal me-2"></i>الأدلة التقنية (PoC)</h6>
+                        {% endfor %}
+                    </section>
+                    {% endif %}
+                    <section class="mt-3">
+                        <h4 class="finding-section-title"><i class="bi bi-terminal me-2"></i>الأدلة التقنية</h4>
                         <div class="evidence-box">
-                            {% for key, value in vuln.evidence.items() %}
-                                <div><span class="text-info opacity-75">{{ key }}:</span> <span class="text-white ms-2">{{ value|string|truncate(150) }}</span></div>
-                            {% endfor %}
+                            {% if vuln.evidence %}
+                                {% for key, value in vuln.evidence.items() %}<div><span class="text-info opacity-75">{{ key }}:</span> <span class="text-white ms-2">{{ value|string|truncate(240) }}</span></div>{% endfor %}
+                            {% else %}<span class="text-secondary">لم تُرفق أدلة تقنية لهذه النتيجة.</span>{% endif %}
                         </div>
-
-                        <div class="mt-4 small text-muted">
-                            اكتُشفت في: {{ vuln.detected_at|datetime if vuln.detected_at else 'غير معروف' }}
-                            {% if vuln.cwe %} | <span class="badge bg-secondary">{{ vuln.cwe }}</span>{% endif %}
-                        </div>
+                    </section>
+                    <div class="finding-meta mt-3">
+                        {% if vuln.detected_at %}<span>تاريخ الاكتشاف: {{ vuln.detected_at|datetime }}</span>{% endif %}
+                        {% if vuln.cwe %}<span class="badge bg-secondary">{{ vuln.cwe }}</span>{% endif %}
+                        {% if vuln.confidence is defined and vuln.confidence is not none %}<span>الثقة: {{ vuln.confidence }}</span>{% endif %}
                     </div>
                 </div>
-            </div>
+            </details>
             {% endfor %}
         {% else %}
-             <div class="card p-5 text-center bg-dark border-secondary report-empty-state">
-                 {% if report_status == 'completed' %}
-                     <i class="bi bi-shield-check"></i>
-                     <h2 class="fw-bold">لم تُرصد ثغرات ضمن الاختبارات المنفذة</h2>
-                     <p>هذه النتيجة تخص النطاق والمدخلات والوحدات التي نُفذت فقط؛ هذا لا يثبت خلو التطبيق بالكامل. قد توجد ثغرات لم تغطها هذه الجلسة، لذلك راجع تغطية الفحص وفجواته قبل اعتبار التطبيق آمنًا.</p>
-                 {% elif report_status == 'aborted' %}
-                     <i class="bi bi-pause-circle"></i>
-                     <h2 class="fw-bold">أُوقف الفحص قبل اكتماله</h2>
-                     <p>لا توجد نتائج مؤكدة محفوظة حتى الآن. أعد الفحص لاستكمال التقييم بعد مراجعة سبب الإيقاف.</p>
-                 {% else %}
-                     <i class="bi bi-exclamation-triangle"></i>
-                     <h2 class="fw-bold">لا تتوفر نتائج مكتملة</h2>
-                     <p>انتهت المهمة بخطأ أو تعذر تحميل تقريرها بالكامل. لا يمكن استنتاج سلامة التطبيق من هذه الجلسة.</p>
-                 {% endif %}
-             </div>
+            <div class="card p-5 text-center bg-dark border-secondary report-empty-state">
+                {% if report_status == 'completed' %}
+                    <i class="bi bi-shield-check"></i>
+                    <h2 class="fw-bold">لم تُرصد ثغرات ضمن الاختبارات المنفذة</h2>
+                    <p>هذه النتيجة تخص النطاق والمدخلات والوحدات التي نُفذت فقط؛ هذا لا يثبت خلو التطبيق بالكامل. قد توجد ثغرات لم تغطها هذه الجلسة، لذلك راجع تغطية الفحص وفجواته قبل اعتبار التطبيق آمنًا.</p>
+                {% elif report_status == 'aborted' %}
+                    <i class="bi bi-pause-circle"></i>
+                    <h2 class="fw-bold">أُوقف الفحص قبل اكتماله</h2>
+                    <p>لا توجد نتائج مؤكدة محفوظة حتى الآن. أعد الفحص لاستكمال التقييم بعد مراجعة سبب الإيقاف.</p>
+                {% else %}
+                    <i class="bi bi-exclamation-triangle"></i>
+                    <h2 class="fw-bold">لا تتوفر نتائج مكتملة</h2>
+                    <p>انتهت المهمة بخطأ أو تعذر تحميل تقريرها بالكامل. لا يمكن استنتاج سلامة التطبيق من هذه الجلسة.</p>
+                {% endif %}
+            </div>
         {% endif %}
     </div>
-
 </div>
 {% endblock %}
 
-{% block page_scripts %}
-    <script src="https://cdn.jsdelivr.net/npm/chart.js" nonce="{{ g.csp_nonce }}"></script>
-    <script nonce="{{ g.csp_nonce }}">
-        document.addEventListener('DOMContentLoaded', function() {
-            const ctx = document.getElementById('vulnChart').getContext('2d');
-            new Chart(ctx, {
-                type: 'bar',
-                data: {
-                    labels: ['Critical', 'High', 'Medium', 'Low', 'Info'],
-                    datasets: [{
-                        data: [{{ chart_data.critical }}, {{ chart_data.high }}, {{ chart_data.medium }}, {{ chart_data.low }}, {{ chart_data.info }}],
-                        backgroundColor: ['#ff4d4d', '#ff8c00', '#ffcc00', '#00ccff', '#999999'],
-                        borderRadius: 5
-                    }]
-                },
-                options: {
-                    indexAxis: 'y',
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: { legend: { display: false } },
-                    scales: { x: { display: false }, y: { ticks: { color: '#8e94a5' } } }
-                }
-            });
-        });
-    </script>
-{% endblock %}
+{% block page_scripts %}{% endblock %}

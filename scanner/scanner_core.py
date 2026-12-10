@@ -1934,11 +1934,15 @@ class EthicalSecurityScannerV7:
                 stats["module_execution_completeness"] = coverage_report["module_execution_completeness"]
                 stats["surface_coverage_completeness"] = coverage_report["surface_coverage_completeness"]
                 stats["overall_coverage_completeness"] = coverage_report["overall_coverage_completeness"]
-                stats["modules_scheduled"] = coverage_report["counts"]["scheduled"]
-                stats["modules_partial"] = coverage_report["counts"]["partial"]
-                stats["modules_cached"] = coverage_report["counts"]["cached"]
-                stats["modules_skipped"] = coverage_report["counts"]["skipped"]
-                stats["modules_unstarted"] = coverage_report["counts"]["unstarted"]
+                module_counts = coverage_report["counts"]
+                stats["modules_scheduled"] = module_counts["scheduled"]
+                stats["modules_total"] = module_counts["scheduled"]
+                stats["modules_completed"] = module_counts["completed"]
+                stats["modules_failed"] = module_counts["failed"] + module_counts["timed_out"]
+                stats["modules_partial"] = module_counts["partial"]
+                stats["modules_cached"] = module_counts["cached"]
+                stats["modules_skipped"] = module_counts["skipped"]
+                stats["modules_unstarted"] = module_counts["unstarted"]
         except Exception:
             self.logger.exception("Unable to build module execution coverage report.")
 
@@ -1989,7 +1993,7 @@ class EthicalSecurityScannerV7:
 
             # تنظيف البيانات
             ctx = self.results.get('context', {})
-            for key in ['urls_found', 'interesting_paths', 'js_endpoints', 'apis_found']:
+            for key in ['urls_found', 'interesting_paths', 'js_endpoints', 'apis_found', 'asset_references']:
                 if key in ctx and isinstance(ctx[key], set):
                     ctx[key] = list(ctx[key])
 

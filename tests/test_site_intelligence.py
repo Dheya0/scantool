@@ -1250,3 +1250,34 @@ def test_site_map_profile_exposes_only_owned_sanitized_adaptive_plan(tmp_path):
         assert plan["tasks"][0]["execution_performed"] is False
         assert "untrusted_extra" not in repr(plan)
         assert denied is None
+
+
+
+def test_graph_maps_crawler_static_resources_separately_from_routes():
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {
+            "context": {
+                "urls_found": {"https://app.example.test/", "https://app.example.test/products"},
+                "interesting_paths": [], "js_endpoints": set(), "apis_found": set(),
+                "asset_references": {
+                    "https://app.example.test/css/custom.css",
+                    "https://app.example.test/js/runtime.js",
+                },
+            },
+            "vulnerabilities": [],
+        },
+    )
+    routes = [node for node in graph["nodes"] if node["type"] == "route"]
+    assets = [node for node in graph["nodes"] if node["type"] == "static_asset"]
+    assert {node["locator"] for node in routes} == {
+        "https://app.example.test/", "https://app.example.test/products"
+    }
+    assert {node["locator"] for node in assets} == {
+        "https://app.example.test/css/custom.css", "https://app.example.test/js/runtime.js"
+    }
+    assert all(node["attributes"].get("method") == "GET" for node in routes)
+    assert graph["summary"]["static_assets"] == 2
+    asset_keys = {node["key"] for node in assets}
+    assert all(edge["type"] == "serves_asset" for edge in graph["edges"] if edge["target_key"] in asset_keys)

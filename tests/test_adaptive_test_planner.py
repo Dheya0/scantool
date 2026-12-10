@@ -235,7 +235,7 @@ def test_plan_is_deterministic_and_module_priorities_only_reference_known_candid
     assert all(task["execution_performed"] is False for task in first["tasks"])
 
 
-def test_unknown_http_method_is_not_treated_as_a_read_only_candidate():
+def test_unknown_http_method_generic_surface_review_stays_passive_without_prompting_operator():
     endpoint = _node(
         "unknown-method-endpoint",
         "api_endpoint",
@@ -249,9 +249,10 @@ def test_unknown_http_method_is_not_treated_as_a_read_only_candidate():
     task = plan["tasks"][0]
 
     assert task["method"] is None
-    assert task["decision"] == "requires_operator_approval"
-    assert task["approval_required"] is True
-    assert any("HTTP method is unknown" in item for item in task["approval_reasons"])
+    assert task["decision"] == "passive_review"
+    assert task["approval_required"] is False
+    assert any("passive inventory only" in item for item in task["reasons"])
+    assert not task["approval_reasons"]
 
 
 def test_approval_required_tasks_do_not_prioritize_active_modules():
@@ -370,3 +371,18 @@ def test_new_input_field_evidence_requeues_same_unchanged_endpoint_task():
     assert changed_task["memory"]["same_evidence_fingerprint"] is False
     assert changed_task["decision"] == "read_only_candidate"
 
+
+
+
+def test_unknown_method_still_requires_operator_review_when_route_is_high_risk():
+    endpoint = _node(
+        "unknown-critical-endpoint", "api_endpoint",
+        "https://app.example.test/api/admin/transfer", "Unknown critical endpoint",
+        route_risk="critical", route_risk_categories=["financial_and_payment"],
+        operator_review_required=True, in_scope=True,
+    )
+    plan = build_adaptive_test_plan(_graph([endpoint], []))
+    task = next(item for item in plan["tasks"] if item["family"] == "endpoint_surface_review")
+    assert task["decision"] == "requires_operator_approval"
+    assert task["approval_required"] is True
+    assert any("high-risk or critical" in item for item in task["approval_reasons"])

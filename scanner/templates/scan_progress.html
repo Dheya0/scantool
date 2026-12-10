@@ -84,6 +84,8 @@
          data-scan-id="{{ scan_id }}"
          data-initial-status="{{ initial_status or 'queued' }}"
          data-status-url="{{ url_for('main.scan_status_route', scan_id=scan_id) }}"
+         data-results-url="{{ url_for('main.results_route', scan_id=scan_id) }}"
+         data-login-url="{{ url_for('main.login_route') }}"
          data-abort-url="{{ url_for('main.abort_scan_route', scan_id=scan_id) }}"
          aria-labelledby="scan-page-title">
     <p class="visually-hidden" id="oast-status-note">خدمات OAST اختيارية؛ لا تُعرض هنا حالة اتصال غير متحقق منها.</p>
@@ -197,5 +199,5 @@
         }
     }, 12000);
 </script>
-<script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261210-progress3" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261210-progress4" nonce="{{ g.csp_nonce }}"></script>
 {% endblock %}

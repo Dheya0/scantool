@@ -72,23 +72,71 @@
 
     function assignPositions(nodes) {
         const layers = Array.from({ length: columnX.length }, () => []);
+        const layerByKey = new Map();
         nodes.forEach(node => {
             const requestedLayer = node.attributes && Number.isInteger(node.attributes.layout_layer)
                 ? node.attributes.layout_layer : null;
             const layer = node.type === "cluster"
                 ? requestedLayer
                 : (columns[node.type] ?? 2);
-            if (layer !== null && layers[layer]) layers[layer].push(node);
+            if (layer !== null && layers[layer]) {
+                layers[layer].push(node);
+                layerByKey.set(node.key, layer);
+            }
         });
 
-        // Keep the overview readable even for very large applications. Extra
-        // assets are represented by an aggregate node; searching/filtering
-        // narrows the view without deleting anything from the stored graph.
+        // Order each layer by its upstream relationships rather than by label
+        // alone. This makes routes from the same host/group sit together.
+        const predecessors = new Map();
+        allEdges.forEach(edge => {
+            if (!predecessors.has(edge.target_key)) predecessors.set(edge.target_key, []);
+            predecessors.get(edge.target_key).push(edge.source_key);
+        });
+        const rankByKey = new Map();
+        layers.forEach(layer => {
+            layer.sort((a, b) => String(a.label).localeCompare(String(b.label)));
+            layer.forEach((node, index) => rankByKey.set(node.key, (index + 1) / (layer.length + 1)));
+        });
+        for (let pass = 0; pass < 3; pass += 1) {
+            for (let layerIndex = 1; layerIndex < layers.length; layerIndex += 1) {
+                const current = layers[layerIndex];
+                const barycenter = node => {
+                    const ranks = (predecessors.get(node.key) || [])
+                        .map(key => rankByKey.get(key))
+                        .filter(value => Number.isFinite(value));
+                    if (!ranks.length) return null;
+                    return ranks.reduce((sum, value) => sum + value, 0) / ranks.length;
+                };
+                current.sort((a, b) => {
+                    const rankA = barycenter(a);
+                    const rankB = barycenter(b);
+                    if (rankA !== null && rankB !== null && Math.abs(rankA - rankB) > 0.0001) {
+                        return rankA - rankB;
+                    }
+                    if (rankA !== null && rankB === null) return -1;
+                    if (rankA === null && rankB !== null) return 1;
+                    return String(a.label).localeCompare(String(b.label));
+                });
+                current.forEach((node, index) => {
+                    rankByKey.set(node.key, (index + 1) / (current.length + 1));
+                });
+            }
+        }
+
+        // Preserve a readable overview without severing the relationships of
+        // the omitted nodes. Hidden items are grouped by type and every edge
+        // is redirected to the corresponding cluster node for this view only.
         const maxNodesPerLayer = 18;
         const layoutNodes = [];
+        const hiddenToCluster = new Map();
         let hiddenCount = 0;
+        const typeLabels = {
+            route: "مسارات", api_endpoint: "واجهات API", static_asset: "أصول ثابتة",
+            form: "نماذج", technology: "تقنيات", protocol: "بروتوكولات",
+            workflow: "مسارات عمل", api_operation: "عمليات API", api_field: "حقول API",
+            rpc_endpoint: "نقاط RPC", rpc_method: "طرق RPC", finding: "نتائج"
+        };
         layers.forEach((layer, index) => {
-            layer.sort((a, b) => String(a.label).localeCompare(String(b.label)));
             if (layer.length <= maxNodesPerLayer) {
                 layoutNodes.push(...layer);
                 return;
@@ -97,43 +145,58 @@
             const hidden = layer.slice(maxNodesPerLayer);
             layoutNodes.push(...visible);
             hiddenCount += hidden.length;
-            layoutNodes.push({
-                id: `cluster-${index}`,
-                key: `__site_map_cluster_${index}`,
-                type: "cluster",
-                label: `+${hidden.length} المزيد`,
-                locator: "",
-                attributes: {
-                    layout_layer: index,
-                    cluster_count: hidden.length,
-                    hidden_labels: hidden.slice(0, 80).map(item => ({
-                        type: item.type,
-                        label: item.label,
-                        locator: item.locator
-                    }))
-                }
+            const grouped = new Map();
+            hidden.forEach(node => {
+                const type = node.type || "other";
+                if (!grouped.has(type)) grouped.set(type, []);
+                grouped.get(type).push(node);
+            });
+            grouped.forEach((items, type) => {
+                const clusterKey = `__site_map_cluster_${index}_${type}`;
+                items.forEach(item => hiddenToCluster.set(item.key, clusterKey));
+                layoutNodes.push({
+                    id: clusterKey,
+                    key: clusterKey,
+                    type: "cluster",
+                    label: `+${items.length} ${typeLabels[type] || type}`,
+                    locator: "",
+                    attributes: {
+                        layout_layer: index,
+                        cluster_count: items.length,
+                        hidden_labels: items.slice(0, 120).map(item => ({
+                            key: item.key,
+                            type: item.type,
+                            label: item.label,
+                            locator: item.locator
+                        }))
+                    }
+                });
             });
         });
 
         let maxCount = 1;
-        layers.forEach(layer => { maxCount = Math.max(maxCount, Math.min(layer.length, maxNodesPerLayer + 1)); });
-        const height = Math.max(620, maxCount * 48 + 100);
+        layers.forEach((layer, index) => {
+            const visibleCount = layoutNodes.filter(node =>
+                node.type === "cluster"
+                    ? node.attributes.layout_layer === index
+                    : layerByKey.get(node.key) === index
+            ).length;
+            maxCount = Math.max(maxCount, visibleCount);
+        });
+        const height = Math.max(620, maxCount * 58 + 110);
         const positions = new Map();
         layers.forEach((layer, index) => {
             const visibleLayer = layoutNodes.filter(node =>
                 node.type === "cluster"
                     ? node.attributes.layout_layer === index
-                    : (columns[node.type] ?? 2) === index
+                    : layerByKey.get(node.key) === index
             );
             const spacing = height / (visibleLayer.length + 1);
             visibleLayer.forEach((node, itemIndex) => {
-                positions.set(node.key, {
-                    x: columnX[index],
-                    y: spacing * (itemIndex + 1)
-                });
+                positions.set(node.key, { x: columnX[index], y: spacing * (itemIndex + 1) });
             });
         });
-        return { positions, height, layoutNodes, hiddenCount };
+        return { positions, height, layoutNodes, hiddenCount, hiddenToCluster };
     }
 
     function resetTransform() {
@@ -149,6 +212,36 @@
     }
 
     function renderDetails(node) {
+        if (node && node.type === "cluster") {
+        if (node.type === "cluster") {
+            details.replaceChildren();
+            const heading = document.createElement("strong");
+            heading.textContent = node.label || "عناصر مجمّعة";
+            const note = document.createElement("p");
+            note.className = "small text-secondary mt-2";
+            note.textContent = "هذه العناصر جُمعت لتبسيط الرسم. اختر عنصرًا لعرضه داخل الخريطة وعلاقاته الفعلية.";
+            const list = document.createElement("div");
+            list.className = "cluster-item-list";
+            (node.attributes?.hidden_labels || []).forEach(item => {
+                const openItem = document.createElement("button");
+                openItem.type = "button";
+                openItem.className = "btn btn-sm btn-outline-secondary text-start w-100 mb-1";
+                openItem.textContent = (item.type || "عنصر") + " · " + (item.label || item.locator || "بدون اسم");
+                openItem.addEventListener("click", () => {
+                    const original = nodeByKey.get(item.key);
+                    if (!original) return;
+                    search.value = original.label || "";
+                    typeFilter.value = "";
+                    selectedId = original.id || original.key;
+                    render();
+                    renderDetails(original);
+                });
+                list.appendChild(openItem);
+            });
+            details.replaceChildren(heading, note, list);
+            return;
+        }
+        }
         if (!node) {
             details.textContent = "اختر أي عقدة في الرسم لعرض خصائصها.";
             return;
@@ -239,13 +332,26 @@
 
     function render() {
         const nodes = currentNodes();
-        const { positions, height, layoutNodes, hiddenCount } = assignPositions(nodes);
-        const visible = new Set(
-            layoutNodes.filter(node => node.type !== "cluster").map(node => node.key)
-        );
-        const edges = allEdges.filter(edge =>
-            visible.has(edge.source_key) && visible.has(edge.target_key)
-        );
+        const { positions, height, layoutNodes, hiddenCount, hiddenToCluster } = assignPositions(nodes);
+        const visible = new Set(layoutNodes.map(node => node.key));
+        const resolveCluster = key => hiddenToCluster.get(key) || key;
+        const groupedEdges = new Map();
+        allEdges.forEach(edge => {
+            const sourceKey = resolveCluster(edge.source_key);
+            const targetKey = resolveCluster(edge.target_key);
+            if (!visible.has(sourceKey) || !visible.has(targetKey) || sourceKey === targetKey) return;
+            const edgeKey = sourceKey + "->" + targetKey;
+            if (!groupedEdges.has(edgeKey)) groupedEdges.set(edgeKey, {
+                source_key: sourceKey, target_key: targetKey, types: new Set(), count: 0
+            });
+            const grouped = groupedEdges.get(edgeKey);
+            grouped.types.add(edge.type || "relationship");
+            grouped.count += 1;
+        });
+        const edges = Array.from(groupedEdges.values()).map(edge => ({
+            ...edge,
+            type: Array.from(edge.types).slice(0, 3).join(" · ") + (edge.count > 1 ? " · ×" + edge.count : "")
+        }));
 
         svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
         svg.setAttribute("height", height);
@@ -300,7 +406,7 @@
                     + (isCluster ? " cluster" : "")
                     + (node.attributes?.route_risk === "critical" ? " critical-route" : "")
                     + (node.attributes?.route_risk === "high" ? " high-risk-route" : "")
-                    + (node.id === selectedId ? " selected" : ""),
+                    + ((node.id || node.key) === selectedId ? " selected" : ""),
                 transform: `translate(${point.x} ${point.y})`,
                 role: "button",
                 tabindex: 0,
@@ -334,7 +440,7 @@
             group.addEventListener("keydown", event => {
                 if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    selectedId = node.id;
+                    selectedId = node.id || node.key;
                     renderDetails(node);
                     render();
                 }

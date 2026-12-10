@@ -9,6 +9,8 @@ class ScanProgressManager {
 
         this.scanId = this.container.dataset.scanId || '';
         this.statusUrl = this.container.dataset.statusUrl || '';
+        this.resultsUrl = this.container.dataset.resultsUrl || '';
+        this.loginUrl = this.container.dataset.loginUrl || '';
         this.abortUrl = this.container.dataset.abortUrl || '';
         this.elements = {
             progressBar: document.getElementById('progress-bar'),
@@ -35,6 +37,8 @@ class ScanProgressManager {
         };
 
         this.pollTimer = null;
+        this.navigationProbeTimer = null;
+        this.navigationProbeInFlight = false;
         this.elapsedTimer = null;
         this.requestTimeout = null;
         this.abortController = null;
@@ -62,6 +66,7 @@ class ScanProgressManager {
         document.addEventListener('visibilitychange', this._onVisibilityChange);
         window.addEventListener('pagehide', this._onPageHide, { once: true });
         this._fetchStatus();
+        this._scheduleNavigationProbe(8000);
         this.elapsedTimer = window.setInterval(() => this._renderElapsed(), 1000);
         // A stale script cache must never leave an abandoned watchdog active.
         window.__ethicalScanProgressLoaded = true;
@@ -127,7 +132,7 @@ class ScanProgressManager {
     _setConnectionState(state) {
         if (!this.elements.connection || !this.elements.connectionText) return;
         const labels = {
-            connecting: 'جارٍ الاتصال بالخادم',
+            connecting: 'جارٍ قراءة حالة الفحص',
             connected: 'متصل · التحديث حي',
             retrying: 'إعادة الاتصال · المحاولة ' + Math.max(1, this.consecutiveFetchFailures),
             offline: 'تعذر تحديث الحالة مؤقتًا'
@@ -144,6 +149,68 @@ class ScanProgressManager {
             this.pollTimer = null;
             this._fetchStatus();
         }, effectiveDelay);
+    }
+
+    _scheduleNavigationProbe(delay = 8000) {
+        if (this.isDisposed || this.isFinished || this.navigationProbeTimer) return;
+        const effectiveDelay = document.hidden ? Math.max(delay, 15000) : delay;
+        this.navigationProbeTimer = window.setTimeout(() => {
+            this.navigationProbeTimer = null;
+            this._probeForReportRedirect();
+        }, effectiveDelay);
+    }
+
+    async _probeForReportRedirect() {
+        if (this.isDisposed || this.isFinished || this.navigationProbeInFlight) return;
+        this.navigationProbeInFlight = true;
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 10000);
+        try {
+            // The progress route performs the same DB/RQ reconciliation as a
+            // manual refresh and redirects to the report when the job is terminal.
+            const probeUrl = new URL(window.location.href);
+            probeUrl.searchParams.set('_scan_redirect_probe', String(Date.now()));
+            const response = await fetch(probeUrl.href, {
+                method: 'GET',
+                credentials: 'same-origin',
+                cache: 'no-store',
+                redirect: 'follow',
+                signal: controller.signal,
+                headers: { 'Accept': 'text/html' }
+            });
+            if (response.body && typeof response.body.cancel === 'function') {
+                try { await response.body.cancel(); } catch (_) {}
+            }
+            if (response.redirected) {
+                const finalUrl = new URL(response.url);
+                const expected = this.resultsUrl
+                    ? new URL(this.resultsUrl, window.location.origin)
+                    : null;
+                if (finalUrl.origin === window.location.origin &&
+                    finalUrl.pathname.startsWith('/results/') &&
+                    (!expected || finalUrl.pathname === expected.pathname)) {
+                    this.isFinished = true;
+                    window.location.replace(finalUrl.href);
+                    return;
+                }
+                if (finalUrl.origin === window.location.origin && this.loginUrl &&
+                    finalUrl.pathname === new URL(this.loginUrl, window.location.origin).pathname) {
+                    if (this.elements.connection) this.elements.connection.dataset.state = 'offline';
+                    this._setText(this.elements.connectionText, 'انتهت جلسة الدخول؛ سجّل الدخول لمتابعة التقرير');
+                    this._setText(this.elements.lastUpdate, 'بعد تسجيل الدخول يمكنك فتح التقرير المحفوظ من سجل الفحوصات.');
+                }
+            }
+        } catch (error) {
+            if (!this.isDisposed && error.name !== 'AbortError') {
+                console.debug('[Progress] Report redirect probe will retry.', error);
+            }
+        } finally {
+            window.clearTimeout(timeout);
+            this.navigationProbeInFlight = false;
+            if (!this.isFinished && !this.isDisposed) {
+                this._scheduleNavigationProbe(document.hidden ? 15000 : 8000);
+            }
+        }
     }
 
     async _fetchStatus() {
@@ -167,6 +234,15 @@ class ScanProgressManager {
                 signal: this.abortController.signal,
                 headers: { 'Accept': 'application/json' }
             });
+            if (response.redirected) {
+                const destination = new URL(response.url);
+                if (destination.origin === window.location.origin && this.loginUrl &&
+                    destination.pathname === new URL(this.loginUrl, window.location.origin).pathname) {
+                    this._setConnectionState('offline');
+                    this._setText(this.elements.connectionText, 'انتهت جلسة الدخول؛ سجّل الدخول لمتابعة التقرير');
+                    throw new Error('Authentication session expired.');
+                }
+            }
             if (!response.ok) throw new Error('Status endpoint returned HTTP ' + response.status);
             const data = await response.json();
             if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -184,7 +260,8 @@ class ScanProgressManager {
             this.nextPollDelay = Math.min(15000, 1500 * Math.pow(2, Math.min(this.consecutiveFetchFailures, 4)));
             this._setConnectionState(this.consecutiveFetchFailures >= 5 ? 'offline' : 'retrying');
             if (this.elements.lastUpdate) {
-                this.elements.lastUpdate.textContent = 'آخر تحديث ناجح قديم؛ ستتم إعادة المحاولة تلقائيًا.';
+                const detail = error && error.message ? String(error.message).slice(0, 120) : 'تعذر الوصول إلى حالة المهمة';
+                this.elements.lastUpdate.textContent = 'تعذر تحديث الحالة (' + detail + ')؛ ستتم إعادة المحاولة تلقائيًا.';
             }
             if (this.consecutiveFetchFailures === 3 && this.elements.logTerminal) {
                 const warning = document.createElement('div');
@@ -360,6 +437,7 @@ class ScanProgressManager {
         if (!['completed', 'error', 'aborted'].includes(status)) return;
         this.isFinished = true;
         if (this.pollTimer) window.clearTimeout(this.pollTimer);
+        if (this.navigationProbeTimer) window.clearTimeout(this.navigationProbeTimer);
         if (this.elapsedTimer) window.clearInterval(this.elapsedTimer);
         this._updateStatusLabel(status);
         if (this.elements.abortBtn) {
@@ -367,16 +445,18 @@ class ScanProgressManager {
             this.elements.abortBtn.textContent = status === 'completed' ? 'اكتمل الفحص' : 'انتهت الجلسة';
         }
         if (this.elements.progressBar) this.elements.progressBar.classList.remove('progress-bar-animated');
-        const destination = data.results_url;
+        const destination = data.results_url || this.resultsUrl;
         if (destination) {
             try {
                 const resultUrl = new URL(destination, window.location.origin);
-                if (resultUrl.origin === window.location.origin) {
-                    window.setTimeout(() => window.location.assign(resultUrl.href), 900);
+                if (resultUrl.origin === window.location.origin && resultUrl.pathname.startsWith('/results/')) {
+                    window.setTimeout(() => window.location.replace(resultUrl.href), 350);
                 }
             } catch (error) {
                 console.warn('[Progress] Ignoring invalid results URL.', error);
             }
+        } else {
+            this._setText(this.elements.lastUpdate, 'اكتمل الفحص؛ يجري فتح التقرير المحفوظ تلقائيًا.');
         }
     }
 
@@ -428,7 +508,12 @@ class ScanProgressManager {
     }
 
     _onVisibilityChange() {
-        if (!document.hidden && !this.isFinished && !this.isDisposed) this._fetchStatus();
+        if (!document.hidden && !this.isFinished && !this.isDisposed) {
+            this._fetchStatus();
+            if (this.navigationProbeTimer) window.clearTimeout(this.navigationProbeTimer);
+            this.navigationProbeTimer = null;
+            this._scheduleNavigationProbe(1000);
+        }
     }
 
     _onPageHide() {
@@ -438,6 +523,7 @@ class ScanProgressManager {
     dispose() {
         this.isDisposed = true;
         if (this.pollTimer) window.clearTimeout(this.pollTimer);
+        if (this.navigationProbeTimer) window.clearTimeout(this.navigationProbeTimer);
         if (this.elapsedTimer) window.clearInterval(this.elapsedTimer);
         if (this.requestTimeout) window.clearTimeout(this.requestTimeout);
         if (this.abortController) this.abortController.abort();

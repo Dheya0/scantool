@@ -163,7 +163,7 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
     script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
 
     assert "__ethicalScanProgressWatchdog" in template
-    assert "v=20261210-progress3" in template
+    assert "v=20261210-progress4" in template
     assert "وقت الانتظار: 00:00" in template
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
@@ -243,3 +243,54 @@ def test_pdf_export_reconciles_status_and_includes_completeness_warning():
     assert "أُوقف التقييم قبل اكتماله" in template
     assert "تعذر إكمال التقييم الأمني" in template
     assert "لا تثبت خلو التطبيق بالكامل" in template
+
+
+def test_report_finding_details_are_native_and_severity_chart_has_no_external_dependency():
+    template = (ROOT / "scanner" / "templates" / "results.html").read_text(encoding="utf-8")
+    assert '<details class="finding-detail' in template
+    assert 'data-bs-toggle="collapse"' not in template
+    assert "severity-breakdown-track" in template
+    assert "cdn.jsdelivr.net/npm/chart.js" not in template
+
+
+def test_results_route_exposes_saved_discovery_coverage_and_safe_surface_lists():
+    routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
+    start = routes.index("def results_route(scan_id):")
+    end = routes.index("@main_bp.route('/sites')", start)
+    route = routes[start:end]
+    for field in ("urls_found", "forms_found", "asset_references", "browser_network_observations", "graphql_schema_inventory"):
+        assert field in route
+    assert 'context["report_coverage"] = report_coverage' in route
+    assert 'context["report_surface"] = report_surface' in route
+    assert "sensitive_segment" in route
+
+
+def test_site_map_approval_rows_open_the_corresponding_graph_node():
+    template = (ROOT / "scanner" / "templates" / "site_map.html").read_text(encoding="utf-8")
+    script = (ROOT / "scanner" / "static" / "js" / "site_map.js").read_text(encoding="utf-8")
+    assert "<th>إجراء المشغّل</th>" in template
+    assert "data-open-risk-review" in template
+    assert "nodeByKey.get(key)" in script
+    assert 'item.textContent.includes("طلب اختبار نشط محدود")' in script
+
+
+def test_site_map_uses_relationship_aware_layers_and_connected_type_clusters():
+    script = (ROOT / "scanner" / "static" / "js" / "site_map.js").read_text(encoding="utf-8")
+    assert "barycenter" in script
+    assert "hiddenToCluster" in script
+    assert "groupedEdges" in script
+    assert 'node.type === "cluster"' in script
+    assert "cluster_count" in script
+
+
+def test_final_report_persists_module_execution_counts():
+    core = (ROOT / "scanner" / "scanner_core.py").read_text(encoding="utf-8")
+    assert 'stats["modules_total"] = module_counts["scheduled"]' in core
+    assert 'stats["modules_completed"] = module_counts["completed"]' in core
+    assert 'stats["modules_failed"] = module_counts["failed"] + module_counts["timed_out"]' in core
+    assert 'stats["modules_unstarted"] = module_counts["unstarted"]' in core
+
+
+def test_site_map_script_uses_a_versioned_cache_buster():
+    page = (ROOT / "scanner" / "templates" / "site_map.html").read_text(encoding="utf-8")
+    assert "v=20261210-topology2" in page

@@ -166,3 +166,14 @@ def test_auth_pages_use_the_shared_body_shell():
     register = read("scanner/templates/register.html")
     assert 'class="app-body auth-page"' in login
     assert 'class="app-body auth-page"' in register
+
+
+def test_scan_progress_monitor_has_page_redirect_and_results_url_fallback():
+    page = read("scanner/templates/scan_progress.html")
+    script = read("scanner/static/js/scan_progress.js")
+    assert "data-results-url=" in page
+    assert "data-login-url=" in page
+    assert "_probeForReportRedirect" in script
+    assert "redirect: 'follow'" in script
+    assert "data.results_url || this.resultsUrl" in script
+    assert "finalUrl.pathname.startsWith('/results/')" in script

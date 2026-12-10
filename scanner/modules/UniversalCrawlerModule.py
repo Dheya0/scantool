@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import random
 import re
 import time
@@ -43,6 +44,11 @@ TEXT_MIME_PREFIXES = (
 )
 CSS_URL_RE = re.compile(r"""url\(\s*['"]?(?P<url>[^)'"]+)""", re.I)
 CSS_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?['"](?P<url>[^'"]+)""", re.I)
+STATIC_ASSET_EXTENSIONS = {
+    ".css", ".js", ".mjs", ".cjs", ".map", ".woff", ".woff2", ".ttf", ".otf",
+    ".eot", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+    ".mp4", ".mp3", ".wav", ".ogg", ".webm", ".pdf", ".zip", ".rar",
+}
 BINARY_EXT_BLACKLIST = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".mp4", ".mp3", ".wav", ".pdf",
                         ".zip", ".rar", ".woff", ".woff2", ".ttf"}
 JS_ENDPOINT_REGEXES = [
@@ -141,6 +147,16 @@ class UniversalCrawlerModule(ScannerModule):
         self._save_state_to_context()
         self.logger.info(
             f"Crawler finished. Found: {len(self.urls_found)} URLs, {len(self.forms_found)} Forms, {len(self.apis_found)} APIs.")
+
+    def _record_asset_reference(self, raw_url: str, base_url: str) -> Optional[str]:
+        """Record a scoped static resource without turning it into a crawlable route."""
+        normalized = self._normalize_url(raw_url, base_url)
+        if not normalized or not self.context.is_in_scope(normalized):
+            return None
+        if len(self.assets_found) < 2000:
+            self.assets_found.add(normalized)
+            self.context.set_shared_data("asset_references", self.assets_found)
+        return normalized
 
     def _save_state_to_context(self):
         """[إصلاح النقص 10] حفظ النتائج الوسيطة بأمان لتجنب فقدان البيانات."""
@@ -895,7 +911,11 @@ class UniversalCrawlerModule(ScannerModule):
 
         # حفظها في السجل العام
         self.urls_found.add(url)
-        self.urls_found.update(current_links | current_scripts)
+        self.urls_found.update(current_links)
+        # JavaScript bundles are parsed for endpoint strings but remain static
+        # assets in the graph; they are not application routes themselves.
+        for script_url in current_scripts:
+            self._record_asset_reference(script_url, url)
 
         # [إصلاح النقص 3] جلب وتحليل ملفات JS الخارجية
         script_tasks = []
@@ -1033,7 +1053,9 @@ class UniversalCrawlerModule(ScannerModule):
     def _parse_and_store_from_content(self, content: str, base_url: str, content_type: str):
         """وظيفة مركزية لتحليل المحتوى وتخزين البيانات في الوحدة."""
         links, scripts = self._extract_from_content(content, base_url, content_type)
-        self.urls_found.update(links | scripts)
+        for script_url in scripts:
+            self._record_asset_reference(script_url, base_url)
+        self.urls_found.update(links)
 
     def _extract_from_content(self, content: str, base_url: str, content_type: str) -> Tuple[Set[str], Set[str]]:
         """[إصلاح النقص 4] يستخرج البيانات ويعيدها دون تعديل الحالة العامة مباشرة."""
@@ -1053,10 +1075,7 @@ class UniversalCrawlerModule(ScannerModule):
                 if reference and not reference.lower().startswith(("data:", "blob:", "javascript:", "#")):
                     references.add(reference)
             for reference in list(references)[:200]:
-                normalized = self._normalize_url(reference, base_url)
-                if normalized and self.context.is_in_scope(normalized) and len(self.assets_found) < 500:
-                    self.assets_found.add(normalized)
-            self.context.set_shared_data("asset_references", self.assets_found)
+                self._record_asset_reference(reference, base_url)
             return set(), set()
 
         # JSON, JSON:API, GraphQL JSON and vendor +json documents.
@@ -1073,13 +1092,28 @@ class UniversalCrawlerModule(ScannerModule):
         except Exception:
             return set(), set()
 
-        for tag in soup.find_all(['a', 'area', 'link', 'iframe'], href=True):
+        # Navigation elements become routes. Resource links (stylesheets,
+        # icons, manifests, preload links) stay in the static asset inventory.
+        for tag in soup.find_all(['a', 'area', 'iframe'], href=True):
             norm = self._normalize_url(tag.get('href') or tag.get('src'), base_url)
-            if norm: links.add(norm)
+            if norm and self.context.is_in_scope(norm):
+                links.add(norm)
+
+        for tag in soup.find_all('link', href=True):
+            href = str(tag.get('href') or '').strip()
+            rel = {str(item).casefold() for item in (tag.get('rel') or [])}
+            resource_url = urljoin(base_url, href)
+            suffix = os.path.splitext(urlparse(resource_url).path.casefold())[1]
+            if rel.intersection({
+                'stylesheet', 'icon', 'shortcut', 'apple-touch-icon', 'manifest',
+                'preload', 'modulepreload', 'prefetch'
+            }) or suffix in STATIC_ASSET_EXTENSIONS:
+                self._record_asset_reference(href, base_url)
 
         for tag in soup.find_all('script', src=True):
-            norm = self._normalize_url(tag['src'], base_url)
-            if norm: scripts.add(norm)
+            norm = self._record_asset_reference(tag.get('src') or '', base_url)
+            if norm:
+                scripts.add(norm)
 
         for form in soup.find_all('form'):
             details = self._parse_form(form, base_url)

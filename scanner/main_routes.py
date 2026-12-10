@@ -828,8 +828,9 @@ def results_route(scan_id):
     db.session.refresh(scan)
     redis_status = ""
     try:
-        if redis_client is not None:
-            redis_status = redis_client.hget(f"scan:{scan_id}", "status") or ""
+        active_redis = _active_redis_client()
+        if active_redis is not None:
+            redis_status = active_redis.hget(f"scan:{scan_id}", "status") or ""
     except Exception:
         logger.debug("Unable to read cached status for report %s; using PostgreSQL.", scan_id, exc_info=True)
 
@@ -881,10 +882,138 @@ def results_route(scan_id):
     elif not results["vulnerabilities"]:
         report_warning = report_warning or "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة. هذا لا يثبت خلو التطبيق بالكامل."
 
+    discovery = results.get("context", {})
+    discovery = discovery if isinstance(discovery, dict) else {}
+    modern = discovery.get("modern_attack_surface_inventory", {})
+    modern = modern if isinstance(modern, dict) else {}
+    browser_graph = discovery.get("browser_workflow_graph", {})
+    browser_graph = browser_graph if isinstance(browser_graph, dict) else {}
+
+    def collection_count(value):
+        if isinstance(value, (list, tuple, set, dict)):
+            return len(value)
+        return 1 if isinstance(value, str) and value else 0
+
+    report_coverage = {
+        "pages": collection_count(discovery.get("urls_found", [])),
+        "forms": collection_count(discovery.get("forms_found", [])),
+        "interesting_paths": collection_count(discovery.get("interesting_paths", [])),
+        "javascript_endpoints": collection_count(discovery.get("js_endpoints", [])),
+        "api_endpoints": collection_count(discovery.get("apis_found", [])),
+        "static_assets": collection_count(discovery.get("asset_references", [])),
+        "network_observations": collection_count(discovery.get("browser_network_observations", [])),
+        "technologies": collection_count(discovery.get("technologies", {})),
+        "api_contracts": collection_count(modern.get("api_documentation", [])),
+        "source_maps": collection_count(modern.get("source_maps", [])),
+        "graphql_schemas": collection_count(discovery.get("graphql_schema_inventory", [])),
+        "browser_flows": collection_count(browser_graph.get("flows", [])),
+    }
+
+    sensitive_segment = re.compile(
+        r"(?i)(?:token|secret|password|passwd|session|authorization|email|phone|reset|csrf|otp|credential)"
+    )
+    uuid_segment = re.compile(r"(?i)^[0-9a-f]{8}-[0-9a-f-]{27,}$")
+    long_number_segment = re.compile(r"^\d{7,}$")
+    opaque_segment = re.compile(r"(?i)^[0-9a-f]{32,}$")
+
+    def safe_surface_path(value):
+        if isinstance(value, dict):
+            value = (
+                value.get("url") or value.get("endpoint")
+                or value.get("target_url") or value.get("locator")
+                or value.get("path") or ""
+            )
+        if not isinstance(value, str) or not value.strip():
+            return ""
+        try:
+            parsed = urlsplit(value.strip())
+        except ValueError:
+            return ""
+        path = parsed.path if parsed.scheme or parsed.netloc else value.split("?", 1)[0].split("#", 1)[0]
+        safe_parts = []
+        for part in path.split("/"):
+            if not part or part == ".":
+                continue
+            if (
+                sensitive_segment.search(part)
+                or uuid_segment.fullmatch(part)
+                or long_number_segment.fullmatch(part)
+                or opaque_segment.fullmatch(part)
+            ):
+                part = "{value}"
+            elif len(part) > 60:
+                part = part[:36] + "…"
+            safe_parts.append(part)
+        return ("/" + "/".join(safe_parts))[:220] or "/"
+
+    def surface_items(value):
+        if isinstance(value, str):
+            return [value] if value else []
+        if isinstance(value, dict):
+            return list(value.values())
+        if isinstance(value, (list, tuple, set)):
+            return list(value)
+        return []
+
+    def safe_surface_list(value, limit=24):
+        safe_items = sorted({
+            path for path in (safe_surface_path(item) for item in surface_items(value))
+            if path
+        })
+        return safe_items[:limit]
+
+    report_surface = {
+        "pages": safe_surface_list(discovery.get("urls_found", [])),
+        "interesting_paths": safe_surface_list(discovery.get("interesting_paths", [])),
+        "api_endpoints": safe_surface_list(
+            surface_items(discovery.get("apis_found", []))
+            + surface_items(discovery.get("js_endpoints", []))
+        ),
+        "static_assets": safe_surface_list(discovery.get("asset_references", [])),
+        "forms": [],
+        "technologies": sorted(
+            str(name)[:80]
+            for name in (discovery.get("technologies", {}) or {}).keys()
+        )[:30] if isinstance(discovery.get("technologies", {}), dict) else [],
+    }
+    for form in surface_items(discovery.get("forms_found", []))[:24]:
+        if not isinstance(form, dict):
+            continue
+        fields = form.get("fields") or form.get("inputs") or form.get("parameters") or []
+        field_count = len(fields) if isinstance(fields, (list, tuple, set, dict)) else 0
+        report_surface["forms"].append({
+            "path": safe_surface_path(form),
+            "method": str(form.get("method") or "unknown").upper()[:10],
+            "field_count": field_count,
+        })
+
+    def safe_metric(*keys):
+        for key in keys:
+            value = scan_stats.get(key)
+            try:
+                if value not in (None, ""):
+                    return max(0, int(float(value)))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return None
+
+    report_metrics = {
+        "requests_made": safe_metric("requests_made", "total_requests", "requests"),
+        "modules_total": safe_metric("modules_total", "total_modules"),
+        "modules_completed": safe_metric("modules_completed", "completed_modules"),
+        "modules_failed": safe_metric("modules_failed", "failed_modules"),
+        "modules_skipped": safe_metric("modules_skipped", "skipped_modules"),
+        "modules_unstarted": safe_metric("modules_unstarted", "unstarted_modules"),
+        "duration": str(scan_stats.get("duration") or "")[:80],
+    }
+
     lang = request.args.get("lang", "ar")
     context = _prepare_report_context(results, lang)
     context["scan_status"] = status
     context["report_warning"] = report_warning
+    context["report_coverage"] = report_coverage
+    context["report_metrics"] = report_metrics
+    context["report_surface"] = report_surface
     return render_template("results.html", **context)
 
 

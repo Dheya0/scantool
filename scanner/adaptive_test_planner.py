@@ -137,9 +137,12 @@ def build_adaptive_test_plan(
         approval = list(approval_reasons or [])
         if risk in {"critical", "high"} or attrs.get("operator_review_required"):
             approval.append("The endpoint is classified as high-risk or critical.")
-        if not method:
+        # Unknown method evidence on a generic surface task is a passive
+        # inventory item, not a request for manual approval to run an undefined test.
+        unknown_method_passive = not method and family == "endpoint_surface_review"
+        if not method and not unknown_method_passive:
             approval.append("The HTTP method is unknown; read-only semantics cannot be verified.")
-        elif method not in _READ_METHODS:
+        elif method and method not in _READ_METHODS:
             operation_kind = str(operation_attrs.get("operation_kind") or "").casefold()
             explicitly_read_only = (
                 operation_kind == "query"
@@ -150,8 +153,12 @@ def build_adaptive_test_plan(
                 approval.append("The observed operation is not a confirmed read-only method.")
         if operation_attrs.get("operation_kind") in {"mutation", "subscription"}:
             approval.append("GraphQL mutation/subscription operations require operator review.")
-        if passive_only:
+        if passive_only or (unknown_method_passive and not approval):
             mode = "passive_review"
+            if unknown_method_passive:
+                reasons = list(reasons) + [
+                    "The request method was not observed; this endpoint is retained for passive inventory only and will not receive an active probe."
+                ]
         elif approval:
             mode = "requires_operator_approval"
         else:

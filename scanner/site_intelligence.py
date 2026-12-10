@@ -458,16 +458,39 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         safe = safe_url(str(raw_url))
         if not safe:
             continue
+        observed_get = source == "crawler"
         attributes = {
             "host": safe["host"],
             "source": source,
             "query_parameter_names": safe["query_parameter_names"],
-            **_classify_route_risk(safe["path"]),
+            **({"method": "GET", "observed_method": "GET", "method_evidence": "crawler_request"}
+               if observed_get else {}),
+            **_classify_route_risk(safe["path"], "GET" if observed_get else None),
         }
         key = add_node(asset_type, safe["locator"], safe["path"], attributes)
         if key:
             endpoint_nodes[safe["locator"]] = key
             attach_endpoint(safe["host"], safe["path"], key, "exposes")
+
+    # Static resources are first-class assets, not application routes or test
+    # endpoints. Link each scoped resource to the host that serves it.
+    for raw_asset in _items(context.get("asset_references", []))[:2000]:
+        asset_url = raw_asset.get("url", "") if isinstance(raw_asset, dict) else raw_asset
+        safe_asset = safe_url(str(asset_url or ""))
+        if not safe_asset:
+            continue
+        asset_parts = urlsplit(safe_asset["locator"]).path.rsplit(".", 1)
+        extension = ("." + asset_parts[-1].casefold()) if len(asset_parts) == 2 else ""
+        asset_key = add_node(
+            "static_asset", safe_asset["locator"], safe_asset["path"],
+            {
+                "host": safe_asset["host"],
+                "asset_kind": extension or "static_resource",
+                "source": "crawler_asset_inventory",
+            },
+        )
+        if asset_key:
+            add_edge(get_host_node(safe_asset["host"]), asset_key, "serves_asset")
 
     # Browser telemetry contributes route/protocol evidence, never request values.
     observations = _items(context.get("browser_network_observations", []))
@@ -1635,6 +1658,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "protocols": sorted({item["label"] for item in node_list if item["type"] == "protocol"}),
             "technologies": sum(1 for item in node_list if item["type"] == "technology"),
             "endpoints": sum(1 for item in node_list if item["type"] in {"route", "api_endpoint", "websocket_endpoint", "event_stream"}),
+            "static_assets": sum(1 for item in node_list if item["type"] == "static_asset"),
             "network_ports": sum(1 for item in node_list if item["type"] == "network_port"),
             "identity_providers": sum(1 for item in node_list if item["type"] == "identity_provider"),
             "api_contracts": sum(1 for item in node_list if item["type"] == "api_contract"),

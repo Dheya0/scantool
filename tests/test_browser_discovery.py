@@ -595,3 +595,64 @@ def test_graphql_protocol_detector_handles_content_type_and_persisted_queries():
         {"postData": json.dumps({"query": "please search for my invoices"})},
         "application/json",
     )
+
+
+
+def test_html_stylesheets_icons_and_scripts_are_assets_not_routes():
+    from urllib.parse import urljoin
+
+    crawler = make_crawler()
+    crawler._normalize_url = lambda value, base: urljoin(base, value)
+    links, scripts = crawler._extract_from_content(
+        """
+        <html><head>
+          <link rel="stylesheet" href="/css/custom.css">
+          <link rel="icon" href="/favicon.ico">
+          <link rel="manifest" href="/manifest.webmanifest">
+          <script src="/js/runtime.js"></script>
+        </head><body>
+          <a href="/products">Products</a>
+          <iframe src="/help/embed"></iframe>
+        </body></html>
+        """,
+        "https://app.example.test/",
+        "text/html",
+    )
+
+    assert links == {"https://app.example.test/products", "https://app.example.test/help/embed"}
+    assert scripts == {"https://app.example.test/js/runtime.js"}
+    assert crawler.assets_found == {
+        "https://app.example.test/css/custom.css",
+        "https://app.example.test/favicon.ico",
+        "https://app.example.test/manifest.webmanifest",
+        "https://app.example.test/js/runtime.js",
+    }
+
+
+def test_async_crawl_does_not_insert_script_files_into_route_inventory():
+    import asyncio
+
+    crawler = make_crawler()
+    crawler.scripts_parsed = set()
+    crawler._record_asset_reference = lambda raw, base: crawler.assets_found.add(
+        __import__("urllib.parse", fromlist=["urljoin"]).urljoin(base, raw)
+    ) or raw
+
+    async def fake_fetch(*_args):
+        return "<html></html>", "text/html"
+
+    async def fake_parse(*_args):
+        return None
+
+    crawler._fetch_async = fake_fetch
+    crawler._extract_from_content = lambda *_args: (
+        {"https://app.example.test/products"},
+        {"https://app.example.test/js/app.js"},
+    )
+    crawler._fetch_and_parse_js_async = fake_parse
+    asyncio.run(crawler._process_url_async("https://app.example.test/", 0, object()))
+
+    assert crawler.urls_found == {
+        "https://app.example.test/", "https://app.example.test/products"
+    }
+    assert "https://app.example.test/js/app.js" in crawler.assets_found
