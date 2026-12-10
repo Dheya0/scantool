@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=20261209-auth1">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=20261210-auth2">
 {% endblock %}
 
 {% block body_attrs %}class="auth-page" data-auth-page="register"{% endblock %}
@@ -98,7 +98,7 @@
                         <label class="auth-label" for="password-input">كلمة المرور</label>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-key" aria-hidden="true"></i>
-                            {{ form.password(class_="form-control auth-control", id="password-input", autocomplete="new-password", placeholder="أنشئ كلمة مرور قوية", required=True, minlength="8", aria-describedby="password-strength-label") }}
+                            {{ form.password(class_="form-control auth-control", id="password-input", autocomplete="new-password", placeholder="أنشئ كلمة مرور قوية", required=True, minlength="8", **{'aria-describedby': 'password-strength-label'}) }}
                             <button class="auth-password-toggle" type="button" data-password-toggle data-target="password-input" aria-label="إظهار كلمة المرور" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
@@ -128,7 +128,7 @@
                         <label class="auth-label" for="confirm-password-input">تأكيد كلمة المرور</label>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-shield-lock" aria-hidden="true"></i>
-                            {{ form.confirm_password(class_="form-control auth-control", id="confirm-password-input", autocomplete="new-password", placeholder="أعد كتابة كلمة المرور", required=True, aria-describedby="password-match-status") }}
+                            {{ form.confirm_password(class_="form-control auth-control", id="confirm-password-input", autocomplete="new-password", placeholder="أعد كتابة كلمة المرور", required=True, **{'aria-describedby': 'password-match-status'}) }}
                             <button class="auth-password-toggle" type="button" data-password-toggle data-target="confirm-password-input" aria-label="إظهار تأكيد كلمة المرور" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>

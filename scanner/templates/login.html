@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=20261209-auth1">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=20261210-auth2">
 {% endblock %}
 
 {% block body_attrs %}class="auth-page" data-auth-page="login"{% endblock %}
@@ -71,7 +71,7 @@
                         <label class="auth-label" for="identifier">اسم المستخدم أو البريد الإلكتروني</label>
                         <div class="auth-input-wrap">
                             <i class="bi bi-person-vcard" aria-hidden="true"></i>
-                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder="name@example.com أو اسم المستخدم", required=True, dir="auto", aria-describedby="identifier-hint") }}
+                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder="name@example.com أو اسم المستخدم", required=True, dir="auto", **{'aria-describedby': 'identifier-hint'}) }}
                         </div>
                         <small class="auth-field-hint" id="identifier-hint">استخدم بيانات الحساب التي سجلت بها.</small>
                         {% if form.identifier.errors %}
@@ -88,7 +88,7 @@
                         </div>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-key" aria-hidden="true"></i>
-                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder="أدخل كلمة المرور", required=True, aria-describedby="password-hint") }}
+                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder="أدخل كلمة المرور", required=True, **{'aria-describedby': 'password-hint'}) }}
                             <button class="auth-password-toggle" type="button" data-password-toggle data-target="login-password" aria-label="إظهار كلمة المرور" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>

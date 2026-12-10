@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from jinja2 import Environment
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -103,3 +105,10 @@ def test_ci_syntax_checks_authentication_scripts():
     ci = read(".github/workflows/ci.yml")
     assert "node --check scanner/static/js/auth.js" in ci
     assert "node --check scanner/static/js/register.js" in ci
+
+
+def test_auth_templates_compile_as_valid_jinja():
+    environment = Environment()
+    for template in ("login.html", "register.html"):
+        source = read(f"scanner/templates/{template}")
+        environment.parse(source)
