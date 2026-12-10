@@ -163,7 +163,7 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
     script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
 
     assert "__ethicalScanProgressWatchdog" in template
-    assert "v=20261209-3" in template
+    assert "v=20261210-progress3" in template
     assert "Queue: 0s" in template
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
