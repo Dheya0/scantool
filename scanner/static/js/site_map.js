@@ -213,7 +213,6 @@
 
     function renderDetails(node) {
         if (node && node.type === "cluster") {
-        if (node.type === "cluster") {
             details.replaceChildren();
             const heading = document.createElement("strong");
             heading.textContent = node.label || "عناصر مجمّعة";
@@ -240,7 +239,6 @@
             });
             details.replaceChildren(heading, note, list);
             return;
-        }
         }
         if (!node) {
             details.textContent = "اختر أي عقدة في الرسم لعرض خصائصها.";
@@ -496,6 +494,35 @@
     adaptiveDecision?.addEventListener("change", filterAdaptivePlan);
     adaptivePriority?.addEventListener("change", filterAdaptivePlan);
     filterAdaptivePlan();
+
+    // Make approval decisions actionable from the planner, not just descriptive.
+    // The operator is already authenticated; open the matching node and expose
+    // its risk review. Only safe-to-probe routes receive the explicit dialog.
+    document.querySelectorAll("[data-open-risk-review]").forEach(button => {
+        button.addEventListener("click", () => {
+            const node = nodeByKey.get(button.dataset.openRiskReview);
+            if (!node) {
+                status.textContent = "تعذر العثور على المسار المرتبط بهذه المهمة في الرسم.";
+                return;
+            }
+            search.value = "";
+            typeFilter.value = "";
+            selectedId = node.id || node.key;
+            render();
+            renderDetails(node);
+            const panel = details.closest(".site-map-panel");
+            if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
+            const activeRequestButton = Array.from(details.querySelectorAll("button"))
+                .find(item => item.textContent.includes("طلب اختبار نشط محدود"));
+            if (activeRequestButton) {
+                activeRequestButton.focus();
+                activeRequestButton.click();
+            } else {
+                details.setAttribute("tabindex", "-1");
+                details.focus({ preventScroll: true });
+            }
+        });
+    });
 
     const activeDialog = document.getElementById("critical-route-authorization-dialog");
     const closeActiveDialog = () => {
