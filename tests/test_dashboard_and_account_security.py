@@ -270,7 +270,7 @@ def test_site_map_approval_rows_open_the_corresponding_graph_node():
     script = (ROOT / "scanner" / "static" / "js" / "site_map.js").read_text(encoding="utf-8")
     assert "<th>إجراء المشغّل</th>" in template
     assert "data-open-risk-review" in template
-    assert "nodeByKey.get(key)" in script
+    assert "nodeByKey.get(button.dataset.openRiskReview)" in script
     assert 'item.textContent.includes("طلب اختبار نشط محدود")' in script
 
 
