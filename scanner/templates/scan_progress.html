@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-workspace3">
 <style>
     .scan-progress-page { padding-top: 0; overflow-x: hidden; background: #0b0e16; }
     .scan-workspace { width: min(1480px, calc(100% - 32px)); margin: 28px auto 48px; }
@@ -78,7 +77,7 @@
 </style>
 {% endblock %}
 
-{% block body_attrs %}class="scan-progress-page"{% endblock %}
+{% block body_attrs %}class="app-body scan-progress-page"{% endblock %}
 
 {% block content %}
 <section class="scan-workspace" id="scan-progress-page"
@@ -91,7 +90,7 @@
         <div class="scan-title-row">
             <div>
                 <span class="scan-kicker"><span class="scan-kicker-dot"></span> LIVE ASSESSMENT MONITOR</span>
-                <h1 class="scan-title" id="scan-page-title">مراقبة التقييم الأمني</h1>
+                <h1 class="scan-title" id="scan-page-title">تقدم الفحص</h1>
                 <div class="scan-target">
                     <span class="badge text-bg-primary bg-opacity-10 border border-primary border-opacity-25">ID: {{ scan_id[:8] }}</span>
                     <code dir="auto">{{ target_url }}</code>
@@ -127,8 +126,8 @@
                      aria-valuenow="0" aria-valuetext="0%" style="width:0%"></div>
             </div>
             <div class="scan-progress-meta">
-                <span id="elapsed-time">Queue: 0s</span>
-                <span id="abort-scan-help">تُحفظ النتائج المتاحة عند طلب الإيقاف.</span>
+                <span id="elapsed-time">وقت الانتظار: 00:00</span>
+                <span id="abort-scan-help" class="visually-hidden">يحفظ المحرك النتائج المتاحة عند الإيقاف.</span>
             </div>
         </div>
     </header>
@@ -155,40 +154,34 @@
     <section class="scan-main-grid">
         <div class="scan-panel">
             <div class="scan-panel-header">
-                <div class="scan-panel-title"><span class="scan-terminal-dots" aria-hidden="true"><span></span><span></span><span></span></span> سجل تنفيذ المحرك</div>
-                <span class="scan-panel-subtitle">آخر 200 حدث</span>
+                <div class="scan-panel-title"><i class="bi bi-terminal" aria-hidden="true"></i> سجل الفحص</div>
+                <span class="scan-panel-subtitle">تحديث مباشر</span>
             </div>
             <div id="log-terminal" class="log-terminal" role="log" aria-label="أحداث تنفيذ الفحص" aria-live="polite" aria-relevant="additions text">
-                <div class="log-line text-info">تم استلام الفحص. ننتظر بدء عامل التنفيذ...</div>
+                <div class="log-line text-info">جارٍ الاتصال بحالة المهمة...</div>
             </div>
         </div>
 
         <aside class="scan-sidebar" aria-label="تفاصيل موارد المحرك">
             <div class="scan-side-card">
-                <div class="scan-side-title"><span><i class="bi bi-cpu me-1" aria-hidden="true"></i> تقدم الوحدات</span><span class="scan-side-label">MODULE HEALTH</span></div>
-                <div class="scan-side-row"><span class="scan-side-label">المكتمل / الإجمالي</span><strong id="stat-modules-progress" class="scan-side-value">0 / 0</strong></div>
+                <div class="scan-side-title"><span><i class="bi bi-cpu me-1" aria-hidden="true"></i> الوحدات</span></div>
+                <div class="scan-side-row"><span class="scan-side-label">المكتمل / المجموع</span><strong id="stat-modules-progress" class="scan-side-value">0 / 0</strong></div>
                 <div class="progress scan-mini-track mt-2">
                     <div id="modules-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="تقدم الوحدات" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                 </div>
-                <div class="scan-side-row"><span class="scan-side-label">مكتمل / مخزّن / نشط / فشل</span><strong id="stat-module-summary" class="scan-side-value">0 / 0 / 0 / 0</strong></div>
+                <div class="scan-side-row"><span class="scan-side-label">مكتمل · مخزّن · نشط · متعثر</span><strong id="stat-module-summary" class="scan-side-value">0 / 0 / 0 / 0</strong></div>
             </div>
 
             <div class="scan-side-card" id="scan-budget-card">
-                <div class="scan-side-title"><span><i class="bi bi-speedometer2 me-1" aria-hidden="true"></i> ميزانية الشبكة</span><span class="scan-side-label">RESOURCE BUDGET</span></div>
+                <div class="scan-side-title"><span><i class="bi bi-speedometer2 me-1" aria-hidden="true"></i> ميزانية العمليات</span></div>
                 <div class="scan-side-row"><span class="scan-side-label">العمليات / الحد</span><strong id="network-budget-text" class="scan-side-value">0 / 0</strong></div>
                 <div class="progress scan-mini-track mt-2">
                     <div id="network-budget-bar" class="progress-bar bg-primary" role="progressbar" aria-label="استهلاك ميزانية الشبكة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                 </div>
-                <div class="scan-side-row"><span class="scan-side-label">معدل الطلبات / الانتظار</span><strong id="network-rate-text" class="scan-side-value">غير متاح</strong></div>
+                <div class="scan-side-row"><span class="scan-side-label">المعدل / مرات الانتظار</span><strong id="network-rate-text" class="scan-side-value">غير متاح</strong></div>
                 <div id="resource-budget-alert" role="status" aria-live="polite" hidden></div>
             </div>
 
-            <div class="scan-side-card">
-                <div class="scan-side-title"><span><i class="bi bi-sliders" aria-hidden="true"></i> ضوابط التشغيل</span></div>
-                <p class="scan-engine-note mb-2">تُدار الوحدات وفق النطاق المصرّح به وميزانيات الوقت والطلبات والموارد. لا تعني نسبة التقدم اكتمال جميع مسارات التطبيق.</p>
-                <p class="scan-engine-note mb-2">طلبات الإيقاف تعاونية: يتوقف العامل بأمان ويحفظ النتائج التي أمكن جمعها قبل إنهاء الجلسة.</p>
-                <p class="scan-engine-note mb-0">خدمات OAST اختيارية؛ لا تُعرض هنا حالة اتصال غير متحقق منها.</p>
-            </div>
         </aside>
     </section>
 </section>

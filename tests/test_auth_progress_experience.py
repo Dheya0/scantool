@@ -130,3 +130,39 @@ def test_progress_routes_surface_rq_worker_pickup_state():
     assert "initial_phase=initial_phase" in routes
     page = read("scanner/templates/scan_progress.html")
     assert "{{ initial_phase or 'تهيئة المحرك' }}" in page
+
+
+def test_global_design_system_is_loaded_after_page_styles():
+    base = read("scanner/templates/base.html")
+    design = read("scanner/static/css/design-system.css")
+    assert base.index("{% block head_extra %}") < base.index("css/design-system.css")
+    for token in ("--es-bg", "--es-surface", "--es-text", "--es-primary", "--es-line"):
+        assert token in design
+    assert 'class="app-topbar"' in base
+    assert "app-main-wide" in base
+
+
+def test_progress_page_is_compact_and_uses_the_shared_layout():
+    page = read("scanner/templates/scan_progress.html")
+    assert 'class="app-body scan-progress-page"' in page
+    assert "MODULE HEALTH" not in page
+    assert "RESOURCE BUDGET" not in page
+    assert "ضوابط التشغيل" not in page
+    assert 'class="scan-panel-title"' in page
+
+
+def test_scan_start_control_is_after_reviewable_scan_options():
+    page = read("scanner/templates/index.html")
+    form_start = page.index('<form id="scan-form"')
+    form_end = page.index("</form>", form_start)
+    form = page[form_start:form_end]
+    assert form.rfind("</details>") < form.index("chat-submit-row-bottom")
+    assert form.index("chat-submit-row-bottom") < form_end
+    assert form.count("chat-submit-button") == 1
+
+
+def test_auth_pages_use_the_shared_body_shell():
+    login = read("scanner/templates/login.html")
+    register = read("scanner/templates/register.html")
+    assert 'class="app-body auth-page"' in login
+    assert 'class="app-body auth-page"' in register

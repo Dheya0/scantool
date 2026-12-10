@@ -1,180 +1,86 @@
 <!DOCTYPE html>
-<!-- [تحسين] التحكم الديناميكي الكامل في اللغة والاتجاه -->
-<html lang="{{ lang or 'ar' }}" dir="{{ 'rtl' if lang == 'ar' else 'ltr' }}" data-bs-theme="dark">
+<html lang="{{ lang or 'ar' }}" dir="{{ 'rtl' if (lang or 'ar') == 'ar' else 'ltr' }}" data-bs-theme="dark">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Ethical Scanner - منصة متقدمة لفحص ثغرات الويب">
-
-    <!-- [أمان] ضروري جداً لعمليات الـ AJAX وطلب الإيقاف (Abort) -->
-    <meta name="csrf-token" content="{{ csrf_token() }}">
-
-    <title>{% if title %}{{ title }} - {% endif %}Ethical Scanner</title>
-
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&family=Fira+Code:wght@400;500&family=Poppins:wght@400;600&display=swap" rel="stylesheet">
-
-    <!-- CSS (Bootstrap) - تحميل النسخة المناسبة بناءً على اللغة -->
-    {% if lang == 'ar' %}
-        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.rtl.min.css" rel="stylesheet">
-    {% else %}
-        <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    {% endif %}
-
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-
-    {% block head_extra %}{% endblock %}
-
-    <style>
-        /* تحسينات الخطوط والسمات الأساسية */
-        :root { --accent-color: #5865F2; }
-        body {
-            font-family: {% if lang == 'ar' %}'Cairo'{% else %}'Poppins'{% endif %}, sans-serif;
-            background-color: #0f111a;
-            color: #e1e1e1;
-        }
-        .navbar { background-color: rgba(21, 23, 35, 0.95); backdrop-filter: blur(10px); border-bottom: 1px solid rgba(255,255,255,0.05); }
-        code, pre { font-family: 'Fira Code', monospace; }
-        .toast-container { z-index: 2000; }
-    </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Ethical Scanner — منصة تقييم أمني لتطبيقات الويب">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>{% if title %}{{ title }} · {% endif %}Ethical Scanner</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  {% if (lang or 'ar') == 'ar' %}
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.rtl.min.css" rel="stylesheet">
+  {% else %}
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  {% endif %}
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head_extra %}{% endblock %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=20261210-system1">
 </head>
-<body {% block body_attrs %}class="d-flex flex-column min-vh-100 {{ 'chat-app-page' if current_user.is_authenticated and request.endpoint == 'main.index_route' else '' }}"{% endblock %}>
-
-    <a class="visually-hidden-focusable position-absolute top-0 start-0 z-3 p-3 bg-light text-dark rounded" href="#main-content">تجاوز إلى المحتوى الرئيسي</a>
-
-    <!-- Navbar -->
-    <nav class="navbar navbar-expand-lg sticky-top mb-4" aria-label="التنقل الرئيسي">
-        <div class="container">
-            <a class="navbar-brand d-flex align-items-center fw-bold" href="{{ url_for('main.index_route') }}">
-                <i class="bi bi-shield-lock-fill text-primary fs-3 me-2"></i> Ethical Scanner
-            </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMain" aria-controls="navbarMain" aria-expanded="false" aria-label="فتح قائمة التنقل">
-                <span class="navbar-toggler-icon"></span>
+<body {% block body_attrs %}class="app-body {% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-page{% else %}standard-app-page{% endif %}"{% endblock %}>
+  <a class="skip-link" href="#main-content">تجاوز إلى المحتوى</a>
+  <nav class="navbar navbar-expand-lg app-topbar" aria-label="التنقل الرئيسي">
+    <div class="container-fluid app-topbar-inner">
+      <a class="navbar-brand app-brand" href="{{ url_for('main.index_route') }}" aria-label="Ethical Scanner — الرئيسية">
+        <span class="app-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
+        <span class="app-brand-copy"><strong>Ethical Scanner</strong><small>SECURITY WORKSPACE</small></span>
+      </a>
+      <button class="navbar-toggler app-nav-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#appNavigation" aria-controls="appNavigation" aria-expanded="false" aria-label="فتح القائمة"><span class="navbar-toggler-icon"></span></button>
+      <div class="collapse navbar-collapse app-navigation" id="appNavigation">
+        {% if current_user.is_authenticated %}
+        <ul class="navbar-nav app-nav-links">
+          <li class="nav-item"><a class="nav-link app-nav-link {{ 'active' if request.endpoint == 'main.index_route' else '' }}" href="{{ url_for('main.index_route') }}"><i class="bi bi-grid-1x2" aria-hidden="true"></i><span>لوحة الفحص</span></a></li>
+          <li class="nav-item"><a class="nav-link app-nav-link {{ 'active' if request.endpoint in ('main.site_profiles_route', 'main.site_map_route') else '' }}" href="{{ url_for('main.site_profiles_route') }}"><i class="bi bi-diagram-3" aria-hidden="true"></i><span>خرائط المواقع</span></a></li>
+        </ul>
+        {% endif %}
+        <div class="app-nav-actions">
+          <button class="btn app-theme-toggle" id="theme-toggler" type="button" title="تبديل المظهر" aria-label="تبديل المظهر"><i class="bi bi-sun-fill" id="theme-icon" aria-hidden="true"></i></button>
+          {% if current_user.is_authenticated %}
+          <div class="dropdown">
+            <button class="btn app-user-button dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+              <span class="app-user-avatar" aria-hidden="true">{{ (current_user.username or 'U')[:1]|upper }}</span><span class="app-user-name">{{ current_user.username }}</span>
             </button>
-
-            <div class="collapse navbar-collapse" id="navbarMain">
-                <ul class="navbar-nav me-auto mb-2 mb-lg-0">
-                    {% if current_user.is_authenticated %}
-                        <li class="nav-item">
-                            <a class="nav-link {{ 'active' if request.endpoint == 'main.index_route' }}" href="{{ url_for('main.index_route') }}">
-                                <i class="bi bi-grid-1x2-fill me-1"></i> لوحة التحكم
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link {{ 'active' if request.endpoint in ('main.site_profiles_route', 'main.site_map_route') }}" href="{{ url_for('main.site_profiles_route') }}">
-                                <i class="bi bi-diagram-3 me-1"></i> خرائط المواقع
-                            </a>
-                        </li>
-                    {% endif %}
-                </ul>
-
-                <div class="d-flex align-items-center gap-3">
-                    {% if current_user.is_authenticated %}
-                        <div class="dropdown">
-                            <button class="btn btn-outline-light dropdown-toggle d-flex align-items-center gap-2" type="button" data-bs-toggle="dropdown">
-                                <img src="https://ui-avatars.com/api/?name={{ current_user.username }}&background=5865F2&color=fff" class="rounded-circle" width="24" height="24">
-                                {{ current_user.username }}
-                            </button>
-                            <ul class="dropdown-menu dropdown-menu-end shadow-lg border-secondary">
-                                <li><a class="dropdown-item" href="{{ url_for('main.profile_route') }}"><i class="bi bi-person-badge me-2"></i>ملفي الشخصي</a></li>
-                                <li><hr class="dropdown-divider border-secondary"></li>
-                                <li>
-                                    <form action="{{ url_for('main.logout_route') }}" method="POST" class="m-0">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <button type="submit" class="dropdown-item text-danger">
-                                            <i class="bi bi-box-arrow-right me-2"></i>تسجيل الخروج
-                                        </button>
-                                    </form>
-                                </li>
-                            </ul>
-                        </div>
-                    {% else %}
-                        <a href="{{ url_for('main.login_route') }}" class="btn btn-link text-white text-decoration-none">تسجيل الدخول</a>
-                        <a href="{{ url_for('main.register_route') }}" class="btn btn-primary px-4 shadow">ابدأ الآن</a>
-                    {% endif %}
-
-                    <button class="btn btn-dark border-secondary" id="theme-toggler" title="تبديل المظهر" aria-label="تبديل المظهر">
-                        <i class="bi bi-sun-fill" id="theme-icon"></i>
-                    </button>
-                </div>
-            </div>
+            <ul class="dropdown-menu dropdown-menu-end app-user-menu">
+              <li><a class="dropdown-item" href="{{ url_for('main.profile_route') }}"><i class="bi bi-person-gear" aria-hidden="true"></i>إدارة الحساب</a></li>
+              <li><hr class="dropdown-divider"></li>
+              <li><form action="{{ url_for('main.logout_route') }}" method="POST" class="m-0"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="dropdown-item text-danger"><i class="bi bi-box-arrow-right" aria-hidden="true"></i>تسجيل الخروج</button></form></li>
+            </ul>
+          </div>
+          {% else %}
+          <a href="{{ url_for('main.login_route') }}" class="btn btn-link app-login-link">تسجيل الدخول</a>
+          <a href="{{ url_for('main.register_route') }}" class="btn btn-primary app-register-link">إنشاء حساب</a>
+          {% endif %}
         </div>
-    </nav>
-
-    <!-- Main Container -->
-    <main id="main-content" class="{{ 'chat-app-main' if current_user.is_authenticated and request.endpoint == 'main.index_route' else 'container mb-5 flex-grow-1' }}" tabindex="-1">
-        <!-- Flash Messages (Toasts) -->
-        <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3" role="region" aria-label="إشعارات النظام" aria-live="polite" aria-relevant="additions text">
-            {% with messages = get_flashed_messages(with_categories=true) %}
-                {% if messages %}
-                    {% for category, message in messages %}
-                        <div class="toast show align-items-center text-bg-{{ 'danger' if category == 'error' or category == 'danger' else 'primary' }} border-0 shadow-lg" role="alert" aria-live="assertive" aria-atomic="true">
-                            <div class="d-flex">
-                                <div class="toast-body d-flex align-items-center fw-bold">
-                                    <i class="bi bi-info-circle-fill me-2"></i> {{ message }}
-                                </div>
-                                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="إغلاق الإشعار"></button>
-                            </div>
-                        </div>
-                    {% endfor %}
-                {% endif %}
-            {% endwith %}
-        </div>
-
-        {% block content %}{% endblock %}
-    </main>
-
-    <!-- Footer -->
-    <footer class="footer mt-auto py-4 bg-dark border-top border-secondary border-opacity-25">
-        <div class="container text-center">
-            <div class="mb-2">
-                <a href="#" class="text-muted text-decoration-none me-3">الشروط</a>
-                <a href="{{ url_for('main.privacy_policy_route') }}" class="text-muted text-decoration-none">الخصوصية</a>
-                <a href="{{ url_for('main.contact_route') }}" class="text-muted text-decoration-none ms-3">الدعم الفني</a>
-            </div>
-            <p class="text-muted small mb-0">&copy; {{ datetime.now().year }} Ethical Scanner. كافة الحقوق محفوظة.</p>
-        </div>
-    </footer>
-
-    <!-- Scripts -->
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" nonce="{{ g.csp_nonce }}"></script>
-
-    <script nonce="{{ g.csp_nonce }}">
-        // وظيفة تبديل المظهر (Dark/Light Mode) مع حفظ الاختيار
-        const themeToggler = document.getElementById('theme-toggler');
-        const themeIcon = document.getElementById('theme-icon');
-        const htmlEl = document.documentElement;
-
-        if (themeToggler && themeIcon) {
-            themeToggler.addEventListener('click', () => {
-                const currentTheme = htmlEl.getAttribute('data-bs-theme');
-                const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-
-                htmlEl.setAttribute('data-bs-theme', newTheme);
-                themeIcon.className = newTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
-                localStorage.setItem('scanner_theme', newTheme);
-            });
-        }
-
-        // [تصحيح حاسم] استرجاع السمة المحفوظة عند تحميل الصفحة
-        const savedTheme = localStorage.getItem('scanner_theme');
-        if (savedTheme) {
-            htmlEl.setAttribute('data-bs-theme', savedTheme); // تم تصحيح data-bs-depth إلى data-bs-theme
-            if (themeIcon) themeIcon.className = savedTheme === 'dark' ? 'bi bi-moon-stars-fill' : 'bi bi-sun-fill';
-        }
-
-        // إخفاء الـ Toasts تلقائياً بعد 6 ثوانٍ
-        document.querySelectorAll('.toast').forEach(toastEl => {
-            setTimeout(() => {
-                const toast = bootstrap.Toast.getOrCreateInstance(toastEl);
-                toast.hide();
-            }, 6000);
-        });
-    </script>
-
-    {% block page_scripts %}{% endblock %}
+      </div>
+    </div>
+  </nav>
+  <main id="main-content" class="{% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-main{% elif request.endpoint in ('main.scan_progress_route', 'main.site_map_route', 'main.results_route') %}app-main app-main-wide{% else %}app-main{% endif %}" tabindex="-1">
+    <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3" role="region" aria-label="إشعارات النظام" aria-live="polite" aria-relevant="additions text">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+          {% for category, message in messages %}
+          <div class="toast show align-items-center app-toast border-0 shadow-lg" role="alert" aria-live="assertive" aria-atomic="true">
+            <div class="d-flex"><div class="toast-body">{{ message }}</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="إغلاق الإشعار"></button></div>
+          </div>
+          {% endfor %}
+        {% endif %}
+      {% endwith %}
+    </div>
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="app-footer"><div class="app-footer-inner"><a href="{{ url_for('main.privacy_policy_route') }}">الخصوصية</a><a href="{{ url_for('main.contact_route') }}">الدعم</a><span>© {{ datetime.now().year }} Ethical Scanner</span></div></footer>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" nonce="{{ g.csp_nonce }}"></script>
+  <script nonce="{{ g.csp_nonce }}">
+    (() => {
+      const root=document.documentElement,toggle=document.getElementById('theme-toggler'),icon=document.getElementById('theme-icon');
+      const setTheme=(theme)=>{const safe=theme==='light'?'light':'dark';root.setAttribute('data-bs-theme',safe);if(icon)icon.className=safe==='dark'?'bi bi-moon-stars-fill':'bi bi-sun-fill';};
+      try{const saved=localStorage.getItem('scanner_theme');if(saved)setTheme(saved);}catch(_){}
+      if(toggle)toggle.addEventListener('click',()=>{const next=root.getAttribute('data-bs-theme')==='dark'?'light':'dark';setTheme(next);try{localStorage.setItem('scanner_theme',next);}catch(_){}});
+      if(window.bootstrap&&bootstrap.Toast)document.querySelectorAll('.toast').forEach(el=>window.setTimeout(()=>bootstrap.Toast.getOrCreateInstance(el).hide(),6000));
+    })();
+  </script>
+  {% block page_scripts %}{% endblock %}
 </body>
 </html>

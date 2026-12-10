@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261209-workspace3">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chat-ui.css') }}?v=20261210-workspace4">
 <style>
     /* Keep scan tabs usable even if the Bootstrap CDN script is unavailable. */
     #scanTabsContent > .tab-pane { display: none; }
@@ -38,7 +38,7 @@
 
         <div class="chat-sidebar-note">
             <strong><i class="bi bi-shield-check me-1"></i> فحص مسؤول</strong>
-            <p>تعمل الوحدات ضمن النطاق المصرّح به، مع ضوابط مستقلة للمسارات الحساسة والعمليات التي تغيّر حالة التطبيق.</p>
+            <p>النطاق المصرّح فقط.</p>
         </div>
 
         <div class="chat-sidebar-user">
@@ -64,8 +64,7 @@
                 <span class="chat-model-pill">ESS Intelligence</span>
             </div>
             <div class="chat-topbar-actions">
-                <span class="chat-live-dot"></span>
-                <span>المحرك جاهز لاستقبال طلبك</span>
+                <span class="chat-model-pill">جلسة تقييم أمني</span>
             </div>
         </header>
 
@@ -74,13 +73,7 @@
                 <div class="chat-welcome-mark"><i class="bi bi-shield-lock"></i></div>
                 <div class="chat-eyebrow">ETHICAL SECURITY INTELLIGENCE</div>
                 <h1>ما الذي تريد فحصه اليوم؟</h1>
-                <p>أدخل عنوان التطبيق وسأجهّز تقييمًا أمنيًا ضمن النطاق الذي تملك صلاحية اختباره. يمكنك تخصيص الوحدات والقيود قبل بدء التنفيذ.</p>
-                <div class="chat-capabilities" aria-label="قدرات الفحص">
-                    <span class="chat-capability"><i class="bi bi-diagram-3"></i> فهم بنية التطبيق</span>
-                    <span class="chat-capability"><i class="bi bi-braces"></i> تحليل واجهات API</span>
-                    <span class="chat-capability"><i class="bi bi-shield-check"></i> تقييم ضوابط الوصول</span>
-                    <span class="chat-capability"><i class="bi bi-activity"></i> تحليل السلوك</span>
-                </div>
+                <p>أدخل النطاق المصرّح به واضبط مستوى التغطية قبل بدء الفحص.</p>
             </section>
 
             <section class="chat-history-panel" aria-labelledby="recent-scans-title">
@@ -88,7 +81,6 @@
                     <div>
                         <span class="chat-history-eyebrow">SCAN WORKSPACE</span>
                         <h2 id="recent-scans-title">آخر الفحوصات</h2>
-                        <p>تابع التقارير السابقة أو ارجع إلى فحص ما زال قيد التنفيذ.</p>
                     </div>
                     <span class="chat-history-count">{{ recent_scans|length }} / 8</span>
                 </div>
@@ -128,7 +120,6 @@
                     <div class="chat-history-empty">
                         <i class="bi bi-clock-history"></i>
                         <strong>لا توجد فحوصات محفوظة بعد</strong>
-                        <span>ستظهر هنا الجلسات التي تبدأها، مع حالة التنفيذ وملخص النتائج.</span>
                     </div>
                 {% endif %}
             </section>
@@ -136,7 +127,6 @@
             <section class="chat-form-panel">
                 <div class="chat-form-intro">
                     <h2>ابدأ محادثة فحص جديدة</h2>
-                    <span>الطلب سيُرسل إلى محرك الفحص بعد موافقتك</span>
                 </div>
 
                 <div class="card chat-scan-card">
@@ -161,7 +151,7 @@
                                         <i class="bi bi-stars me-1"></i> تحليل ذكي
                                     </button>
                                 </div>
-                                <p class="chat-url-help">ابدأ بعنوان كامل يبدأ بـ http:// أو https://. لا تفحص إلا الأنظمة التي تملكها أو لديك تفويض مكتوب لاختبارها.</p>
+                                <p class="chat-url-help">أدخل عنوانًا يبدأ بـ http:// أو https://.</p>
                             </div>
 
                             <!-- [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص -->
@@ -172,11 +162,7 @@
                                 </label>
                             </div>
 
-                            <div class="chat-submit-row">
-                                <button type="submit" class="btn btn-primary chat-submit-button">
-                                    <i class="bi bi-rocket-takeoff-fill me-2"></i> إطلاق الفحص الشامل
-                                </button>
-                            </div>
+
 
 
 
@@ -415,6 +401,13 @@
                             </div>
                                 </div>
                             </details>
+
+                            <div class="chat-submit-row chat-submit-row-bottom">
+                                <span class="chat-submit-hint"><i class="bi bi-shield-check"></i> يتطلب تفويضًا ساريًا</span>
+                                <button type="submit" class="btn btn-primary chat-submit-button">
+                                    <i class="bi bi-play-fill me-2"></i> بدء الفحص
+                                </button>
+                            </div>
 
                         </form>
                     </div>
