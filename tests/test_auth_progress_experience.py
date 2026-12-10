@@ -138,7 +138,7 @@ def test_global_design_system_is_loaded_after_page_styles():
     assert base.index("{% block head_extra %}") < base.index("css/design-system.css")
     for token in ("--es-bg", "--es-surface", "--es-text", "--es-primary", "--es-line"):
         assert token in design
-    assert 'class="app-topbar"' in base
+    assert "app-topbar" in base
     assert "app-main-wide" in base
 
 

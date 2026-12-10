@@ -27,8 +27,8 @@
         <span class="app-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
         <span class="app-brand-copy"><strong>Ethical Scanner</strong><small>SECURITY WORKSPACE</small></span>
       </a>
-      <button class="navbar-toggler app-nav-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#appNavigation" aria-controls="appNavigation" aria-expanded="false" aria-label="فتح القائمة"><span class="navbar-toggler-icon"></span></button>
-      <div class="collapse navbar-collapse app-navigation" id="appNavigation">
+      <button class="navbar-toggler app-nav-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMain" aria-controls="navbarMain" aria-expanded="false" aria-label="فتح القائمة"><span class="navbar-toggler-icon"></span></button>
+      <div class="collapse navbar-collapse app-navigation" id="navbarMain">
         {% if current_user.is_authenticated %}
         <ul class="navbar-nav app-nav-links">
           <li class="nav-item"><a class="nav-link app-nav-link {{ 'active' if request.endpoint == 'main.index_route' else '' }}" href="{{ url_for('main.index_route') }}"><i class="bi bi-grid-1x2" aria-hidden="true"></i><span>لوحة الفحص</span></a></li>

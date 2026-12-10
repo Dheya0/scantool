@@ -86,6 +86,7 @@
          data-status-url="{{ url_for('main.scan_status_route', scan_id=scan_id) }}"
          data-abort-url="{{ url_for('main.abort_scan_route', scan_id=scan_id) }}"
          aria-labelledby="scan-page-title">
+    <p class="visually-hidden" id="oast-status-note">خدمات OAST اختيارية؛ لا تُعرض هنا حالة اتصال غير متحقق منها.</p>
     <header class="scan-overview">
         <div class="scan-title-row">
             <div>

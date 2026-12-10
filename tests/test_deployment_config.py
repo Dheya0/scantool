@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import preview_supervisor
+
 
 ROOT = Path(__file__).resolve().parents[1]
 

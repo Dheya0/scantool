@@ -164,7 +164,7 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
 
     assert "__ethicalScanProgressWatchdog" in template
     assert "v=20261210-progress3" in template
-    assert "Queue: 0s" in template
+    assert "وقت الانتظار: 00:00" in template
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
     assert "لا ترسل فحصًا جديدًا" in script
