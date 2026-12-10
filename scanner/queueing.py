@@ -116,6 +116,17 @@ def get_scan_queue() -> Queue:
     )
 
 
+def get_scan_job_status(scan_id: str) -> str:
+    """Return the durable RQ state without treating Redis inspection errors as missing jobs."""
+    try:
+        job = get_scan_queue().fetch_job(str(scan_id))
+        if job is None:
+            return "missing"
+        return rq_status_value(job.get_status(refresh=True))
+    except Exception:
+        return "unavailable"
+
+
 def enqueue_scan(scan_id: str, target_url: str, owner: str, options: Dict[str, Any]):
     """Encrypt options, create scan state, then enqueue one durable RQ job."""
     connection = _redis()

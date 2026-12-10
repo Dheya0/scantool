@@ -116,7 +116,7 @@
             <div class="scan-progress-heading">
                 <div>
                     <span class="scan-phase-label">المرحلة الحالية</span>
-                    <strong id="scan-phase-top">تهيئة المحرك</strong>
+                    <strong id="scan-phase-top">{{ initial_phase or 'تهيئة المحرك' }}</strong>
                     <small id="scan-last-update">بانتظار أول تحديث من الخادم</small>
                 </div>
                 <span id="progress-text">0%</span>
@@ -203,5 +203,5 @@
         }
     }, 12000);
 </script>
-<script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261209-3-progress2" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261210-progress3" nonce="{{ g.csp_nonce }}"></script>
 {% endblock %}

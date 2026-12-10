@@ -45,7 +45,10 @@ from .critical_route_testing import (
 )
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
-from .queueing import enqueue_scan, cancel_queued_scan, reconcile_scan_state, ScanQueueError
+from .queueing import (
+    enqueue_scan, cancel_queued_scan, reconcile_scan_state,
+    get_scan_job_status, ScanQueueError,
+)
 from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
                     logger, send_password_reset_email, confirm_token,
                     send_confirmation_email, validate_scan_options)
@@ -628,6 +631,16 @@ def scan_status_route(scan_id):
     status = _resolve_scan_status(database_status, redis_status)
     is_finished = status in {"completed", "error", "aborted"}
 
+    # RQ can own a job before the scanner has published its first Redis progress
+    # update. Reflect that real worker pickup instead of leaving the UI at "queued".
+    rq_job_status = "not_checked"
+    if status == "queued":
+        rq_job_status = get_scan_job_status(scan_id)
+        if rq_job_status == "started":
+            status = "running"
+            if str(info.get("phase") or "").strip().lower() in {"", "queued"}:
+                info["phase"] = "Worker Initializing"
+
     # Repair stale Redis state from the committed Scan row. This keeps other
     # clients and subsequent progress reads consistent after a worker succeeds.
     if is_finished and redis_status != status and status_redis is not None:
@@ -710,6 +723,7 @@ def scan_status_route(scan_id):
         'elapsed_seconds': elapsed_seconds,
         'queue_wait_seconds': queue_wait_seconds,
         'phase': phase,
+        'worker_state': rq_job_status,
         'log': log,
         'results_url': results_url,
         'live_stats': {
@@ -1134,11 +1148,18 @@ def scan_progress_route(scan_id):
     if scan.status in ['completed', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
+    initial_status = scan.status
+    initial_phase = "تهيئة المحرك"
+    if initial_status == "queued" and get_scan_job_status(scan_id) == "started":
+        initial_status = "running"
+        initial_phase = "تهيئة عامل التنفيذ"
+
     return render_template(
         'scan_progress.html',
         scan_id=scan_id,
         target_url=scan.target_url,
-        initial_status=scan.status,
+        initial_status=initial_status,
+        initial_phase=initial_phase,
     )
 
 

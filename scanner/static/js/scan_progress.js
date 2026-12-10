@@ -445,9 +445,33 @@ class ScanProgressManager {
     }
 }
 
-window.__ethicalScanProgressLoaded = true;
-if (window.__ethicalScanProgressWatchdog) {
-    window.clearTimeout(window.__ethicalScanProgressWatchdog);
-    window.__ethicalScanProgressWatchdog = null;
+function bootstrapScanProgress() {
+    if (window.__ethicalScanProgressManager) return;
+    const container = document.getElementById('scan-progress-page');
+    if (!container) return;
+
+    try {
+        window.__ethicalScanProgressManager = new ScanProgressManager('scan-progress-page');
+        window.__ethicalScanProgressLoaded = true;
+        if (window.__ethicalScanProgressWatchdog) {
+            window.clearTimeout(window.__ethicalScanProgressWatchdog);
+            window.__ethicalScanProgressWatchdog = null;
+        }
+    } catch (error) {
+        console.error('[Progress] Monitor initialization failed.', error);
+        const connection = document.getElementById('status-connection');
+        const connectionText = document.getElementById('status-connection-text');
+        const lastUpdate = document.getElementById('scan-last-update');
+        if (connection) connection.dataset.state = 'offline';
+        if (connectionText) connectionText.textContent = 'تعذر تشغيل مراقبة الفحص';
+        if (lastUpdate) lastUpdate.textContent = 'فشل بدء مراقب الحالة؛ أعد تحميل الصفحة بعد لحظات.';
+    }
 }
-document.addEventListener('DOMContentLoaded', () => new ScanProgressManager('scan-progress-page'));
+
+// The script is normally loaded near </body>, but cached/navigation and
+// partial-render paths can execute it after DOMContentLoaded. Handle both.
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrapScanProgress, { once: true });
+} else {
+    bootstrapScanProgress();
+}

@@ -211,3 +211,33 @@ def test_finished_rq_job_without_a_persisted_report_fails_closed(monkeypatch, tm
         scanner.db.session.delete(scan)
         scanner.db.session.delete(owner)
         scanner.db.session.commit()
+
+
+def test_rq_status_inspection_reports_worker_pickup(monkeypatch):
+    class StartedJob:
+        def get_status(self, refresh=True):
+            assert refresh is True
+            return "started"
+
+    class StartedQueue:
+        def fetch_job(self, scan_id):
+            assert scan_id == "scan-123"
+            return StartedJob()
+
+    monkeypatch.setattr(queueing, "get_scan_queue", lambda: StartedQueue())
+    assert queueing.get_scan_job_status("scan-123") == "started"
+
+
+def test_rq_status_inspection_distinguishes_missing_from_unavailable(monkeypatch):
+    class EmptyQueue:
+        def fetch_job(self, _scan_id):
+            return None
+
+    monkeypatch.setattr(queueing, "get_scan_queue", lambda: EmptyQueue())
+    assert queueing.get_scan_job_status("missing-scan") == "missing"
+
+    def unavailable():
+        raise queueing.ScanQueueError("Redis unavailable")
+
+    monkeypatch.setattr(queueing, "get_scan_queue", unavailable)
+    assert queueing.get_scan_job_status("unknown-scan") == "unavailable"

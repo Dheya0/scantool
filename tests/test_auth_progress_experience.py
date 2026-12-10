@@ -112,3 +112,21 @@ def test_auth_templates_compile_as_valid_jinja():
     for template in ("login.html", "register.html"):
         source = read(f"scanner/templates/{template}")
         environment.parse(source)
+
+
+def test_progress_monitor_bootstraps_before_or_after_dom_ready():
+    script = read("scanner/static/js/scan_progress.js")
+    assert "function bootstrapScanProgress()" in script
+    assert "document.readyState === 'loading'" in script
+    assert "document.addEventListener('DOMContentLoaded', bootstrapScanProgress, { once: true })" in script
+    assert "window.__ethicalScanProgressManager = new ScanProgressManager" in script
+    assert "document.addEventListener('DOMContentLoaded', () => new ScanProgressManager" not in script
+
+
+def test_progress_routes_surface_rq_worker_pickup_state():
+    routes = read("scanner/main_routes.py")
+    assert "get_scan_job_status(scan_id)" in routes
+    assert "'worker_state': rq_job_status" in routes
+    assert "initial_phase=initial_phase" in routes
+    page = read("scanner/templates/scan_progress.html")
+    assert "{{ initial_phase or 'تهيئة المحرك' }}" in page
