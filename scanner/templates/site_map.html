@@ -178,6 +178,7 @@
                         <th>الأصل / العملية</th>
                         <th>نوع المراجعة</th>
                         <th>القرار</th>
+                        <th>إجراء المشغّل</th>
                         <th>مبررات الترتيب</th>
                     </tr>
                 </thead>
@@ -234,6 +235,18 @@
                             <ul class="adaptive-plan-reasons mt-1">
                                 {% for reason in task.get('approval_reasons', [])[:3] %}<li>{{ reason }}</li>{% endfor %}
                             </ul>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if task.get('approval_required') and task.get('target_asset_key') %}
+                            <button type="button" class="btn btn-sm btn-outline-warning"
+                                    data-open-risk-review="{{ task.get('target_asset_key') }}">
+                                مراجعة المسار
+                            </button>
+                            {% elif task.get('approval_required') %}
+                            <span class="small text-warning">مراجعة يدوية لازمة</span>
+                            {% else %}
+                            <span class="small text-secondary">لا يلزم إجراء</span>
                             {% endif %}
                         </td>
                         <td>

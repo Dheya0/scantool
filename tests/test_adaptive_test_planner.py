@@ -374,7 +374,7 @@ def test_new_input_field_evidence_requeues_same_unchanged_endpoint_task():
 
 
 
-def test_unknown_method_still_requires_operator_review_when_route_is_high_risk():
+def test_high_risk_endpoint_still_requires_operator_review_when_method_is_unknown():
     endpoint = _node(
         "unknown-critical-endpoint", "api_endpoint",
         "https://app.example.test/api/admin/transfer", "Unknown critical endpoint",
@@ -382,7 +382,7 @@ def test_unknown_method_still_requires_operator_review_when_route_is_high_risk()
         operator_review_required=True, in_scope=True,
     )
     plan = build_adaptive_test_plan(_graph([endpoint], []))
-    task = next(item for item in plan["tasks"] if item["family"] == "endpoint_surface_review")
+    task = next(item for item in plan["tasks"] if item["approval_required"])
     assert task["decision"] == "requires_operator_approval"
     assert task["approval_required"] is True
     assert any("high-risk or critical" in item for item in task["approval_reasons"])

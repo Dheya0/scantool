@@ -1094,8 +1094,15 @@ class UniversalCrawlerModule(ScannerModule):
 
         # Navigation elements become routes. Resource links (stylesheets,
         # icons, manifests, preload links) stay in the static asset inventory.
-        for tag in soup.find_all(['a', 'area', 'iframe'], href=True):
-            norm = self._normalize_url(tag.get('href') or tag.get('src'), base_url)
+        for tag in soup.find_all(['a', 'area'], href=True):
+            norm = self._normalize_url(tag.get('href'), base_url)
+            if norm and self.context.is_in_scope(norm):
+                links.add(norm)
+
+        # Embedded documents are separate navigable surfaces and expose src,
+        # not href. Keep them in the page inventory when they remain in scope.
+        for tag in soup.find_all('iframe', src=True):
+            norm = self._normalize_url(tag.get('src') or '', base_url)
             if norm and self.context.is_in_scope(norm):
                 links.add(norm)
 
