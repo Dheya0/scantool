@@ -430,6 +430,7 @@ def test_due_prior_finding_retains_its_source_engines_for_targeted_revalidation(
     assert review_task["execution_performed"] is False
     assert set(plan["module_priority_scores"]) == {
         "AccessControlModule",
+        "AdaptiveBehaviorModule",
         "GraphQLSecurityModule",
         "SQLInjectionModuleV5",
     }
