@@ -60,7 +60,13 @@ for filename in sorted(os.listdir(current_dir)):
                 # Register all ScannerModule subclasses in the file
                 for attr_name in dir(mod):
                     attr = getattr(mod, attr_name)
-                    if isinstance(attr, type) and issubclass(attr, ScannerModule) and attr_name not in MODULES:
+                    if (
+                        isinstance(attr, type)
+                        and attr is not ScannerModule
+                        and issubclass(attr, ScannerModule)
+                        and attr.__module__ == mod.__name__
+                        and attr_name not in MODULES
+                    ):
                         MODULES[attr_name] = attr
                         logger.info(f"Module dynamically loaded: {attr_name}")
             except Exception as e:

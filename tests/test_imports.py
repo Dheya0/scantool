@@ -91,3 +91,10 @@ def test_registry_diagnostics_are_structured_and_secret_free():
     for failure in diagnostics["import_failures"]:
         assert set(failure) == {"module", "error_type", "reason"}
         assert failure["reason"] == "import_failed"
+
+
+def test_registry_contains_only_concrete_module_classes():
+    assert "ScannerModule" not in modules.MODULES
+    for name, cls in modules.MODULES.items():
+        assert cls is not modules.ScannerModule
+        assert cls.__module__.startswith("scanner.modules.")
