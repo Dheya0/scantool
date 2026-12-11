@@ -22,6 +22,12 @@ from .finding_quality import (
     DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
 )
 from .scan_context import ScanContext
+from .engine_contracts import (
+    initialize_pipeline,
+    normalize_module_outcome,
+    record_pipeline_stage,
+    verify_finding_evidence,
+)
 from .network_policy import NetworkScopePolicy, ScopeViolation, PinnedScopeHTTPAdapter
 from .scoped_browser_proxy import ScopedBrowserProxy
 from .safe_assessment import (
@@ -214,6 +220,8 @@ class EthicalSecurityScannerV7:
         # إدارة النتائج
         self.results = self._initialize_results()
         self.vulnerability_lock = threading.Lock()
+        initialize_pipeline(self.results)
+        self._application_graph = None
         self.payloads = self.load_payloads()
 
         # إدارة Selenium (Lazy Loading)
@@ -264,6 +272,11 @@ class EthicalSecurityScannerV7:
         self._module_lock = threading.Lock()
         self._finalize_lock = threading.Lock()
         self._finalized = False
+
+    def _context_for_module(self, module_name: str):
+        """Return a module-scoped context while retaining legacy test adapters."""
+        factory = getattr(getattr(self, "context", None), "for_module", None)
+        return factory(module_name) if callable(factory) else self.context
 
     def add_browser_replay_form(self, form: dict) -> bool:
         """Store a bounded browser-derived request body in worker memory only."""
@@ -726,6 +739,10 @@ class EthicalSecurityScannerV7:
         """Run the scan; only this orchestration path owns finalization."""
         terminal_status = "completed"
         try:
+            record_pipeline_stage(self.results, "discovery", "running", {
+                "target": self.domain,
+                "network_scope_enforced": True,
+            })
             with self.app.app_context():
                 scan_record = db.session.get(Scan, self.scan_id)
                 if scan_record is not None:
@@ -811,7 +828,7 @@ class EthicalSecurityScannerV7:
                     continue
                 if getattr(cls, "IS_PASSIVE", False):
                     if not any(isinstance(item, cls) for item in self.passive_instances):
-                        self.passive_instances.append(cls(self.context))
+                        self.passive_instances.append(cls(self._context_for_module(name)))
                     self._module_plan["passive_observers"].append({
                         "name": name, "source": "operator_selected",
                     })
@@ -827,7 +844,7 @@ class EthicalSecurityScannerV7:
                 if fingerprint_cls is not None and not any(
                     isinstance(instance, fingerprint_cls) for instance in self.passive_instances
                 ):
-                    self.passive_instances.append(fingerprint_cls(self.context))
+                    self.passive_instances.append(self._context_for_module("FingerprintModule") and fingerprint_cls(self._context_for_module("FingerprintModule")))
                     self._module_plan["passive_observers"].append({
                         "name": "FingerprintModule", "source": "automatic",
                     })
@@ -932,6 +949,10 @@ class EthicalSecurityScannerV7:
                         4: "Attack",
                         5: "Enrichment",
                     }[phase_number]
+                    if phase_number == 4:
+                        record_pipeline_stage(self.results, "detection", "running", {
+                            "scheduled_modules": [item.__name__ for item in phases[4]],
+                        })
                     self._run_parallel_phase(
                         executor,
                         phases[phase_number],
@@ -943,7 +964,38 @@ class EthicalSecurityScannerV7:
                             ) / max(self._module_total, 1)
                         )),
                     )
+                    if phase_number == 4:
+                        states = {
+                            cls.__name__: self._module_states.get(cls.__name__, "unstarted")
+                            for cls in phases[4]
+                        }
+                        completed_count = sum(value == "completed" for value in states.values())
+                        partial_count = sum(value == "partial" for value in states.values())
+                        failed_count = sum(value in {"failed", "timed_out"} for value in states.values())
+                        skipped_count = sum(value == "skipped" for value in states.values())
+                        unstarted_count = sum(value == "unstarted" for value in states.values())
+                        detection_status = (
+                            "skipped" if not states
+                            else "failed" if failed_count and not completed_count and not partial_count
+                            else "partial" if failed_count or partial_count or skipped_count or unstarted_count
+                            else "completed"
+                        )
+                        record_pipeline_stage(self.results, "detection", detection_status, {
+                            "scheduled": len(states),
+                            "completed": completed_count,
+                            "partial": partial_count,
+                            "failed": failed_count,
+                            "skipped": skipped_count,
+                            "unstarted": unstarted_count,
+                        })
+
                     if phase_number == 3 and not self._check_if_aborted():
+                        record_pipeline_stage(self.results, "discovery", "completed", {
+                            "urls_discovered": len(self.context.get_shared_data("urls_found", set()) or set()),
+                            "forms_discovered": len(self.context.get_shared_data("forms_found", []) or []),
+                            "browser_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
+                        })
+                        record_pipeline_stage(self.results, "application_graph", "running")
                         for post_module in post_crawl_modules:
                             self._execute_module(post_module)
 
@@ -953,7 +1005,7 @@ class EthicalSecurityScannerV7:
                         workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
                         if workflow_cls is not None and "BrowserWorkflowAnalysisModule" in self._module_plan.get("scheduled_modules", []):
                             try:
-                                workflow_cls(self.context).run_preview()
+                                workflow_cls(self._context_for_module("BrowserWorkflowAnalysisModule")).run_preview()
                                 self.context.set_shared_data("browser_workflow_preview_status", "completed")
                             except Exception as preview_error:
                                 self.context.set_shared_data("browser_workflow_preview_status", "failed")
@@ -1060,19 +1112,14 @@ class EthicalSecurityScannerV7:
 
         self._record_module_state(name, "running", f"Module {name} started.")
         try:
-            outcome = module_class(self.context).run()
-            marker = (
-                str(outcome.get("module_status", "")).strip().lower()
-                if isinstance(outcome, dict) else ""
-            )
-            detail = ""
-            if isinstance(outcome, dict):
-                detail = str(
-                    outcome.get("reason") or outcome.get("message") or outcome.get("reason_code") or ""
-                ).strip()[:240]
-            if marker in {"failed", "error"}:
+            module_context = self._context_for_module(name)
+            outcome = module_class(module_context).run()
+            contract = normalize_module_outcome(outcome)
+            marker = contract["module_status"]
+            detail = contract["reason"] or contract["reason_code"]
+            if marker == "failed":
                 raise RuntimeError(detail or f"{name} returned an explicit failure outcome.")
-            if marker in {"skipped", "partial"}:
+            if marker in {"skipped", "partial", "timed_out"}:
                 state = marker
                 self._record_module_state(
                     name, state,
@@ -1152,29 +1199,50 @@ class EthicalSecurityScannerV7:
             "cache_hours": self.options.get("site_scan_cache_hours", 24),
             "reason": "No prior completed site profile is available.",
         }
-        if not self.options.get("site_intelligence_enabled", True):
-            plan.update({
-                "mode": "full_scan",
-                "reason": "Persistent site intelligence is disabled for this scan.",
-            })
-            store_plan()
-            return plan
-
         try:
             target_url = getattr(self, "target_url", None) or baseline.get("canonical_origin")
             if not target_url:
                 raise ValueError("Target URL is unavailable for site comparison.")
-            graph = build_application_graph(target_url, self.options, self.results)
-        except Exception:
-            self.logger.exception("Unable to compare the current surface with the site memory.")
+            graph = getattr(self, "_application_graph", None)
+            if not isinstance(graph, dict):
+                graph = build_application_graph(target_url, self.options, self.results)
+            self._application_graph = graph
+        except Exception as graph_error:
+            self.logger.exception("Unable to build the sanitized application graph.")
+            record_pipeline_stage(self.results, "application_graph", "failed", {
+                "error_type": type(graph_error).__name__,
+            })
             plan.update({
                 "mode": "full_scan",
-                "reason": "Surface comparison failed; all selected modules will run.",
+                "reason": "Application graph construction failed; all selected modules will run.",
             })
             store_plan()
             return plan
 
         graph_completeness = graph.get("completeness", {})
+        graph_summary = graph.get("summary", {})
+        graph_status = (
+            "completed"
+            if isinstance(graph_completeness, dict) and graph_completeness.get("complete") is True
+            else "partial"
+        )
+        record_pipeline_stage(self.results, "application_graph", graph_status, {
+            "fingerprint": str(graph.get("fingerprint") or "")[:64],
+            "nodes": int(graph_summary.get("node_count", len(graph.get("nodes", [])) or 0) or 0),
+            "edges": int(graph_summary.get("edge_count", len(graph.get("edges", [])) or 0) or 0),
+            "complete": graph_status == "completed",
+            "omitted": graph_completeness.get("omitted", {}) if isinstance(graph_completeness, dict) else {},
+        })
+
+        if not self.options.get("site_intelligence_enabled", True):
+            plan.update({
+                "mode": "full_scan",
+                "surface_changed": True,
+                "reason": "Persistent site memory is disabled; the in-memory application graph remains available for correlation.",
+            })
+            store_plan()
+            return plan
+
         if (
             not isinstance(graph_completeness, dict)
             or graph_completeness.get("complete") is not True
@@ -1953,6 +2021,27 @@ class EthicalSecurityScannerV7:
 
         self._finalize_passive()
         try:
+            record_pipeline_stage(self.results, "correlation", "running")
+            correlation_summary = self._correlate_findings_with_application_graph()
+            record_pipeline_stage(self.results, "correlation", "completed", correlation_summary)
+        except Exception as correlation_error:
+            self.logger.exception("Finding correlation stage failed.")
+            record_pipeline_stage(self.results, "correlation", "partial", {
+                "error_type": type(correlation_error).__name__,
+            })
+
+        try:
+            record_pipeline_stage(self.results, "verification", "running")
+            verification_summary = self._verify_findings()
+            record_pipeline_stage(self.results, "verification", "completed", verification_summary)
+        except Exception as verification_error:
+            self.logger.exception("Finding evidence verification stage failed.")
+            record_pipeline_stage(self.results, "verification", "partial", {
+                "error_type": type(verification_error).__name__,
+                "active_verification_performed": False,
+            })
+
+        try:
             coverage_report = self._build_module_coverage_report()
             with self.vulnerability_lock:
                 self.results["scan_coverage"] = coverage_report
@@ -2161,7 +2250,138 @@ class EthicalSecurityScannerV7:
         }
         return aliases.get(value, "Info")
 
-    def add_vulnerability(self, name, severity, description, cwe, remediation, evidence, cve=None, confidence=None):
+
+    def _correlate_findings_with_application_graph(self) -> dict:
+        """Link each finding to the closest in-scope route and typed graph evidence."""
+        from .site_intelligence import sanitise_url
+
+        graph = getattr(self, "_application_graph", None)
+        if not isinstance(graph, dict):
+            graph = {}
+        nodes = [item for item in graph.get("nodes", []) if isinstance(item, dict)]
+        edges = [item for item in graph.get("edges", []) if isinstance(item, dict)]
+        endpoint_types = {"route", "api_endpoint", "rpc_endpoint", "websocket_endpoint", "event_stream"}
+        endpoints = {
+            str(node.get("key")): node
+            for node in nodes
+            if node.get("type") in endpoint_types and node.get("key") and node.get("locator")
+        }
+        by_locator = {}
+        for key, node in endpoints.items():
+            by_locator.setdefault(str(node.get("locator")), []).append((key, node))
+
+        outgoing = {}
+        for edge in edges:
+            source = str(edge.get("source_key") or "")
+            outgoing.setdefault(source, []).append(edge)
+
+        findings = self.results.get("vulnerabilities", [])
+        if not isinstance(findings, list):
+            findings = []
+        linked = 0
+        unmapped = 0
+        multi_engine = 0
+
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            evidence = finding.get("evidence", {})
+            evidence = evidence if isinstance(evidence, dict) else {}
+            raw_url = str(
+                evidence.get("url")
+                or evidence.get("vulnerable_url")
+                or evidence.get("source_url")
+                or evidence.get("checked_url")
+                or ""
+            )
+            safe = sanitise_url(
+                raw_url,
+                self.target_url,
+                self.allowed_hosts,
+                sorted(self.network_policy.scope_ports),
+            ) if raw_url else None
+            candidates = by_locator.get(str((safe or {}).get("locator") or ""), [])
+            endpoint_key, endpoint = candidates[0] if candidates else (None, None)
+
+            relation_types = []
+            input_field_keys = set()
+            form_keys = set()
+            if endpoint_key:
+                for edge in outgoing.get(endpoint_key, []):
+                    relation = str(edge.get("type") or "")
+                    if relation in {"accepts_input", "receives_browser_form"}:
+                        relation_types.append(relation)
+                        form_key = str(edge.get("target_key") or "")
+                        if form_key:
+                            form_keys.add(form_key)
+                for form_key in form_keys:
+                    for edge in outgoing.get(form_key, []):
+                        if edge.get("type") == "contains_input":
+                            field_key = str(edge.get("target_key") or "")
+                            if field_key:
+                                input_field_keys.add(field_key)
+                                relation_types.append("contains_input")
+
+            correlation = {
+                "status": "linked" if endpoint_key else "unmapped",
+                "application_graph_fingerprint": str(graph.get("fingerprint") or "")[:64],
+                "application_asset_key": endpoint_key,
+                "endpoint_type": str(endpoint.get("type") or "")[:48] if endpoint else None,
+                "endpoint_locator": str(endpoint.get("locator") or "")[:2048] if endpoint else None,
+                "relationship_types": sorted(set(relation_types))[:8],
+                "related_input_field_keys": sorted(input_field_keys)[:20],
+            }
+            finding["correlation"] = correlation
+            sources = finding.get("source_modules", [])
+            if isinstance(sources, list) and len(set(str(item) for item in sources if item)) > 1:
+                multi_engine += 1
+            if endpoint_key:
+                linked += 1
+            else:
+                unmapped += 1
+
+        return {
+            "findings_considered": len([item for item in findings if isinstance(item, dict)]),
+            "linked_to_application_assets": linked,
+            "unmapped_findings": unmapped,
+            "corroborated_by_multiple_engines": multi_engine,
+            "graph_fingerprint": str(graph.get("fingerprint") or "")[:64],
+        }
+
+    def _verify_findings(self) -> dict:
+        """Validate finding/evidence integrity; never send a verification request."""
+        findings = self.results.get("vulnerabilities", [])
+        findings = findings if isinstance(findings, list) else []
+        counts = {
+            "evidence_supported": 0,
+            "manual_review_required": 0,
+            "invalid_record": 0,
+            "cross_engine_corroborated": 0,
+        }
+        for finding in findings:
+            if not isinstance(finding, dict):
+                counts["invalid_record"] += 1
+                continue
+            verification = verify_finding_evidence(finding)
+            finding["verification"] = verification
+            state = verification.get("verification_status", "invalid_record")
+            counts[state] = counts.get(state, 0) + 1
+            if verification.get("cross_engine_corroborated"):
+                counts["cross_engine_corroborated"] += 1
+
+        return {
+            "findings_considered": sum(
+                1 for item in findings if isinstance(item, dict)
+            ),
+            **counts,
+            "verification_mode": "offline_evidence_integrity",
+            "active_verification_performed": False,
+        }
+
+    def add_vulnerability(
+        self, name, severity, description, cwe, remediation, evidence,
+        cve=None, confidence=None, source_module=None,
+    ):
         """Add a normalized finding with evidence-aware confidence and deduplication.
 
         A module's confidence is treated as a claim, not ground truth: the
@@ -2274,6 +2494,21 @@ class EthicalSecurityScannerV7:
                             or merged_confidence < 0.65
                         )
                     )
+                    prior_sources = existing.get("source_modules", [])
+                    if not isinstance(prior_sources, list):
+                        prior_sources = []
+                    if existing.get("source_module"):
+                        prior_sources.append(existing["source_module"])
+                    if source_module:
+                        prior_sources.append(str(source_module)[:96])
+                    sources = sorted({
+                        str(item).strip()[:96]
+                        for item in prior_sources
+                        if isinstance(item, str) and item.strip()
+                    })[:12]
+                    if sources:
+                        existing["source_modules"] = sources
+                        existing.setdefault("source_module", sources[0])
                     return
 
             self.results["vulnerabilities"].append({
@@ -2294,6 +2529,8 @@ class EthicalSecurityScannerV7:
                 "cvss_is_estimate": True,
                 "cvss_estimate_method": "severity_bucket_not_official_cvss",
                 "detected_at": datetime.now(timezone.utc).isoformat(),
+                "source_module": str(source_module)[:96] if source_module else None,
+                "source_modules": [str(source_module)[:96]] if source_module else [],
             })
             self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
 
