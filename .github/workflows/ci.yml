@@ -476,6 +476,42 @@ jobs:
           fi
           echo "Cancellation gate passed: no additional target requests after finalization ($AFTER_COUNT recorded)."
 
+      - name: Run the unified scanner pipeline against local OWASP Juice Shop and WebGoat
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          # Both intentionally vulnerable training applications share only the
+          # disposable worker's network namespace. They are not published to the runner.
+          docker run -d --name scanner-ci-juice-shop --network container:ethical-scanner-worker bkimminich/juice-shop
+          docker run -d --name scanner-ci-webgoat --network container:ethical-scanner-worker webgoat/webgoat
+
+          docker compose exec -T scanner-worker python - <<'PY'
+          import time
+          import requests
+
+          targets = {
+              "Juice Shop": "http://127.0.0.1:3000/",
+              "WebGoat": "http://127.0.0.1:8080/WebGoat",
+          }
+          for label, url in targets.items():
+              last_error = None
+              for _ in range(100):
+                  try:
+                      response = requests.get(url, timeout=3, allow_redirects=True)
+                      if response.status_code < 500:
+                          print(f"{label} ready: HTTP {response.status_code} at {response.url}")
+                          break
+                  except requests.RequestException as exc:
+                      last_error = exc
+                  time.sleep(2)
+              else:
+                  raise TimeoutError(f"{label} did not start: {last_error}")
+          PY
+
+          # The harness issues only bounded in-scope GET requests and validates
+          # provenance -> graph correlation -> offline evidence verification.
+          docker compose exec -T scanner-worker python scripts/run_owasp_lab_integration.py
+
       - name: Collect service status on failure
         if: failure()
         run: |
@@ -503,4 +539,5 @@ jobs:
           PY
           fi
           docker compose exec -T scanner-worker sh -c 'if [ -f /tmp/scan-fixture/http.pid ]; then kill "$(cat /tmp/scan-fixture/http.pid)" 2>/dev/null || true; fi' || true
+          docker rm -f scanner-ci-juice-shop scanner-ci-webgoat >/dev/null 2>&1 || true
           docker compose down --volumes --remove-orphans
