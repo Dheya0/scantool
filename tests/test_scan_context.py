@@ -66,3 +66,21 @@ def test_get_redis_client_tolerates_partial_scanner_fixture():
     scanner = SimpleNamespace(results={"context": {}}, options={})
     context = ScanContext(scanner)
     assert context.get_redis_client() is None
+
+
+
+def test_get_shared_data_preserves_live_reference_for_existing_modules():
+    context, _ = _context()
+    original = {"known"}
+    context.set_shared_data("urls_found", original)
+    shared = context.get_shared_data("urls_found")
+    shared.add("discovered-later")
+    assert context.get_shared_data("urls_found") == {"known", "discovered-later"}
+
+
+def test_snapshot_shared_data_is_detached_for_read_only_analysis():
+    context, _ = _context()
+    context.set_shared_data("nested", {"items": [1]})
+    snapshot = context.snapshot_shared_data("nested")
+    snapshot["items"].append(2)
+    assert context.get_shared_data("nested") == {"items": [1]}
