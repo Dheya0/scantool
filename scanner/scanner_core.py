@@ -2300,7 +2300,7 @@ class EthicalSecurityScannerV7:
                 raw_url,
                 self.target_url,
                 self.allowed_hosts,
-                sorted(self.network_policy.scope_ports),
+                set(self.network_policy.allowed_http_ports),
             ) if raw_url else None
             candidates = by_locator.get(str((safe or {}).get("locator") or ""), [])
             endpoint_key, endpoint = candidates[0] if candidates else (None, None)
