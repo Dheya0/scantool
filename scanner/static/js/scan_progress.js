@@ -25,6 +25,8 @@ class ScanProgressManager {
             statBlocked: document.getElementById('stat-blocked'),
             statModuleSummary: document.getElementById('stat-module-summary'),
             statModulesProgress: document.getElementById('stat-modules-progress'),
+            moduleList: document.getElementById('scan-engine-list'),
+            moduleMeta: document.getElementById('scan-engine-meta'),
             modulesProgressBar: document.getElementById('modules-progress-bar'),
             networkRateText: document.getElementById('network-rate-text'),
             networkBudgetBar: document.getElementById('network-budget-bar'),
@@ -290,6 +292,118 @@ class ScanProgressManager {
         if (element) element.textContent = value;
     }
 
+    _renderModuleStates(data) {
+        const container = this.elements.moduleList;
+        if (!container) return;
+
+        const states = data.module_states && typeof data.module_states === 'object'
+            && !Array.isArray(data.module_states) ? data.module_states : {};
+        const details = data.module_state_details && typeof data.module_state_details === 'object'
+            && !Array.isArray(data.module_state_details) ? data.module_state_details : {};
+        const scheduled = Array.isArray(data.scheduled_modules)
+            ? [...new Set(data.scheduled_modules.filter(name => typeof name === 'string' && name.trim()).slice(0, 300))]
+            : [];
+        const selected = new Set(Array.isArray(data.selected_modules) ? data.selected_modules : []);
+        const autoEnabled = new Set(Array.isArray(data.auto_enabled_modules) ? data.auto_enabled_modules : []);
+        const rejected = Array.isArray(data.rejected_modules) ? data.rejected_modules.slice(0, 100) : [];
+        const terminal = ['completed', 'error', 'aborted'].includes(this.scanStatus);
+        const moduleNames = scheduled.length ? scheduled : Object.keys(states).slice(0, 300);
+        const statusMeta = {
+            queued: { label: 'بانتظار', className: 'queued' },
+            unstarted: { label: 'لم يبدأ', className: 'unstarted' },
+            running: { label: 'قيد التشغيل', className: 'running' },
+            completed: { label: 'مكتمل', className: 'completed' },
+            partial: { label: 'جزئي', className: 'partial' },
+            cached: { label: 'مخزّن', className: 'cached' },
+            failed: { label: 'فشل', className: 'failed' },
+            timed_out: { label: 'انتهت المهلة', className: 'failed' },
+            skipped: { label: 'متجاوز', className: 'skipped' }
+        };
+        const entries = moduleNames.map(name => {
+            const rawState = typeof states[name] === 'string' ? states[name] : '';
+            const state = statusMeta[rawState] ? rawState : (terminal ? 'unstarted' : 'queued');
+            return { name, state, detail: typeof details[name] === 'string' ? details[name].slice(0, 180) : '' };
+        });
+        const seen = new Set(moduleNames);
+        const rejectedEntries = rejected
+            .filter(item => item && typeof item.name === 'string' && item.name && !seen.has(item.name))
+            .map(item => ({
+                name: item.name.slice(0, 128),
+                state: 'skipped',
+                detail: (typeof item.reason === 'string' ? item.reason : 'not_scheduled').slice(0, 100),
+                rejected: true
+            }));
+
+        const signature = JSON.stringify({
+            status: this.scanStatus,
+            entries,
+            rejected: rejectedEntries
+        });
+        if (signature === this.lastModuleStateSignature) return;
+        this.lastModuleStateSignature = signature;
+
+        const fragment = document.createDocumentFragment();
+        const allEntries = entries.concat(rejectedEntries);
+        if (!allEntries.length) {
+            const empty = document.createElement('p');
+            empty.className = 'scan-engine-empty';
+            empty.textContent = 'بانتظار استلام خطة المحركات من عامل التنفيذ…';
+            fragment.appendChild(empty);
+        } else {
+            allEntries.forEach(entry => {
+                const meta = statusMeta[entry.state] || statusMeta.unstarted;
+                const row = document.createElement('div');
+                row.className = 'scan-engine-item state-' + meta.className;
+
+                const heading = document.createElement('div');
+                heading.className = 'scan-engine-item-heading';
+
+                const name = document.createElement('code');
+                name.dir = 'ltr';
+                name.textContent = entry.name;
+                heading.appendChild(name);
+
+                const badge = document.createElement('span');
+                badge.className = 'scan-engine-state status-' + meta.className;
+                badge.textContent = entry.rejected ? 'مرفوض / غير مجدول' : meta.label;
+                heading.appendChild(badge);
+                row.appendChild(heading);
+
+                const source = autoEnabled.has(entry.name)
+                    ? 'تفعيل تلقائي ضمن خطة الاكتشاف'
+                    : selected.has(entry.name) ? 'محدد في إعدادات الفحص' : '';
+                if (source) {
+                    const sourceLine = document.createElement('small');
+                    sourceLine.className = 'scan-engine-source';
+                    sourceLine.textContent = source;
+                    row.appendChild(sourceLine);
+                }
+                if (entry.detail) {
+                    const detail = document.createElement('small');
+                    detail.className = 'scan-engine-detail';
+                    detail.textContent = entry.detail;
+                    row.appendChild(detail);
+                }
+                fragment.appendChild(row);
+            });
+        }
+
+        container.replaceChildren(fragment);
+        const counts = allEntries.reduce((total, entry) => {
+            total[entry.state] = (total[entry.state] || 0) + 1;
+            return total;
+        }, {});
+        const finished = ['completed', 'partial', 'cached', 'failed', 'timed_out', 'skipped']
+            .reduce((total, state) => total + (counts[state] || 0), 0);
+        const active = counts.running || 0;
+        this._setText(this.elements.moduleMeta,
+            allEntries.length
+                ? allEntries.length.toLocaleString('ar') + ' محرك · ' +
+                    finished.toLocaleString('ar') + ' انتهى · ' +
+                    active.toLocaleString('ar') + ' نشط'
+                : 'لم تصل خطة المحركات بعد');
+    }
+
     _updateUI(data) {
         this.scanStatus = String(data.status || 'queued').toLowerCase();
         this._updateStatusLabel(this.scanStatus);
@@ -328,6 +442,7 @@ class ScanProgressManager {
         const active = this._number(live.modules_active);
         const failed = this._number(live.modules_failed);
         const totalModules = this._number(live.modules_total);
+        this._renderModuleStates(data);
 
         this._setText(this.elements.statRequests, requests.toLocaleString('ar'));
         this._setText(this.elements.statVulns, vulnerabilities.toLocaleString('ar'));

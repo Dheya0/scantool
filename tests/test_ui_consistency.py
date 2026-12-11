@@ -73,3 +73,22 @@ def test_report_download_actions_are_backed_by_registered_routes():
     assert "main.download_report_route" in report
     assert '@main_bp.route(\'/export_report/<scan_id>/<export_format>\')' in routes
     assert '@main_bp.route(\'/download_report/<scan_id>/<lang>\')' in routes
+
+
+def test_live_progress_lists_every_scheduled_engine_and_reports_real_statuses():
+    core = read("scanner/scanner_core.py")
+    api = read("scanner/api_routes.py")
+    progress = read("scanner/static/js/scan_progress.js")
+    template = read("scanner/templates/scan_progress.html")
+
+    assert '"scheduled_modules": json.dumps(scheduled_names' in core
+    assert '"module_state_details": json.dumps(safe_details' in core
+    assert "'scheduled_modules': _decode_status_json_field" in api
+    assert "'module_states': _decode_status_json_field" in api
+    assert "def _decode_status_json_field" in api
+    assert 'id="scan-engine-list"' in template
+    assert 'id="scan-engine-meta"' in template
+    for state in ("queued", "unstarted", "running", "completed", "partial", "failed", "timed_out", "skipped"):
+        assert state + ":" in progress
+    assert "container.replaceChildren(fragment)" in progress
+    assert "name.textContent = entry.name" in progress

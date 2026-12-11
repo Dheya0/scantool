@@ -922,7 +922,26 @@ class EthicalSecurityScannerV7:
             self._module_plan["scheduled_modules"] = scheduled_names
             self._module_total = len(scheduled_names)
             if redis_client:
-                redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
+                redis_client.hset(f"scan:{self.scan_id}", mapping={
+                    "modules_total": self._module_total,
+                    "scheduled_modules": json.dumps(scheduled_names, ensure_ascii=False),
+                    "selected_modules": json.dumps(
+                        self._module_plan.get("selected_modules", []), ensure_ascii=False
+                    ),
+                    "auto_enabled_modules": json.dumps(
+                        self._module_plan.get("auto_enabled_modules", []), ensure_ascii=False
+                    ),
+                    # Never publish free-form import error details to the live UI.
+                    "rejected_modules": json.dumps([
+                        {
+                            "name": str(item.get("name", ""))[:128],
+                            "reason": str(item.get("reason", "not_scheduled"))[:96],
+                            "phase": str(item.get("phase", ""))[:24],
+                        }
+                        for item in self._module_plan.get("rejected_modules", [])
+                        if isinstance(item, dict) and item.get("name")
+                    ], ensure_ascii=False),
+                })
 
             # Authentication must finish before modules that depend on its cookies start.
             if not self._check_if_aborted() and (
@@ -1100,6 +1119,7 @@ class EthicalSecurityScannerV7:
             if detail:
                 details[name] = redact_sensitive_text(detail, max_length=300)
             states = dict(self._module_states)
+            safe_details = dict(details)
             total = getattr(self, "_module_total", 0)
             finished = sum(1 for value in states.values() if value in terminal)
             completed = sum(1 for value in states.values() if value == "completed")
@@ -1120,6 +1140,7 @@ class EthicalSecurityScannerV7:
                     "modules_cached": cached,
                     "modules_active": active,
                     "module_states": json.dumps(states, ensure_ascii=False),
+                    "module_state_details": json.dumps(safe_details, ensure_ascii=False),
                 })
                 if detail:
                     pipe.rpush(

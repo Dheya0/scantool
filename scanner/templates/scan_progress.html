@@ -173,6 +173,15 @@
                     <div id="modules-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="تقدم الوحدات" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                 </div>
                 <div class="scan-side-row"><span class="scan-side-label">مكتمل · مخزّن · نشط · متعثر</span><strong id="stat-module-summary" class="scan-side-value">0 / 0 / 0 / 0</strong></div>
+                <details class="scan-engine-details" open>
+                    <summary>
+                        <span>سجل المحركات المجدولة</span>
+                        <small id="scan-engine-meta">بانتظار خطة التنفيذ</small>
+                    </summary>
+                    <div id="scan-engine-list" class="scan-engine-list" aria-live="polite">
+                        <p class="scan-engine-empty">سيظهر كل محرك وحالته فور استلام خطة التنفيذ.</p>
+                    </div>
+                </details>
             </div>
 
             <div class="scan-side-card" id="scan-budget-card">

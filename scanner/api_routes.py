@@ -17,6 +17,48 @@ from .queueing import enqueue_scan, reconcile_scan_state, cancel_queued_scan, Sc
 from .utils import is_valid_url, validate_scan_options
 from .decorators import api_auth_required
 
+def _decode_status_json_field(info, key, expected_type, default):
+    """Decode an optional Redis JSON field without breaking the status endpoint."""
+    raw = info.get(key) if isinstance(info, dict) else None
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, expected_type):
+        return raw
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return default
+    if not isinstance(raw, str):
+        return default
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
+    return value if isinstance(value, expected_type) else default
+
+
+def _safe_rejected_module_summary(items):
+    """Expose identifiers and reason codes only; keep free-form failure details private."""
+    if not isinstance(items, list):
+        return []
+    safe = []
+    for item in items[:200]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name or len(name) > 128:
+            continue
+        reason = item.get("reason")
+        phase = item.get("phase")
+        safe.append({
+            "name": name,
+            "reason": reason[:96] if isinstance(reason, str) else "not_scheduled",
+            "phase": phase[:24] if isinstance(phase, str) else "",
+        })
+    return safe
+
+
 def _active_redis_client():
     """Use the live app-factory Redis client after reconnects."""
     import scanner as scanner_package
@@ -156,7 +198,16 @@ def get_scan_status(user, scan_id):
             'retry_pending': info.get('retry_pending') == '1',
             'retry_reason': info.get('retry_reason', ''),
         },
-        'module_states': json.loads(info.get('module_states', '{}') or '{}'),
+        'scheduled_modules': _decode_status_json_field(info, 'scheduled_modules', list, []),
+        'selected_modules': _decode_status_json_field(info, 'selected_modules', list, []),
+        'auto_enabled_modules': _decode_status_json_field(info, 'auto_enabled_modules', list, []),
+        'rejected_modules': _safe_rejected_module_summary(
+            _decode_status_json_field(info, 'rejected_modules', list, [])
+        ),
+        'module_states': _decode_status_json_field(info, 'module_states', dict, {}),
+        'module_state_details': _decode_status_json_field(
+            info, 'module_state_details', dict, {}
+        ),
     }
 
     if status in ('completed', 'error', 'aborted'):
