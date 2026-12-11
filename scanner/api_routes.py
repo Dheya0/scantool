@@ -274,6 +274,7 @@ def get_scan_report(user, scan_id):
             'scan_time': results.get('scan_time'),
             'scan_stats': results.get('scan_stats'),
             'scan_coverage': results.get('scan_coverage', {}),
+            'pipeline': results.get('pipeline', {}),
             'site_intelligence': results.get('site_intelligence', {}),
             'vulnerabilities': results.get('vulnerabilities', [])
         }
