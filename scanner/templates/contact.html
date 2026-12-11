@@ -60,7 +60,7 @@
                                 {{ form.message.label(class="form-label") }}
                                 <small id="char-counter" class="form-text text-muted">0 / 500</small>
                             </div>
-                            {{ form.message(class="form-control" + (" is-invalid" if form.message.errors else ""), id="message-textarea") }}
+                            {{ form.message(class="form-control" + (" is-invalid" if form.message.errors else ""), id="message-textarea", maxlength=1000) }}
                              {% for error in form.message.errors %}
                                 <div class="invalid-feedback d-block">{{ error }}</div>
                             {% endfor %}
@@ -78,8 +78,8 @@
 </div>
 {% endblock content %}
 
-{% block scripts %}
+{% block page_scripts %}
 <!-- تحميل السكربت المخصص لهذه الصفحة -->
 <script src="{{ url_for('static', filename='js/contact.js') }}"></script>
 
-{% endblock scripts %}
+{% endblock page_scripts %}

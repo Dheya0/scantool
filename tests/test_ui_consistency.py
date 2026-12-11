@@ -140,3 +140,41 @@ def test_dashboard_theme_toggle_uses_the_shared_theme_controller():
     assert ".chat-theme-toggle" in unified
     assert ".chat-settings-content .form-select" in unified
     assert "background: var(--es-inset) !important" in unified
+
+
+def test_custom_page_scripts_use_the_base_template_script_block():
+    import re
+
+    base = read("scanner/templates/base.html")
+    supported_blocks = set(re.findall(r"{%\s*block\s+([A-Za-z0-9_]+)\s*%}", base))
+    templates = sorted((ROOT / "scanner" / "templates").rglob("*.html"))
+    for template in templates:
+        if template.name == "base.html":
+            continue
+        source = template.read_text(encoding="utf-8")
+        declared = set(re.findall(r"{%\s*block\s+([A-Za-z0-9_]+)\s*%}", source))
+        assert declared.issubset(supported_blocks), (
+            f"{template.name} declares unsupported Jinja blocks: {sorted(declared - supported_blocks)}"
+        )
+
+    expected_scripts = {
+        "contact.html": "js/contact.js",
+        "profile.html": "js/profile.js",
+        "setup_2fa.html": "js/setup_2fa.js",
+        "verify_2fa.html": "js/verfiy_2fa.js",
+    }
+    for template_name, script_path in expected_scripts.items():
+        source = read("scanner/templates/" + template_name)
+        assert "{% block page_scripts %}" in source
+        assert "{% block scripts %}" not in source
+        assert script_path in source
+
+
+def test_static_contact_counter_uses_the_real_server_maximum_without_jinja():
+    script = read("scanner/static/js/contact.js")
+    template = read("scanner/templates/contact.html")
+
+    assert "{{" not in script
+    assert "messageTextarea.getAttribute('maxlength')" in script
+    assert "maxlength=1000" in template
+    assert "const maxLength = Number.isInteger(configuredMaxLength)" in script

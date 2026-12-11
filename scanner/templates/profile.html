@@ -143,7 +143,7 @@
 {% endblock content %}
 
 
-{% block scripts %}
+{% block page_scripts %}
 {{ super() }} <!-- Include base scripts -->
 <script src="{{ url_for('static', filename='js/profile.js') }}"></script>
-{% endblock scripts %}
+{% endblock page_scripts %}

@@ -10,8 +10,12 @@
                 return;
             }
 
-            // A safe way to get maxLength, defaults to 500 if not found in validator
-            const maxLength = parseInt('{{ form.message.validators[-1].max or 500 }}', 10);
+            // This file is served as a static asset, so read the server-rendered
+            // maxlength attribute instead of embedding unevaluated Jinja syntax.
+            const configuredMaxLength = Number(messageTextarea.getAttribute('maxlength'));
+            const maxLength = Number.isInteger(configuredMaxLength) && configuredMaxLength > 0
+                ? configuredMaxLength
+                : 1000;
 
             const updateCounter = () => {
                 const currentLength = messageTextarea.value.length;
