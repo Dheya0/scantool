@@ -764,6 +764,12 @@ class EthicalSecurityScannerV7:
                 and issubclass(cls, modules.ScannerModule)
                 and cls is not modules.ScannerModule
             }
+            registry_diagnostics = modules.get_registry_diagnostics()
+            import_errors = {
+                str(item.get("module")): item
+                for item in registry_diagnostics.get("import_failures", [])
+                if isinstance(item, dict) and item.get("module")
+            }
 
             self._module_plan = {
                 "selected_modules": [],
@@ -771,6 +777,7 @@ class EthicalSecurityScannerV7:
                 "auto_enabled_modules": [],
                 "passive_observers": [],
                 "rejected_modules": [],
+                "module_registry": registry_diagnostics,
             }
             active_modules = []
             configured_modules = self.options.get("modules", []) or []
@@ -786,10 +793,21 @@ class EthicalSecurityScannerV7:
                     self._module_plan["selected_modules"].append(name)
                 cls = all_classes.get(name)
                 if cls is None:
-                    self.logger.warning("Unknown scan module selected and skipped: %s", name)
-                    self._module_plan["rejected_modules"].append({
-                        "name": name, "reason": "module_not_registered",
-                    })
+                    import_error = import_errors.get(name)
+                    rejection = {
+                        "name": name,
+                        "reason": "module_import_failed" if import_error else "module_not_registered",
+                    }
+                    if import_error:
+                        rejection["error_type"] = str(import_error.get("error_type") or "ImportError")
+                        self.logger.warning(
+                            "Selected scan module %s could not be imported (%s).",
+                            name,
+                            rejection["error_type"],
+                        )
+                    else:
+                        self.logger.warning("Unknown scan module selected and skipped: %s", name)
+                    self._module_plan["rejected_modules"].append(rejection)
                     continue
                 if getattr(cls, "IS_PASSIVE", False):
                     if not any(isinstance(item, cls) for item in self.passive_instances):
@@ -1860,8 +1878,9 @@ class EthicalSecurityScannerV7:
         module_execution_gaps = [
             item for item in gaps
             if item.get("category") == "module_execution"
-            or item.get("reason") == "module_not_registered"
-            or item.get("reason") == "invalid_phase"
+            or item.get("reason") in {
+                "module_not_registered", "module_import_failed", "invalid_phase"
+            }
         ]
         module_execution_completeness = (
             "complete" if not module_execution_gaps else "partial"
@@ -1887,6 +1906,7 @@ class EthicalSecurityScannerV7:
             "scheduled_modules": scheduled,
             "auto_enabled_modules": list(plan.get("auto_enabled_modules", []) or []),
             "passive_observers": list(plan.get("passive_observers", []) or []),
+            "module_registry": plan.get("module_registry", {}) or {},
             "detected_protocols": list(routing.get("detected_protocols", []) or []),
             "delta_plan": delta_plan if isinstance(delta_plan, dict) else {},
             "module_states": states,
