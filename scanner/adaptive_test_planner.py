@@ -117,6 +117,7 @@ def build_adaptive_test_plan(
         evidence: list[str] | None = None,
         approval_reasons: list[str] | None = None,
         passive_only: bool = False,
+        candidate_modules: list[str] | None = None,
     ):
         asset_key = str(asset.get("key") or "")
         locator = str(asset.get("locator") or "")
@@ -258,11 +259,33 @@ def build_adaptive_test_plan(
             "approval_reasons": list(dict.fromkeys(approval))[:5],
             "evidence_relations": list(dict.fromkeys(str(item)[:64] for item in (evidence or []) if item))[:12],
             "score_components": component,
-            "candidate_modules": list(_FAMILY_MODULES.get(family, ())),
+            "candidate_modules": sorted({
+                str(name).strip()[:96]
+                for name in (
+                    candidate_modules
+                    if candidate_modules is not None
+                    else _FAMILY_MODULES.get(family, ())
+                )
+                if isinstance(name, str)
+                and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", str(name).strip())
+            })[:12],
         }
         existing = tasks_by_id.get(task_id)
-        if existing is None or task["priority_score"] > existing["priority_score"]:
+        if existing is None:
             tasks_by_id[task_id] = task
+        else:
+            existing["candidate_modules"] = sorted(set(
+                existing.get("candidate_modules", []) + task["candidate_modules"]
+            ))[:12]
+            existing["reasons"] = list(dict.fromkeys(
+                existing.get("reasons", []) + task["reasons"]
+            ))[:_MAX_REASONS]
+            existing["evidence_relations"] = list(dict.fromkeys(
+                existing.get("evidence_relations", []) + task["evidence_relations"]
+            ))[:12]
+            if task["priority_score"] > existing["priority_score"]:
+                task["candidate_modules"] = existing["candidate_modules"]
+                tasks_by_id[task_id] = task
 
     endpoints = []
     for node in nodes:
@@ -422,6 +445,17 @@ def build_adaptive_test_plan(
             )
         for finding in due_prior:
             family = "finding_revalidation_review"
+            source_modules = finding.get("source_modules", [])
+            if not isinstance(source_modules, list):
+                source_modules = []
+            if finding.get("module_name"):
+                source_modules = list(source_modules) + [finding.get("module_name")]
+            prior_modules = sorted({
+                str(name).strip()[:96]
+                for name in source_modules
+                if isinstance(name, str)
+                and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name.strip())
+            })[:12]
             add_task(
                 endpoint,
                 family,
@@ -432,6 +466,7 @@ def build_adaptive_test_plan(
                     ["The historical finding is associated with a high-risk route."]
                     if risk in {"critical", "high"} else []
                 ),
+                candidate_modules=prior_modules,
             )
 
     # GraphQL root operations are first-class test candidates and inherit the
