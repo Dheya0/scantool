@@ -1767,6 +1767,15 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
             "severity": str(metadata.get("severity") or "Info")[:20],
             "confidence": metadata.get("confidence"),
             "locator": str(metadata.get("locator") or "")[:2048],
+            "source_modules": [
+                str(value)[:96]
+                for value in (
+                    metadata.get("source_modules", [])
+                    if isinstance(metadata.get("source_modules", []), list)
+                    else []
+                )
+                if isinstance(value, str) and value.strip()
+            ][:12] or ([str(item.module_name)[:96]] if item.module_name else []),
             "last_seen": item.last_seen.isoformat() if item.last_seen else None,
             "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None,
             "due": _is_due(item.next_review_at, now),
@@ -2122,6 +2131,19 @@ def persist_site_intelligence(
         except (TypeError, ValueError):
             confidence = 0.0
         result_state = "confirmed" if confidence >= 0.85 else "candidate"
+        raw_sources = finding.get("source_modules", [])
+        if not isinstance(raw_sources, (list, tuple, set)):
+            raw_sources = []
+        if finding.get("source_module"):
+            raw_sources = list(raw_sources) + [finding.get("source_module")]
+        source_modules = sorted({
+            str(value).strip()[:96]
+            for value in raw_sources
+            if isinstance(value, str)
+            and value.strip()
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", value.strip())
+        })[:12]
+        primary_source = source_modules[0] if source_modules else ""
         memory_key = _hash(f"finding|{cwe}|{name.casefold()}|{asset_key}")
         evidence_fingerprint = _hash({
             "name": name,
@@ -2135,7 +2157,7 @@ def persist_site_intelligence(
         })
         _upsert_memory(profile.id, scan_id, memory_key, {
             "memory_type": "finding",
-            "module_name": "",
+            "module_name": primary_source,
             "asset_key": asset_key or None,
             "result_state": result_state,
             "target_fingerprint": asset["fingerprint"] if asset else graph["fingerprint"],
@@ -2147,6 +2169,7 @@ def persist_site_intelligence(
                 "severity": severity,
                 "confidence": confidence,
                 "locator": locator,
+                "source_modules": source_modules,
             }),
         })
 
