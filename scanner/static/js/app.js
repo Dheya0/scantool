@@ -3,8 +3,7 @@
   'use strict';
 
   const root = document.documentElement;
-  const themeButton = document.getElementById('theme-toggler');
-  const themeIcon = document.getElementById('theme-icon');
+  const themeButtonSelector = '[data-theme-toggle]';
   const storageKeys = ['scanner_theme', 'theme'];
 
   function readTheme() {
@@ -20,16 +19,17 @@
   function applyTheme(value, persist = false) {
     const theme = value === 'light' ? 'light' : 'dark';
     root.setAttribute('data-bs-theme', theme);
-    if (themeIcon) {
-      themeIcon.className = theme === 'dark' ? 'bi bi-sun-fill' : 'bi bi-moon-stars-fill';
-    }
-    if (themeButton) {
-      const nextLabel = theme === 'dark' ? 'تفعيل المظهر الفاتح' : 'تفعيل المظهر الداكن';
-      themeButton.setAttribute('aria-label', nextLabel);
-      themeButton.setAttribute('title', nextLabel);
-      themeButton.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
-      themeButton.dataset.theme = theme;
-    }
+    const nextLabel = theme === 'dark' ? 'تفعيل المظهر الفاتح' : 'تفعيل المظهر الداكن';
+    document.querySelectorAll(themeButtonSelector).forEach((button) => {
+      const icon = button.querySelector('[data-theme-icon]') || button.querySelector('i');
+      if (icon) {
+        icon.className = theme === 'dark' ? 'bi bi-sun-fill' : 'bi bi-moon-stars-fill';
+      }
+      button.setAttribute('aria-label', nextLabel);
+      button.setAttribute('title', nextLabel);
+      button.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+      button.dataset.theme = theme;
+    });
     if (persist) {
       try {
         window.localStorage.setItem('scanner_theme', theme);
@@ -43,13 +43,14 @@
 
   function initializeTheme() {
     applyTheme(readTheme(), false);
-    if (themeButton && !themeButton.dataset.themeBound) {
-      themeButton.dataset.themeBound = 'true';
-      themeButton.addEventListener('click', () => {
+    document.querySelectorAll(themeButtonSelector).forEach((button) => {
+      if (button.dataset.themeBound === 'true') return;
+      button.dataset.themeBound = 'true';
+      button.addEventListener('click', () => {
         const current = root.getAttribute('data-bs-theme');
         applyTheme(current === 'dark' ? 'light' : 'dark', true);
       });
-    }
+    });
   }
 
   function initializeToasts(scope = document) {

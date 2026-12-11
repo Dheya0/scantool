@@ -96,3 +96,19 @@ def test_live_progress_lists_every_scheduled_engine_and_reports_real_statuses():
         assert state + ":" in progress
     assert "container.replaceChildren(fragment)" in progress
     assert "name.textContent = entry.name" in progress
+
+
+def test_auth_pages_have_visible_shared_theme_controls_and_light_theme_tokens():
+    base = read("scanner/templates/base.html")
+    app = read("scanner/static/js/app.js")
+    auth_css = read("scanner/static/css/auth.css")
+    for page in ("login.html", "register.html"):
+        source = read("scanner/templates/" + page)
+        assert 'data-theme-toggle' in source
+        assert 'data-theme-icon' in source
+        assert 'class="auth-form-topline"' in source
+    assert 'data-theme-toggle' in base
+    assert "querySelectorAll(themeButtonSelector)" in app
+    assert "themeBound" in app
+    assert '[data-bs-theme="light"] body.auth-page .auth-control' in auth_css
+    assert '[data-bs-theme="light"] body.auth-page .auth-form-heading h2' in auth_css

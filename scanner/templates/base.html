@@ -37,7 +37,7 @@
         </ul>
         {% endif %}
         <div class="app-nav-actions">
-          <button class="btn app-theme-toggle" id="theme-toggler" type="button" title="تبديل المظهر" aria-label="تبديل المظهر"><i class="bi bi-sun-fill" id="theme-icon" aria-hidden="true"></i></button>
+          <button class="btn app-theme-toggle" id="theme-toggler" type="button" data-theme-toggle aria-label="تبديل المظهر" title="تبديل المظهر" aria-pressed="false"><i class="bi bi-sun-fill" id="theme-icon" data-theme-icon aria-hidden="true"></i></button>
           {% if current_user.is_authenticated %}
           <div class="dropdown">
             <button class="btn app-user-button dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">

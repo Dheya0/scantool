@@ -253,3 +253,84 @@ body.auth-page::before { opacity: .4; }
     .auth-control, .auth-social-link, .auth-strength-track .progress-bar { transition: none !important; }
     .auth-social-link:hover { transform: none; }
 }
+
+
+/* Auth pages use the same shared theme preference as the rest of the workspace. */
+.auth-form-topline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 18px;
+}
+.auth-topline-note {
+    color: #7786a5;
+    font-size: .68rem;
+    font-weight: 650;
+    letter-spacing: .025em;
+}
+.auth-theme-toggle {
+    display: grid;
+    width: 40px;
+    height: 40px;
+    flex: 0 0 40px;
+    place-items: center;
+    border: 1px solid rgba(154,168,205,.22);
+    border-radius: 12px;
+    color: #aab8ff;
+    background: rgba(255,255,255,.035);
+    transition: border-color .16s ease, background .16s ease, color .16s ease;
+}
+.auth-theme-toggle:hover { border-color: rgba(141,159,255,.58); background: rgba(104,123,255,.1); color: #fff; }
+.auth-theme-toggle:focus-visible { outline: 2px solid var(--es-primary); outline-offset: 3px; }
+
+[data-bs-theme="light"] body.auth-page {
+    background:
+        radial-gradient(circle at 12% 18%, rgba(82,107,232,.12), transparent 34rem),
+        radial-gradient(circle at 88% 78%, rgba(23,139,121,.08), transparent 30rem),
+        #eef2f8;
+}
+[data-bs-theme="light"] body.auth-page .auth-layout {
+    border-color: rgba(42,62,92,.14);
+    background: #fff;
+    box-shadow: 0 24px 70px rgba(28,43,68,.13);
+}
+[data-bs-theme="light"] body.auth-page .auth-main { background: #fff; }
+[data-bs-theme="light"] body.auth-page .auth-form-heading h2 { color: #1c2940; }
+[data-bs-theme="light"] body.auth-page .auth-form-heading p,
+[data-bs-theme="light"] body.auth-page .auth-topline-note,
+[data-bs-theme="light"] body.auth-page .auth-secure-note,
+[data-bs-theme="light"] body.auth-page .auth-policy-note,
+[data-bs-theme="light"] body.auth-page .auth-switch { color: #64738a; }
+[data-bs-theme="light"] body.auth-page .auth-label { color: #33445f; }
+[data-bs-theme="light"] body.auth-page .auth-control {
+    border-color: rgba(42,62,92,.2);
+    background: #f3f6fb !important;
+    color: #1c2940 !important;
+}
+[data-bs-theme="light"] body.auth-page .auth-control::placeholder { color: #8b98aa; }
+[data-bs-theme="light"] body.auth-page .auth-control:focus { background: #fff !important; }
+[data-bs-theme="light"] body.auth-page .auth-input-wrap > i:first-child { color: #71819a; }
+[data-bs-theme="light"] body.auth-page .auth-password-toggle { color: #64738a; }
+[data-bs-theme="light"] body.auth-page .auth-password-toggle:hover { background: rgba(82,107,232,.08); color: #4058d1; }
+[data-bs-theme="light"] body.auth-page .auth-inline-link,
+[data-bs-theme="light"] body.auth-page .auth-switch a { color: #4058d1; }
+[data-bs-theme="light"] body.auth-page .auth-remember { color: #52627b; }
+[data-bs-theme="light"] body.auth-page .auth-remember .form-check-input { background-color: #fff; border-color: #8997ad; }
+[data-bs-theme="light"] body.auth-page .auth-divider { color: #738198; }
+[data-bs-theme="light"] body.auth-page .auth-divider::before,
+[data-bs-theme="light"] body.auth-page .auth-divider::after { background: rgba(42,62,92,.15); }
+[data-bs-theme="light"] body.auth-page .auth-social-link {
+    border-color: rgba(42,62,92,.18);
+    background: #f8faff;
+    color: #34445f;
+}
+[data-bs-theme="light"] body.auth-page .auth-social-link:hover { border-color: rgba(82,107,232,.5); background: #edf1ff; color: #273b80; }
+[data-bs-theme="light"] body.auth-page .auth-field-hint,
+[data-bs-theme="light"] body.auth-page .auth-strength-heading,
+[data-bs-theme="light"] body.auth-page .auth-requirements { color: #687890; }
+[data-bs-theme="light"] body.auth-page .auth-strength-heading strong { color: #4058d1; }
+[data-bs-theme="light"] body.auth-page .auth-strength-track { background: rgba(42,62,92,.12); }
+[data-bs-theme="light"] body.auth-page .auth-theme-toggle { border-color: rgba(42,62,92,.2); color: #4058d1; background: #f7f9fd; }
+[data-bs-theme="light"] body.auth-page .auth-theme-toggle:hover { border-color: #526be8; background: #edf1ff; }
+[data-bs-theme="light"] body.auth-page .auth-remember .form-check-input:checked { background-color: #526be8; border-color: #526be8; }
