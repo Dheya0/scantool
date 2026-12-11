@@ -184,7 +184,19 @@
       {% set registered = registry.get('registered_modules', []) %}
       {% set scheduled_names = coverage.get('scheduled_modules', []) %}
       {% set selected_names = coverage.get('selected_modules', []) %}
-      {% set passive_names = coverage.get('passive_observers', [])|map(attribute='name')|list %}
+      {% set passive_names = namespace(values=[]) %}
+      {% for observer in coverage.get('passive_observers', []) %}
+        {% if observer is mapping %}
+          {% set observer_name = observer.get('name', '') %}
+        {% elif observer is string %}
+          {% set observer_name = observer %}
+        {% else %}
+          {% set observer_name = '' %}
+        {% endif %}
+        {% if observer_name %}
+          {% set passive_names.values = passive_names.values + [observer_name] %}
+        {% endif %}
+      {% endfor %}
       {% if registered or registry.get('import_failures') %}
       <h3 class="subsection-title">{% if lang == 'ar' %}فهرس المحركات المسجلة{% else %}Registered Engine Catalogue{% endif %}</h3>
       <p class="workflow-note">
@@ -198,7 +210,7 @@
       {% for name in registered|sort %}
         <tr><td>{{ name }}</td><td>
           {% if name in scheduled_names %}{% if lang == 'ar' %}مجدول للتنفيذ{% else %}Scheduled{% endif %}
-          {% elif name in passive_names %}{% if lang == 'ar' %}مراقب سلبي{% else %}Passive observer{% endif %}
+          {% elif name in passive_names.values %}{% if lang == 'ar' %}مراقب سلبي{% else %}Passive observer{% endif %}
           {% elif name in selected_names %}{% if lang == 'ar' %}محدد ولم يُجدول{% else %}Selected but not scheduled{% endif %}
           {% else %}{% if lang == 'ar' %}متاح · غير محدد{% else %}Available · not selected{% endif %}{% endif %}
         </td></tr>

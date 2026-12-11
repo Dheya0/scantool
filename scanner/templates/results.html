@@ -294,7 +294,19 @@
         {% set registered = registry.get('registered_modules', []) %}
         {% set scheduled_names = coverage.get('scheduled_modules', []) %}
         {% set selected_names = coverage.get('selected_modules', []) %}
-        {% set passive_names = coverage.get('passive_observers', [])|map(attribute='name')|list %}
+        {% set passive_names = namespace(values=[]) %}
+      {% for observer in coverage.get('passive_observers', []) %}
+        {% if observer is mapping %}
+          {% set observer_name = observer.get('name', '') %}
+        {% elif observer is string %}
+          {% set observer_name = observer %}
+        {% else %}
+          {% set observer_name = '' %}
+        {% endif %}
+        {% if observer_name %}
+          {% set passive_names.values = passive_names.values + [observer_name] %}
+        {% endif %}
+      {% endfor %}
         {% if registered or registry.get('import_failures') %}
         <details class="report-coverage-details mb-3">
           <summary>فهرس المحركات في هذه النسخة · {{ registry.get('registered_count', registered|length) }} مسجل · {{ scheduled_names|length }} مجدول</summary>
@@ -307,7 +319,7 @@
                   <td><code dir="ltr">{{ name }}</code></td>
                   <td>
                     {% if name in scheduled_names %}<span class="badge bg-primary">مجدول للتنفيذ</span>
-                    {% elif name in passive_names %}<span class="badge bg-info text-dark">مراقب سلبي</span>
+                    {% elif name in passive_names.values %}<span class="badge bg-info text-dark">مراقب سلبي</span>
                     {% elif name in selected_names %}<span class="badge bg-warning text-dark">محدد ولم يُجدول</span>
                     {% else %}<span class="badge bg-secondary">متاح · غير محدد</span>{% endif %}
                   </td>

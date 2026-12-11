@@ -98,3 +98,43 @@ def test_site_map_javascript_uses_safe_dom_text_and_no_raw_html_injection():
     assert ".innerHTML" not in source
     assert "pointerdown" in source
     assert "pointermove" in source
+
+
+def test_registered_engine_catalogue_renders_passive_observers_from_raw_and_exported_coverage():
+    from scanner.main_routes import _safe_export_coverage
+
+    html_source = (ROOT / "scanner" / "templates" / "results.html").read_text(encoding="utf-8")
+    pdf_source = REPORT_TEMPLATE.read_text(encoding="utf-8")
+    html_start = html_source.index("{% set registry_raw = coverage.get('module_registry', {}) %}")
+    html_end = html_source.index("{% if coverage.get('coverage_gaps') %}", html_start)
+    pdf_start = pdf_source.index("{% set registry_raw = coverage.get('module_registry', {}) %}")
+    pdf_end = pdf_source.index("{% if coverage.get('module_states') %}", pdf_start)
+
+    coverage = {
+        "module_registry": {
+            "registered_count": 3,
+            "healthy": True,
+            "registered_modules": ["FingerprintModule", "PassiveObserverModule", "CrawlerModule"],
+            "import_failures": [],
+        },
+        "scheduled_modules": ["CrawlerModule"],
+        "selected_modules": ["CrawlerModule"],
+        "passive_observers": [
+            {"name": "FingerprintModule", "source": "automatic"},
+            {"name": "PassiveObserverModule", "source": "operator_selected"},
+        ],
+    }
+    exported_coverage = _safe_export_coverage(coverage)
+    env = Environment(autoescape=True)
+    html_section = env.from_string(html_source[html_start:html_end])
+    pdf_section = env.from_string(pdf_source[pdf_start:pdf_end])
+
+    for candidate in (coverage, exported_coverage):
+        html_rendered = html_section.render(coverage=candidate, lang="ar")
+        pdf_rendered = pdf_section.render(coverage=candidate, lang="ar")
+        assert html_rendered.count("مراقب سلبي") == 2
+        assert pdf_rendered.count("مراقب سلبي") == 2
+        assert "مجدول للتنفيذ" in html_rendered
+        assert "مجدول للتنفيذ" in pdf_rendered
+        assert "متاح · غير محدد" in html_rendered
+        assert "متاح · غير محدد" in pdf_rendered
