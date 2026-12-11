@@ -30,10 +30,10 @@ def test_options_are_deep_copied_from_active_scan():
     assert scanner.options["nested"]["safe"] is True
 
 
-def test_get_shared_data_returns_defensive_copy_for_mutable_values():
+def test_snapshot_shared_data_returns_defensive_copy_for_mutable_values():
     context, _ = _context()
     context.set_shared_data("nested", {"items": [1]})
-    returned = context.get_shared_data("nested")
+    returned = context.snapshot_shared_data("nested")
     returned["items"].append(2)
     assert context.get_shared_data("nested") == {"items": [1]}
 
