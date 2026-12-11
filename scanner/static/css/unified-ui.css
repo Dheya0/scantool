@@ -172,6 +172,12 @@ body.app-body ::selection { color: #fff; background: rgba(82,107,232,.72); }
 .scan-engine-state.status-partial, .scan-engine-state.status-skipped { color: var(--es-warning); }
 .scan-engine-state.status-failed { color: var(--es-danger); }
 .scan-engine-state.status-queued, .scan-engine-state.status-unstarted { color: var(--es-muted); }
+.scan-engine-item.state-rejected, .scan-engine-item.state-failed { border-inline-start-color: var(--es-danger); }
+.scan-engine-item.state-unselected, .scan-engine-item.state-not-scheduled, .scan-engine-item.state-passive { border-inline-start-color: var(--es-line-strong); }
+.scan-engine-state.status-rejected, .scan-engine-state.status-failed { color: var(--es-danger); }
+.scan-engine-state.status-not-scheduled { color: var(--es-warning); }
+.scan-engine-state.status-unselected, .scan-engine-state.status-passive { color: var(--es-muted); }
+
 @media(max-width:1000px) { .scan-engine-list { max-height: 280px; } }
 
 .site-map-panel, .site-map-card, .adaptive-plan-panel, .site-map-detail {

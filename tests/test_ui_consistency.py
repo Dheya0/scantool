@@ -57,10 +57,10 @@ def test_reports_expose_the_actual_execution_and_finding_lineage_contracts():
     html_report = read("scanner/templates/results.html")
     pdf_report = read("scanner/templates/report_template.html")
 
-    for token in ("execution-audit-card", "module_states", "coverage_gaps", "finding-lineage",
+    for token in ("execution-audit-card", "module_registry", "registered_modules", "coverage_gaps", "finding-lineage",
                   "source_modules", "correlation", "verification_mode", "active_verification_performed"):
         assert token in html_report
-    for token in ("execution-pipeline", "module_states", "source_modules",
+    for token in ("execution-pipeline", "module_registry", "registered_modules", "module_states", "source_modules",
                   "correlation", "verification_mode", "active_verification_performed"):
         assert token in pdf_report
 
@@ -88,6 +88,9 @@ def test_live_progress_lists_every_scheduled_engine_and_reports_real_statuses():
     assert "def _decode_status_json_field" in api
     assert 'id="scan-engine-list"' in template
     assert 'id="scan-engine-meta"' in template
+    assert "available_modules" in progress
+    assert "registry_import_failures" in progress
+    assert "auto_enabled_modules" in progress
     for state in ("queued", "unstarted", "running", "completed", "partial", "failed", "timed_out", "skipped"):
         assert state + ":" in progress
     assert "container.replaceChildren(fragment)" in progress

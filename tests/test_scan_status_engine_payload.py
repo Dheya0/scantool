@@ -51,3 +51,33 @@ def test_rejected_module_summary_only_exposes_bounded_identifiers_and_reason_cod
     ]
     assert "private.example" not in repr(result)
     assert len(_safe_rejected_module_summary([{"name": "M", "reason": "x"}] * 250)) == 200
+
+
+def test_module_name_normalizer_supports_legacy_metadata_records_and_deduplicates():
+    from scanner.api_routes import _safe_module_name_list
+
+    assert _safe_module_name_list([
+        "CrawlerModule",
+        {"name": "FingerprintModule", "reason": "technology_fingerprinting"},
+        {"name": "CrawlerModule"},
+        {"name": None},
+        "  ",
+    ]) == ["CrawlerModule", "FingerprintModule"]
+
+
+def test_registry_failure_summary_does_not_expose_exception_payloads():
+    from scanner.api_routes import _safe_registry_import_failure_summary
+
+    raw = [{
+        "module": "BrokenEngine",
+        "reason": "import_failed",
+        "error_type": "ModuleNotFoundError",
+        "traceback": "/private/path/secret.py?token=hidden",
+    }]
+    summary = _safe_registry_import_failure_summary(raw)
+    assert summary == [{
+        "module": "BrokenEngine",
+        "reason": "import_failed",
+        "error_type": "ModuleNotFoundError",
+    }]
+    assert "private/path" not in repr(summary)

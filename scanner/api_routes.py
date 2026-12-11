@@ -38,6 +38,44 @@ def _decode_status_json_field(info, key, expected_type, default):
     return value if isinstance(value, expected_type) else default
 
 
+def _safe_module_name_list(items):
+    """Normalize module-name arrays that may contain legacy metadata dictionaries."""
+    if not isinstance(items, list):
+        return []
+    names = []
+    seen = set()
+    for item in items[:500]:
+        name = item if isinstance(item, str) else item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str):
+            continue
+        name = name.strip()[:128]
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _safe_registry_import_failure_summary(items):
+    """Return import-failure identifiers and error classes, never exception text."""
+    if not isinstance(items, list):
+        return []
+    safe = []
+    for item in items[:200]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("module")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        error_type = item.get("error_type")
+        reason = item.get("reason")
+        safe.append({
+            "module": name.strip()[:128],
+            "reason": reason[:96] if isinstance(reason, str) else "import_failed",
+            "error_type": error_type[:96] if isinstance(error_type, str) else "ImportError",
+        })
+    return safe
+
+
 def _safe_rejected_module_summary(items):
     """Expose identifiers and reason codes only; keep free-form failure details private."""
     if not isinstance(items, list):
@@ -198,9 +236,25 @@ def get_scan_status(user, scan_id):
             'retry_pending': info.get('retry_pending') == '1',
             'retry_reason': info.get('retry_reason', ''),
         },
-        'scheduled_modules': _decode_status_json_field(info, 'scheduled_modules', list, []),
-        'selected_modules': _decode_status_json_field(info, 'selected_modules', list, []),
-        'auto_enabled_modules': _decode_status_json_field(info, 'auto_enabled_modules', list, []),
+        'available_modules': _safe_module_name_list(
+            _decode_status_json_field(info, 'available_modules', list, [])
+        ),
+        'scheduled_modules': _safe_module_name_list(
+            _decode_status_json_field(info, 'scheduled_modules', list, [])
+        ),
+        'selected_modules': _safe_module_name_list(
+            _decode_status_json_field(info, 'selected_modules', list, [])
+        ),
+        'auto_enabled_modules': _safe_module_name_list(
+            _decode_status_json_field(info, 'auto_enabled_modules', list, [])
+        ),
+        'passive_observers': _safe_module_name_list(
+            _decode_status_json_field(info, 'passive_observers', list, [])
+        ),
+        'registry_healthy': info.get('registry_healthy') == '1',
+        'registry_import_failures': _safe_registry_import_failure_summary(
+            _decode_status_json_field(info, 'registry_import_failures', list, [])
+        ),
         'rejected_modules': _safe_rejected_module_summary(
             _decode_status_json_field(info, 'rejected_modules', list, [])
         ),

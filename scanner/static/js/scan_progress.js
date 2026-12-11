@@ -295,88 +295,90 @@ class ScanProgressManager {
     _renderModuleStates(data) {
         const container = this.elements.moduleList;
         if (!container) return;
-
-        const states = data.module_states && typeof data.module_states === 'object'
-            && !Array.isArray(data.module_states) ? data.module_states : {};
-        const details = data.module_state_details && typeof data.module_state_details === 'object'
-            && !Array.isArray(data.module_state_details) ? data.module_state_details : {};
-        const scheduled = Array.isArray(data.scheduled_modules)
-            ? [...new Set(data.scheduled_modules.filter(name => typeof name === 'string' && name.trim()).slice(0, 300))]
-            : [];
-        const selected = new Set(Array.isArray(data.selected_modules) ? data.selected_modules : []);
-        const autoEnabled = new Set(Array.isArray(data.auto_enabled_modules) ? data.auto_enabled_modules : []);
-        const rejected = Array.isArray(data.rejected_modules) ? data.rejected_modules.slice(0, 100) : [];
-        const terminal = ['completed', 'error', 'aborted'].includes(this.scanStatus);
-        const moduleNames = scheduled.length ? scheduled : Object.keys(states).slice(0, 300);
-        const statusMeta = {
-            queued: { label: 'بانتظار', className: 'queued' },
-            unstarted: { label: 'لم يبدأ', className: 'unstarted' },
-            running: { label: 'قيد التشغيل', className: 'running' },
-            completed: { label: 'مكتمل', className: 'completed' },
-            partial: { label: 'جزئي', className: 'partial' },
-            cached: { label: 'مخزّن', className: 'cached' },
-            failed: { label: 'فشل', className: 'failed' },
-            timed_out: { label: 'انتهت المهلة', className: 'failed' },
-            skipped: { label: 'متجاوز', className: 'skipped' }
+        const namesFrom = values => {
+            if (!Array.isArray(values)) return [];
+            const names = values.map(item => typeof item === 'string' ? item :
+                (item && typeof item.name === 'string' ? item.name : ''))
+                .map(name => name.trim().slice(0, 128)).filter(Boolean);
+            return [...new Set(names)].slice(0, 400);
         };
+        const states = data.module_states && typeof data.module_states === 'object' && !Array.isArray(data.module_states) ? data.module_states : {};
+        const details = data.module_state_details && typeof data.module_state_details === 'object' && !Array.isArray(data.module_state_details) ? data.module_state_details : {};
+        const available = namesFrom(data.available_modules);
+        const scheduled = namesFrom(data.scheduled_modules);
+        const selected = new Set(namesFrom(data.selected_modules));
+        const autoEnabled = new Set(namesFrom(data.auto_enabled_modules));
+        const passive = new Set(namesFrom(data.passive_observers));
+        const rejected = Array.isArray(data.rejected_modules) ? data.rejected_modules : [];
+        const importFailures = Array.isArray(data.registry_import_failures) ? data.registry_import_failures : [];
+        const rejectedByName = new Map();
+        rejected.slice(0, 100).forEach(item => {
+            if (item && typeof item.name === 'string' && item.name) rejectedByName.set(item.name, String(item.reason || 'not_scheduled').slice(0, 96));
+        });
+        importFailures.slice(0, 100).forEach(item => {
+            if (item && typeof item.module === 'string' && item.module) rejectedByName.set(item.module, 'import_failed:' + String(item.error_type || 'ImportError').slice(0, 80));
+        });
+        const terminal = ['completed', 'error', 'aborted'].includes(this.scanStatus);
+        const meta = {
+            queued: ['بانتظار', 'queued'], unstarted: ['لم يبدأ', 'unstarted'],
+            running: ['قيد التشغيل', 'running'], completed: ['مكتمل', 'completed'],
+            partial: ['جزئي', 'partial'], cached: ['مخزّن', 'cached'],
+            failed: ['فشل', 'failed'], timed_out: ['انتهت المهلة', 'failed'],
+            skipped: ['متجاوز', 'skipped'], rejected: ['مرفوض / غير مجدول', 'rejected'],
+            passive: ['مراقب سلبي', 'passive'], not_scheduled: ['محدد ولم يُجدول', 'not-scheduled'],
+            unselected: ['متاح · غير محدد', 'unselected']
+        };
+        const scheduledSet = new Set(scheduled);
+        const moduleNames = [...new Set([...available, ...scheduled, ...selected, ...passive, ...rejectedByName.keys(), ...Object.keys(states)])].slice(0, 500);
         const entries = moduleNames.map(name => {
-            const rawState = typeof states[name] === 'string' ? states[name] : '';
-            const state = statusMeta[rawState] ? rawState : (terminal ? 'unstarted' : 'queued');
-            return { name, state, detail: typeof details[name] === 'string' ? details[name].slice(0, 180) : '' };
+            const raw = typeof states[name] === 'string' ? states[name] : '';
+            let state;
+            if (raw && meta[raw]) state = raw;
+            else if (rejectedByName.has(name)) state = 'rejected';
+            else if (scheduledSet.has(name)) state = terminal ? 'unstarted' : 'queued';
+            else if (passive.has(name)) state = 'passive';
+            else if (selected.has(name)) state = 'not_scheduled';
+            else state = 'unselected';
+            let detail = typeof details[name] === 'string' ? details[name].slice(0, 180) : '';
+            if (state === 'rejected') detail = rejectedByName.get(name) || 'تعذر إدراج المحرك في خطة التنفيذ.';
+            return { name, state, detail };
         });
-        const seen = new Set(moduleNames);
-        const rejectedEntries = rejected
-            .filter(item => item && typeof item.name === 'string' && item.name && !seen.has(item.name))
-            .map(item => ({
-                name: item.name.slice(0, 128),
-                state: 'skipped',
-                detail: (typeof item.reason === 'string' ? item.reason : 'not_scheduled').slice(0, 100),
-                rejected: true
-            }));
-
-        const signature = JSON.stringify({
-            status: this.scanStatus,
-            entries,
-            rejected: rejectedEntries
-        });
+        const signature = JSON.stringify({ status: this.scanStatus, available, scheduled, entries });
         if (signature === this.lastModuleStateSignature) return;
         this.lastModuleStateSignature = signature;
-
         const fragment = document.createDocumentFragment();
-        const allEntries = entries.concat(rejectedEntries);
-        if (!allEntries.length) {
+        if (!entries.length) {
             const empty = document.createElement('p');
             empty.className = 'scan-engine-empty';
-            empty.textContent = 'بانتظار استلام خطة المحركات من عامل التنفيذ…';
+            empty.textContent = 'بانتظار استلام فهرس المحركات من عامل التنفيذ…';
             fragment.appendChild(empty);
         } else {
-            allEntries.forEach(entry => {
-                const meta = statusMeta[entry.state] || statusMeta.unstarted;
+            entries.forEach(entry => {
+                const itemMeta = meta[entry.state] || meta.unstarted;
                 const row = document.createElement('div');
-                row.className = 'scan-engine-item state-' + meta.className;
-
+                row.className = 'scan-engine-item state-' + itemMeta[1];
                 const heading = document.createElement('div');
                 heading.className = 'scan-engine-item-heading';
-
                 const name = document.createElement('code');
                 name.dir = 'ltr';
                 name.textContent = entry.name;
                 heading.appendChild(name);
-
                 const badge = document.createElement('span');
-                badge.className = 'scan-engine-state status-' + meta.className;
-                badge.textContent = entry.rejected ? 'مرفوض / غير مجدول' : meta.label;
+                badge.className = 'scan-engine-state status-' + itemMeta[1];
+                badge.textContent = itemMeta[0];
                 heading.appendChild(badge);
                 row.appendChild(heading);
-
-                const source = autoEnabled.has(entry.name)
-                    ? 'تفعيل تلقائي ضمن خطة الاكتشاف'
-                    : selected.has(entry.name) ? 'محدد في إعدادات الفحص' : '';
+                let source = '';
+                if (passive.has(entry.name)) source = 'مراقب سلبي يحلل الاستجابات المرصودة';
+                else if (autoEnabled.has(entry.name)) source = 'أُضيف تلقائياً ضمن خطة الفحص';
+                else if (selected.has(entry.name)) source = 'محدد في إعدادات الفحص';
+                else if (entry.state === 'unselected') source = 'محرك مسجل ومتاح لكنه غير محدد لهذه الجلسة';
+                else if (entry.state === 'not_scheduled') source = 'تم تحديد المحرك لكنه لم يدخل جدول التنفيذ';
                 if (source) {
-                    const sourceLine = document.createElement('small');
-                    sourceLine.className = 'scan-engine-source';
-                    sourceLine.textContent = source;
-                    row.appendChild(sourceLine);
+                    const note = document.createElement('small');
+                    note.className = 'scan-engine-source';
+                    note.textContent = source;
+                    row.appendChild(note);
                 }
                 if (entry.detail) {
                     const detail = document.createElement('small');
@@ -387,21 +389,15 @@ class ScanProgressManager {
                 fragment.appendChild(row);
             });
         }
-
         container.replaceChildren(fragment);
-        const counts = allEntries.reduce((total, entry) => {
-            total[entry.state] = (total[entry.state] || 0) + 1;
-            return total;
-        }, {});
-        const finished = ['completed', 'partial', 'cached', 'failed', 'timed_out', 'skipped']
-            .reduce((total, state) => total + (counts[state] || 0), 0);
-        const active = counts.running || 0;
-        this._setText(this.elements.moduleMeta,
-            allEntries.length
-                ? allEntries.length.toLocaleString('ar') + ' محرك · ' +
-                    finished.toLocaleString('ar') + ' انتهى · ' +
-                    active.toLocaleString('ar') + ' نشط'
-                : 'لم تصل خطة المحركات بعد');
+        const active = entries.filter(item => item.state === 'running').length;
+        const summary = [
+            available.length.toLocaleString('ar') + ' متاح',
+            scheduled.length.toLocaleString('ar') + ' مجدول',
+            active.toLocaleString('ar') + ' نشط'
+        ];
+        if (importFailures.length) summary.push(importFailures.length.toLocaleString('ar') + ' تعذر تحميلها');
+        this._setText(this.elements.moduleMeta, summary.join(' · '));
     }
 
     _updateUI(data) {

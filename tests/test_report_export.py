@@ -114,7 +114,21 @@ def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
             "overall_coverage_completeness": "partial",
             "module_execution_completeness": "complete",
             "surface_coverage_completeness": "partial",
+            "selected_modules": ["SQLInjectionModule"],
             "scheduled_modules": ["SQLInjectionModule", "XSSModule"],
+            "auto_enabled_modules": [{"name": "FingerprintModule", "reason": "technology_fingerprinting"}],
+            "passive_observers": [{"name": "FingerprintModule", "source": "automatic"}],
+            "module_registry": {
+                "registered_count": 3,
+                "healthy": False,
+                "registered_modules": ["SQLInjectionModule", "XSSModule", "FingerprintModule"],
+                "import_failures": [{
+                    "module": "BrokenEngine",
+                    "reason": "import_failed",
+                    "error_type": "ModuleNotFoundError",
+                    "traceback": "/private/secret/traceback.py?token=never-export",
+                }],
+            },
             "module_states": {"SQLInjectionModule": "completed", "XSSModule": "failed"},
             "counts": {"scheduled": 2, "completed": 1, "failed": 1},
             "coverage_gaps": [{
@@ -157,10 +171,20 @@ def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
     assert exported["pipeline"]["status"] == "partial"
     assert exported["pipeline"]["stages"]["verification"]["status"] == "completed"
     assert exported["scan_coverage"]["module_states"]["XSSModule"] == "failed"
+    assert exported["scan_coverage"]["module_registry"]["registered_count"] == 3
+    assert exported["scan_coverage"]["module_registry"]["healthy"] is False
+    assert exported["scan_coverage"]["module_registry"]["registered_modules"] == [
+        "FingerprintModule", "SQLInjectionModule", "XSSModule"
+    ]
+    assert exported["scan_coverage"]["auto_enabled_modules"] == ["FingerprintModule"]
+    assert exported["scan_coverage"]["passive_observers"] == ["FingerprintModule"]
+    assert exported["scan_coverage"]["module_registry"]["import_failures"] == [{
+        "module": "BrokenEngine", "reason": "import_failed", "error_type": "ModuleNotFoundError"
+    }]
     assert finding["source_modules"] == ["SQLInjectionModule", "XSSModule"]
     assert finding["correlation"]["status"] == "linked"
     assert finding["correlation"]["relationship_types"] == ["accepts_input", "contains_input"]
     assert "endpoint_locator" not in finding["correlation"]
     assert finding["verification"]["active_verification_performed"] is False
-    for secret in ("private/path", "secret-private-asset-key", "token=not-exported", "?secret=private"):
+    for secret in ("private/path", "secret-private-asset-key", "token=not-exported", "?secret=private", "private/secret", "never-export"):
         assert secret not in encoded

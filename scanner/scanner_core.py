@@ -924,6 +924,9 @@ class EthicalSecurityScannerV7:
             if redis_client:
                 redis_client.hset(f"scan:{self.scan_id}", mapping={
                     "modules_total": self._module_total,
+                    "available_modules": json.dumps(
+                        registry_diagnostics.get("registered_modules", []), ensure_ascii=False
+                    ),
                     "scheduled_modules": json.dumps(scheduled_names, ensure_ascii=False),
                     "selected_modules": json.dumps(
                         self._module_plan.get("selected_modules", []), ensure_ascii=False
@@ -931,6 +934,13 @@ class EthicalSecurityScannerV7:
                     "auto_enabled_modules": json.dumps(
                         self._module_plan.get("auto_enabled_modules", []), ensure_ascii=False
                     ),
+                    "passive_observers": json.dumps(
+                        self._module_plan.get("passive_observers", []), ensure_ascii=False
+                    ),
+                    "registry_import_failures": json.dumps(
+                        registry_diagnostics.get("import_failures", []), ensure_ascii=False
+                    ),
+                    "registry_healthy": "1" if registry_diagnostics.get("healthy", False) else "0",
                     # Never publish free-form import error details to the live UI.
                     "rejected_modules": json.dumps([
                         {
@@ -1573,9 +1583,22 @@ class EthicalSecurityScannerV7:
             self._module_total = len(set(scheduled))
             if redis_client:
                 try:
-                    redis_client.hset(f"scan:{self.scan_id}", "modules_total", self._module_total)
+                    redis_client.hset(f"scan:{self.scan_id}", mapping={
+                        "modules_total": self._module_total,
+                        "scheduled_modules": json.dumps(scheduled, ensure_ascii=False),
+                        "auto_enabled_modules": json.dumps(auto_enabled, ensure_ascii=False),
+                        "rejected_modules": json.dumps([
+                            {
+                                "name": str(item.get("name", ""))[:128],
+                                "reason": str(item.get("reason", "not_scheduled"))[:96],
+                                "phase": str(item.get("phase", ""))[:24],
+                            }
+                            for item in plan.get("rejected_modules", [])
+                            if isinstance(item, dict) and item.get("name")
+                        ], ensure_ascii=False),
+                    })
                 except Exception:
-                    self.logger.exception("Unable to publish dynamically routed module count.")
+                    self.logger.exception("Unable to publish dynamically routed module plan.")
             self.logger.info("Surface-driven adaptive modules scheduled: %s", ", ".join(added))
         return added
 

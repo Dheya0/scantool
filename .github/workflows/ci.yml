@@ -154,7 +154,22 @@ jobs:
           EOF
 
       - name: Build and start the full production stack
-        run: docker compose up -d --build
+        run: |
+          set -euo pipefail
+          # Docker Hub occasionally returns transient OAuth 5xx responses. Retry
+          # the same idempotent compose operation without weakening the smoke test.
+          for attempt in 1 2 3 4 5; do
+            if docker compose up -d --build; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Production stack setup failed after five Docker Hub retries."
+              exit 1
+            fi
+            delay=$((attempt * 12))
+            echo "Compose setup failed on attempt $attempt; retrying in ${delay}s."
+            sleep "$delay"
+          done
 
       - name: Wait for the web service health endpoint
         run: |
@@ -487,8 +502,26 @@ jobs:
           set -euo pipefail
           # Both intentionally vulnerable training applications share only the
           # disposable worker's network namespace. They are not published to the runner.
-          docker run -d --name scanner-ci-juice-shop --network container:ethical-scanner-worker bkimminich/juice-shop
-          docker run -d --name scanner-ci-webgoat --network container:ethical-scanner-worker webgoat/webgoat
+          pull_with_retry() {
+            local image="$1"
+            for attempt in 1 2 3 4 5; do
+              if docker pull "$image"; then
+                return 0
+              fi
+              if [ "$attempt" -eq 5 ]; then
+                echo "Unable to pull $image after five Docker Hub retries."
+                return 1
+              fi
+              delay=$((attempt * 12))
+              echo "Docker pull for $image failed on attempt $attempt; retrying in ${delay}s."
+              sleep "$delay"
+            done
+          }
+
+          pull_with_retry bkimminich/juice-shop
+          pull_with_retry webgoat/webgoat
+          docker run --pull=never -d --name scanner-ci-juice-shop --network container:ethical-scanner-worker bkimminich/juice-shop
+          docker run --pull=never -d --name scanner-ci-webgoat --network container:ethical-scanner-worker webgoat/webgoat
 
           docker compose exec -T scanner-worker python - <<'PY'
           import time

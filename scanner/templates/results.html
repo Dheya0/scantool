@@ -288,6 +288,47 @@
           </div>
         </details>
         {% endif %}
+
+        {% set registry_raw = coverage.get('module_registry', {}) %}
+        {% set registry = registry_raw if registry_raw is mapping else {} %}
+        {% set registered = registry.get('registered_modules', []) %}
+        {% set scheduled_names = coverage.get('scheduled_modules', []) %}
+        {% set selected_names = coverage.get('selected_modules', []) %}
+        {% set passive_names = coverage.get('passive_observers', [])|map(attribute='name')|list %}
+        {% if registered or registry.get('import_failures') %}
+        <details class="report-coverage-details mb-3">
+          <summary>فهرس المحركات في هذه النسخة · {{ registry.get('registered_count', registered|length) }} مسجل · {{ scheduled_names|length }} مجدول</summary>
+          <div class="report-coverage-detail-body table-responsive">
+            <table class="table table-sm engine-state-table mb-0">
+              <thead><tr><th>المحرك المسجل</th><th>وضعه في الجلسة</th></tr></thead>
+              <tbody>
+              {% for name in registered|sort %}
+                <tr>
+                  <td><code dir="ltr">{{ name }}</code></td>
+                  <td>
+                    {% if name in scheduled_names %}<span class="badge bg-primary">مجدول للتنفيذ</span>
+                    {% elif name in passive_names %}<span class="badge bg-info text-dark">مراقب سلبي</span>
+                    {% elif name in selected_names %}<span class="badge bg-warning text-dark">محدد ولم يُجدول</span>
+                    {% else %}<span class="badge bg-secondary">متاح · غير محدد</span>{% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+            {% if registry.get('import_failures') %}
+              <div class="alert alert-warning small mt-3 mb-0">
+                <strong>تعذر استيراد بعض ملفات المحركات:</strong>
+                <ul class="mb-0 mt-2">{% for failure in registry.get('import_failures', [])[:100] %}
+                  <li><code dir="ltr">{{ failure.get('module', 'unknown') }}</code> — {{ failure.get('reason', 'import_failed') }}{% if failure.get('error_type') %} ({{ failure.get('error_type') }}){% endif %}</li>
+                {% endfor %}</ul>
+              </div>
+            {% else %}
+              <p class="small text-success mt-3 mb-0">لم يسجل فهرس المحركات أخطاء استيراد.</p>
+            {% endif %}
+          </div>
+        </details>
+        {% endif %}
+
         {% if coverage.get('coverage_gaps') %}
         <details class="report-coverage-details coverage-gap-list mb-3"><summary>فجوات التغطية · {{ coverage.get('coverage_gaps',[])|length }}</summary><div class="report-coverage-detail-body"><ul class="mb-0">
           {% for gap in coverage.get('coverage_gaps',[])[:100] %}

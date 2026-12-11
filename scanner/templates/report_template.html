@@ -178,6 +178,38 @@
         <div class="summary-card"><div class="value">{{ counts.get('failed',0) + counts.get('timed_out',0) }}</div><div class="label">{% if lang == 'ar' %}فشل / مهلة{% else %}Failed / timeout{% endif %}</div></div>
         <div class="summary-card"><div class="value">{{ counts.get('unstarted',coverage.get('unstarted_modules',[])|length) }}</div><div class="label">{% if lang == 'ar' %}لم تبدأ{% else %}Unstarted{% endif %}</div></div>
       </div>
+
+      {% set registry_raw = coverage.get('module_registry', {}) %}
+      {% set registry = registry_raw if registry_raw is mapping else {} %}
+      {% set registered = registry.get('registered_modules', []) %}
+      {% set scheduled_names = coverage.get('scheduled_modules', []) %}
+      {% set selected_names = coverage.get('selected_modules', []) %}
+      {% set passive_names = coverage.get('passive_observers', [])|map(attribute='name')|list %}
+      {% if registered or registry.get('import_failures') %}
+      <h3 class="subsection-title">{% if lang == 'ar' %}فهرس المحركات المسجلة{% else %}Registered Engine Catalogue{% endif %}</h3>
+      <p class="workflow-note">
+        {% if lang == 'ar' %}المحرك المتاح وغير المحدد لا يُعد فاشلاً؛ ويُعرض منفصلاً عن المحركات المجدولة للتنفيذ.{% else %}Available but unselected engines are not failures and are shown separately from scheduled engines.{% endif %}
+        {{ registry.get('registered_count', registered|length) }} registered · {{ scheduled_names|length }} scheduled
+      </p>
+      <table class="workflow-table"><thead><tr>
+        <th>{% if lang == 'ar' %}المحرك{% else %}Engine{% endif %}</th>
+        <th>{% if lang == 'ar' %}وضعه في الجلسة{% else %}Session state{% endif %}</th>
+      </tr></thead><tbody>
+      {% for name in registered|sort %}
+        <tr><td>{{ name }}</td><td>
+          {% if name in scheduled_names %}{% if lang == 'ar' %}مجدول للتنفيذ{% else %}Scheduled{% endif %}
+          {% elif name in passive_names %}{% if lang == 'ar' %}مراقب سلبي{% else %}Passive observer{% endif %}
+          {% elif name in selected_names %}{% if lang == 'ar' %}محدد ولم يُجدول{% else %}Selected but not scheduled{% endif %}
+          {% else %}{% if lang == 'ar' %}متاح · غير محدد{% else %}Available · not selected{% endif %}{% endif %}
+        </td></tr>
+      {% endfor %}
+      </tbody></table>
+      {% if registry.get('import_failures') %}
+        <p class="workflow-note">{% if lang == 'ar' %}أخطاء استيراد المحركات:{% else %}Engine import failures:{% endif %}
+        {% for failure in registry.get('import_failures', [])[:100] %}{{ failure.get('module','unknown') }} ({{ failure.get('error_type','ImportError') }}){% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
+      {% endif %}
+
       {% if coverage.get('module_states') %}
       <table class="workflow-table"><thead><tr><th>{% if lang == 'ar' %}المحرك{% else %}Engine{% endif %}</th><th>{% if lang == 'ar' %}الحالة{% else %}State{% endif %}</th></tr></thead>
         <tbody>{% for name,state in coverage.get('module_states',{})|dictsort %}<tr><td>{{ name }}</td><td>{{ state }}</td></tr>{% endfor %}</tbody>

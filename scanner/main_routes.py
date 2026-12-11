@@ -1490,6 +1490,18 @@ def _safe_export_identifier_list(value, limit=20):
     })[:limit]
 
 
+def _safe_export_module_names(values, limit=300):
+    """Normalize strings or module metadata records into a safe identifier list."""
+    if not isinstance(values, (list, tuple, set)):
+        return []
+    names = set()
+    for item in values:
+        name = item if isinstance(item, str) else item.get("name") if isinstance(item, dict) else None
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name.strip()):
+            names.add(name.strip())
+    return sorted(names)[:limit]
+
+
 def _safe_export_finding(finding):
     if not isinstance(finding, dict):
         return {}
@@ -1649,10 +1661,44 @@ def _safe_export_coverage(coverage):
         value = coverage.get(field)
         if isinstance(value, str) and value in {"complete", "partial", "unknown"}:
             safe[field] = value
-    for field in ("selected_modules", "scheduled_modules", "auto_enabled_modules", "passive_observers", "unstarted_modules", "detected_protocols"):
-        values = _safe_export_identifier_list(coverage.get(field), limit=200)
+    for field in ("selected_modules", "scheduled_modules", "auto_enabled_modules", "passive_observers", "unstarted_modules"):
+        values = _safe_export_module_names(coverage.get(field), limit=300)
         if values:
             safe[field] = values
+    protocols = _safe_export_identifier_list(coverage.get("detected_protocols"), limit=200)
+    if protocols:
+        safe["detected_protocols"] = protocols
+    registry = coverage.get("module_registry")
+    if isinstance(registry, dict):
+        try:
+            registered_count = max(0, min(1000, int(registry.get("registered_count", 0) or 0)))
+        except (TypeError, ValueError, OverflowError):
+            registered_count = 0
+        safe_registry = {
+            "registered_count": registered_count,
+            "healthy": bool(registry.get("healthy", False)),
+            "registered_modules": _safe_export_module_names(
+                registry.get("registered_modules"), limit=400
+            ),
+        }
+        failures = []
+        raw_failures = registry.get("import_failures", [])
+        if isinstance(raw_failures, list):
+            for item in raw_failures[:200]:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("module")
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name):
+                    continue
+                failure = {"module": name}
+                for field in ("reason", "error_type"):
+                    value = item.get(field)
+                    if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                        failure[field] = value
+                failures.append(failure)
+        if failures:
+            safe_registry["import_failures"] = failures
+        safe["module_registry"] = safe_registry
     states = coverage.get("module_states", {})
     if isinstance(states, dict):
         safe_states = {}
