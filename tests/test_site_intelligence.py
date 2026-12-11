@@ -212,6 +212,8 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
                 "severity": "Info",
                 "cwe": "CWE-639",
                 "confidence": 0.35,
+                "source_module": "AccessControlModule",
+                "source_modules": ["AccessControlModule", "SQLInjectionModuleV5"],
                 "evidence": {"url": "https://app.example.test/accounts/12345678"},
             }],
         }
@@ -229,6 +231,10 @@ def test_persistence_learns_site_graph_and_finds_deltas_without_deleting_unseen_
         assert baseline["module_memories"]["SQLInjectionModuleV5"]["result_state"] == "completed"
         assert baseline["module_memories"]["SQLInjectionModuleV5"]["next_review_at"] is not None
         assert baseline["known_finding_count"] == 1
+        prior_finding = baseline["finding_memories"][0]
+        assert prior_finding["source_modules"] == [
+            "AccessControlModule", "SQLInjectionModuleV5"
+        ]
         task_memory = baseline["adaptive_task_memories"]["task-memory-1"]
         assert task_memory["result_state"] == "assessed_no_anomaly"
         assert task_memory["target_fingerprint"] == "f" * 64
