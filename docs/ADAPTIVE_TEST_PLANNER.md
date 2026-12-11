@@ -59,6 +59,13 @@ The planner accepts only a complete graph. Incomplete graph construction yields 
 The plan is stored with the completed scan result, not merged into the stable structural graph. The site-map route retrieves it through the profile's latest completed scan only after confirming that the scan belongs to the same owner as the profile. The UI provides live search and decision/priority filters, the actual task execution ledger, and sanitized runtime counters from the latest completed scan. The ledger distinguishes no matching input, queued-but-not-selected, assessed without a reproducible anomaly, reproducible behavioral anomaly, and inconclusive/partial assessments.
 
 
+
+## OWASP local-lab integration
+
+The production-stack CI workflow starts the official `bkimminich/juice-shop` and `webgoat/webgoat` containers inside the disposable RQ worker's private network namespace. The integration harness targets only `127.0.0.1` on the two mapped application ports. It runs the crawler, unified application-surface mapper, passive response observers, and a test-only read-only detector. It then asserts the full Discovery → Application Graph → Detection → Correlation → Verification ledger, source-module attribution, route linkage, and evidence-integrity result. No lesson submission, login mutation, purchase, transfer, destructive payload, or exploit attempt is used.
+
+The verification stage in this integration is deliberately an evidence-integrity check. It must not be presented as a successful active re-test of a vulnerability. Future active verification adapters must be separately implemented, bound to the originating module and exact asset, and retain their own scope, request-budget, read-only and explicit-approval gates.
+
 ## Detection-result reuse safety
 
 Recent module execution metadata is retained as a site-memory and prioritization hint, but it does not suppress a scheduled detection module. The earlier module-status cache could mark a detector as reused without replaying that detector's prior findings and evidence into the new scan report. That could make a repeat assessment omit an existing finding even though the detector did not run. Until per-module finding snapshots, provenance, and report replay are implemented and verified, all scheduled phase-four detection modules run on every scan. An unchanged graph may still improve task ordering and identify recent prior assessments, but it is not proof that the application's security state is unchanged.
