@@ -51,7 +51,8 @@ from .queueing import (
 )
 from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
                     logger, send_password_reset_email, confirm_token,
-                    send_confirmation_email, validate_scan_options)
+                    send_confirmation_email, validate_scan_options,
+                    redact_sensitive_text)
 from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
                       sign_captcha, verify_captcha)
 
@@ -602,6 +603,109 @@ def _resolve_scan_status(database_status, redis_status):
 @main_bp.route('/scan_status/<scan_id>')
 @login_required
 @limiter.limit("200 per minute")
+def _decode_scan_status_json_field(info, key, expected_type, default):
+    """Decode an optional Redis status field without making progress polling fragile."""
+    raw = info.get(key) if isinstance(info, dict) else None
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, expected_type):
+        return raw
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return default
+    if not isinstance(raw, str):
+        return default
+    try:
+        decoded = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
+    return decoded if isinstance(decoded, expected_type) else default
+
+
+def _safe_scan_status_module_names(values):
+    """Return bounded, deduplicated engine identifiers from string or metadata arrays."""
+    if not isinstance(values, list):
+        return []
+    names = []
+    seen = set()
+    for item in values[:500]:
+        name = item if isinstance(item, str) else item.get("name") if isinstance(item, dict) else None
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name) or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def _safe_scan_status_module_states(values):
+    """Only expose known engine lifecycle states and bounded class identifiers."""
+    allowed_states = {
+        "running", "completed", "partial", "cached", "failed",
+        "skipped", "timed_out", "unstarted",
+    }
+    if not isinstance(values, dict):
+        return {}
+    safe = {}
+    for name, state in list(values.items())[:500]:
+        if (
+            isinstance(name, str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name)
+            and isinstance(state, str)
+            and state in allowed_states
+        ):
+            safe[name] = state
+    return safe
+
+
+def _safe_scan_status_module_details(values, allowed_names):
+    """Keep short owner-visible diagnostics while redacting authentication material."""
+    if not isinstance(values, dict):
+        return {}
+    safe = {}
+    for name in allowed_names:
+        detail = values.get(name)
+        if isinstance(detail, str) and detail:
+            safe[name] = redact_sensitive_text(detail, max_length=180)
+    return safe
+
+
+def _safe_scan_status_reason_entries(items, name_field, include_phase=False):
+    """Expose module identifiers and bounded reason codes, never exception payloads."""
+    if not isinstance(items, list):
+        return []
+    safe = []
+    seen = set()
+    for item in items[:200]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get(name_field)
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name)
+            or name in seen
+        ):
+            continue
+        seen.add(name)
+        reason = item.get("reason")
+        entry = {
+            name_field: name,
+            "reason": reason[:96] if isinstance(reason, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason) else "not_scheduled",
+        }
+        error_type = item.get("error_type")
+        if isinstance(error_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", error_type):
+            entry["error_type"] = error_type
+        if include_phase:
+            phase = item.get("phase")
+            entry["phase"] = str(phase)[:24] if phase is not None else ""
+        safe.append(entry)
+    return safe
+
+
 def scan_status_route(scan_id):
     """Return reconciled scan status; the persisted report wins over stale cache state."""
     scan = db.session.get(Scan, scan_id)
@@ -726,6 +830,42 @@ def scan_status_route(scan_id):
         'worker_state': rq_job_status,
         'log': log,
         'results_url': results_url,
+        # The live progress page polls this route (not the REST API status
+        # endpoint), so publish the full engine plan/state on this response too.
+        'available_modules': _safe_scan_status_module_names(
+            _decode_scan_status_json_field(info, "available_modules", list, [])
+        ),
+        'scheduled_modules': _safe_scan_status_module_names(
+            _decode_scan_status_json_field(info, "scheduled_modules", list, [])
+        ),
+        'selected_modules': _safe_scan_status_module_names(
+            _decode_scan_status_json_field(info, "selected_modules", list, [])
+        ),
+        'auto_enabled_modules': _safe_scan_status_module_names(
+            _decode_scan_status_json_field(info, "auto_enabled_modules", list, [])
+        ),
+        'passive_observers': _safe_scan_status_module_names(
+            _decode_scan_status_json_field(info, "passive_observers", list, [])
+        ),
+        'registry_healthy': str(info.get("registry_healthy", "0")) == "1",
+        'registry_import_failures': _safe_scan_status_reason_entries(
+            _decode_scan_status_json_field(info, "registry_import_failures", list, []),
+            "module",
+        ),
+        'rejected_modules': _safe_scan_status_reason_entries(
+            _decode_scan_status_json_field(info, "rejected_modules", list, []),
+            "name",
+            include_phase=True,
+        ),
+        'module_states': _safe_scan_status_module_states(
+            _decode_scan_status_json_field(info, "module_states", dict, {})
+        ),
+        'module_state_details': _safe_scan_status_module_details(
+            _decode_scan_status_json_field(info, "module_state_details", dict, {}),
+            _safe_scan_status_module_names(
+                _decode_scan_status_json_field(info, "scheduled_modules", list, [])
+            ),
+        ),
         'live_stats': {
             'requests_made': integer_metric('requests_made', 'requests_made'),
             'requests_blocked': integer_metric('requests_blocked', 'requests_blocked'),
