@@ -1,6 +1,9 @@
 """Regression tests for the live execution-engine status payload."""
 
 import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 from scanner.api_routes import _decode_status_json_field, _safe_rejected_module_summary
 
@@ -140,6 +143,9 @@ def test_live_progress_route_exposes_the_engine_fields_used_by_scan_progress_js(
     routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
     script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
     route_start = routes.index("def scan_status_route(scan_id):")
+    route_decorator_start = routes.rfind("@main_bp.route", 0, route_start)
+    assert "@login_required" in routes[route_decorator_start:route_start]
+    assert "@limiter.limit" in routes[route_decorator_start:route_start]
     route_end = routes.index("@main_bp.route", route_start + 1)
     status_route = routes[route_start:route_end]
 

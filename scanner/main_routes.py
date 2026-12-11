@@ -600,9 +600,6 @@ def _resolve_scan_status(database_status, redis_status):
     return database_state or redis_state or "queued"
 
 
-@main_bp.route('/scan_status/<scan_id>')
-@login_required
-@limiter.limit("200 per minute")
 def _decode_scan_status_json_field(info, key, expected_type, default):
     """Decode an optional Redis status field without making progress polling fragile."""
     raw = info.get(key) if isinstance(info, dict) else None
@@ -706,6 +703,9 @@ def _safe_scan_status_reason_entries(items, name_field, include_phase=False):
     return safe
 
 
+@main_bp.route('/scan_status/<scan_id>')
+@login_required
+@limiter.limit("200 per minute")
 def scan_status_route(scan_id):
     """Return reconciled scan status; the persisted report wins over stale cache state."""
     scan = db.session.get(Scan, scan_id)
