@@ -844,7 +844,9 @@ class EthicalSecurityScannerV7:
                 if fingerprint_cls is not None and not any(
                     isinstance(instance, fingerprint_cls) for instance in self.passive_instances
                 ):
-                    self.passive_instances.append(self._context_for_module("FingerprintModule") and fingerprint_cls(self._context_for_module("FingerprintModule")))
+                    self.passive_instances.append(
+                        fingerprint_cls(self._context_for_module("FingerprintModule"))
+                    )
                     self._module_plan["passive_observers"].append({
                         "name": "FingerprintModule", "source": "automatic",
                     })
