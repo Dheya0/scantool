@@ -84,3 +84,15 @@ def test_snapshot_shared_data_is_detached_for_read_only_analysis():
     snapshot = context.snapshot_shared_data("nested")
     snapshot["items"].append(2)
     assert context.get_shared_data("nested") == {"items": [1]}
+
+
+def test_module_scoped_context_keeps_module_identity_separate():
+    context, scanner = _context()
+    crawler_context = context.for_module("UniversalCrawlerModule")
+    graphql_context = context.for_module("GraphQLSecurityModule")
+
+    assert crawler_context.module_name == "UniversalCrawlerModule"
+    assert graphql_context.module_name == "GraphQLSecurityModule"
+    assert crawler_context.shared_data is graphql_context.shared_data
+    assert crawler_context._shared_lock is graphql_context._shared_lock
+    assert context.module_name is None
