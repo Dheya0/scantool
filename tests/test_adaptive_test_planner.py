@@ -269,12 +269,7 @@ def test_approval_required_tasks_do_not_prioritize_active_modules():
     )
     plan = build_adaptive_test_plan(_graph([endpoint], []))
     assert plan["summary"]["approval_required"] > 0
-    assert set(plan["module_priority_scores"]) == {
-        "AccessControlModule",
-        "GraphQLSecurityModule",
-        "SQLInjectionModuleV5",
-    }
-    assert all(score > 0 for score in plan["module_priority_scores"].values())
+    assert plan["module_priority_scores"] == {}
 
 def test_unchanged_recently_clean_task_is_deferred_until_review_window():
     endpoint = _node(
@@ -433,4 +428,9 @@ def test_due_prior_finding_retains_its_source_engines_for_targeted_revalidation(
         "SQLInjectionModuleV5",
     ]
     assert review_task["execution_performed"] is False
-    assert plan["module_priority_scores"] == {}
+    assert set(plan["module_priority_scores"]) == {
+        "AccessControlModule",
+        "GraphQLSecurityModule",
+        "SQLInjectionModuleV5",
+    }
+    assert all(score > 0 for score in plan["module_priority_scores"].values())
