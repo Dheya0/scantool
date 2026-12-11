@@ -178,3 +178,11 @@ def test_static_contact_counter_uses_the_real_server_maximum_without_jinja():
     assert "messageTextarea.getAttribute('maxlength')" in script
     assert "maxlength=1000" in template
     assert "const maxLength = Number.isInteger(configuredMaxLength)" in script
+
+
+def test_2fa_verification_script_checks_form_before_querying_its_controls():
+    script = read("scanner/static/js/verfiy_2fa.js")
+    guard = script.index("if (!this.form)")
+    query_controls = script.index("this.digitInputs = this.form.querySelectorAll")
+    assert guard < query_controls
+    assert "The verification form was not found." in script

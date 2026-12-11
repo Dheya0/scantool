@@ -4,11 +4,16 @@ class VerifyTwoFactor {
     constructor(formId, otpInputId, submitButtonId) {
         // --- 1. DOM Element Caching ---
         this.form = document.getElementById(formId);
+        if (!this.form) {
+            console.warn("2FA verification script: The verification form was not found.");
+            return;
+        }
+
         this.hiddenOtpInput = document.getElementById(otpInputId);
         this.submitButton = document.getElementById(submitButtonId);
         this.digitInputs = this.form.querySelectorAll('.otp-digit');
 
-        if (!this.form || !this.hiddenOtpInput || !this.submitButton || this.digitInputs.length !== 6) {
+        if (!this.hiddenOtpInput || !this.submitButton || this.digitInputs.length !== 6) {
             console.warn("2FA verification script: One or more required elements were not found.");
             return;
         }
