@@ -1,6 +1,6 @@
 """Regression tests for the shared ScanContext module boundary."""
 
-from threading import Thread
+from threading import RLock, Thread
 from types import SimpleNamespace
 
 from scanner.scan_context import ScanContext
@@ -9,7 +9,7 @@ from scanner.scan_context import ScanContext
 def _context():
     scanner = SimpleNamespace(
         results={"context": {}, "vulnerabilities": []},
-        vulnerability_lock=None,
+        vulnerability_lock=RLock(),
         options={"nested": {"safe": True}},
         redis_client=None,
     )
