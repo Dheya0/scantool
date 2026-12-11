@@ -992,12 +992,6 @@ class EthicalSecurityScannerV7:
                         })
 
                     if phase_number == 3 and not self._check_if_aborted():
-                        record_pipeline_stage(self.results, "discovery", "completed", {
-                            "urls_discovered": len(self.context.get_shared_data("urls_found", set()) or set()),
-                            "forms_discovered": len(self.context.get_shared_data("forms_found", []) or []),
-                            "browser_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
-                        })
-                        record_pipeline_stage(self.results, "application_graph", "running")
                         for post_module in post_crawl_modules:
                             self._execute_module(post_module)
 
@@ -1016,6 +1010,37 @@ class EthicalSecurityScannerV7:
                                     preview_error,
                                 )
 
+                        discovery_classes = (
+                            list(phases.get(1, []))
+                            + list(phases.get(2, []))
+                            + list(phases.get(3, []))
+                        )
+                        discovery_states = [
+                            self._module_states.get(cls.__name__, "unstarted")
+                            for cls in discovery_classes
+                        ]
+                        discovery_failed = sum(
+                            state in {"failed", "timed_out"} for state in discovery_states
+                        )
+                        discovery_partial = sum(state in {"partial", "skipped", "unstarted"} for state in discovery_states)
+                        discovery_status = (
+                            "skipped" if not discovery_states
+                            else "failed" if discovery_failed and not any(
+                                state == "completed" for state in discovery_states
+                            )
+                            else "partial" if discovery_failed or discovery_partial
+                            else "completed"
+                        )
+                        record_pipeline_stage(self.results, "discovery", discovery_status, {
+                            "scheduled_modules": len(discovery_states),
+                            "completed_modules": discovery_states.count("completed"),
+                            "partial_or_skipped_modules": discovery_partial,
+                            "failed_or_timed_out_modules": discovery_failed,
+                            "urls_discovered": len(self.context.get_shared_data("urls_found", set()) or set()),
+                            "forms_discovered": len(self.context.get_shared_data("forms_found", []) or []),
+                            "browser_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
+                        })
+                        record_pipeline_stage(self.results, "application_graph", "running")
                         self._auto_route_surface_modules(all_classes, phases)
                         self._plan_site_delta_scan(phases)
                     # Snapshot only after every module in this phase has reached a terminal state.
