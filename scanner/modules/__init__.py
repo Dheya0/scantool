@@ -42,6 +42,7 @@ except Exception as e:
 
 # ----------------- 2️⃣ Module registry -----------------
 MODULES = {}
+MODULE_IMPORT_ERRORS = {}
 
 # Register explicitly imported modules
 for cls_name, cls_obj in list(globals().items()):
@@ -50,7 +51,7 @@ for cls_name, cls_obj in list(globals().items()):
 
 # ----------------- 3️⃣ Dynamic import for new modules -----------------
 current_dir = os.path.dirname(__file__)
-for filename in os.listdir(current_dir):
+for filename in sorted(os.listdir(current_dir)):
     if filename.endswith(".py") and filename != "__init__.py":
         module_name = filename[:-3]
         if module_name not in globals():
@@ -63,8 +64,36 @@ for filename in os.listdir(current_dir):
                         MODULES[attr_name] = attr
                         logger.info(f"Module dynamically loaded: {attr_name}")
             except Exception as e:
-                logger.warning(f"Failed to dynamically import module {module_name}: {e}")
+                # Keep registry failures machine-readable so a selected engine
+                # cannot silently disappear from scan coverage and reporting.
+                MODULE_IMPORT_ERRORS[module_name] = {
+                    "error_type": type(e).__name__,
+                    "reason": "import_failed",
+                }
+                logger.warning(
+                    "Failed to dynamically import module %s (%s).",
+                    module_name,
+                    type(e).__name__,
+                )
 
-# Expose modules as globals for easier import elsewhere
+def get_registry_diagnostics() -> dict:
+    """Return a bounded, secret-free snapshot of the module registry health."""
+    failures = [
+        {"module": name, **details}
+        for name, details in sorted(MODULE_IMPORT_ERRORS.items())
+        if isinstance(details, dict)
+    ]
+    return {
+        "registered_count": len(MODULES),
+        "registered_modules": sorted(MODULES),
+        "import_failures": failures,
+        "healthy": not failures,
+    }
+
+
+# Expose modules as globals for easier import elsewhere.
 globals().update(MODULES)
-__all__ = list(MODULES.keys())
+__all__ = (
+    list(MODULES)
+    + ["MODULES", "MODULE_IMPORT_ERRORS", "get_registry_diagnostics", "ScannerModule"]
+)
