@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import time
-import re
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -128,37 +127,12 @@ def _mark_scan_retry_pending(app, scan_id: str, message: str, connection=None) -
 
 
 def _redact_worker_error(message: str) -> str:
-    """Redact credentials in common header, URL, query-string, and JSON forms."""
-    value = str(message or "")[:2000]
+    """Compatibility wrapper around the shared diagnostic redactor."""
+    from .utils import redact_sensitive_text
 
-    # Handle complete authorization credentials before generic key/value redaction.
-    value = re.sub(
-        r"(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)(?:bearer|basic)\s+[^\s,;]+",
-        r"\1\2[REDACTED]",
-        value,
-    )
-    value = re.sub(
-        r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}",
-        r"\1 [REDACTED]",
-        value,
-    )
-    value = re.sub(
-        r"(?i)\b(cookie|set-cookie)(\s*:\s*)[^\r\n]+",
-        r"\1\2[REDACTED]",
-        value,
-    )
-    value = re.sub(
-        r'''(?i)(["']?(?:password|passwd|token|secret|authorization|proxy-authorization|api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^&\s,;]+)''',
-        r"\1[REDACTED]",
-        value,
-    )
-    value = re.sub(r"(://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
-    value = re.sub(
-        r"(?i)([?&](?:password|token|access_token|refresh_token|api[_-]?key|secret|client_secret)=)[^&#\s]+",
-        r"\1[REDACTED]",
-        value,
-    )
-    return value[:500]
+    return redact_sensitive_text(message, max_length=500)
+
+
 def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, status: str) -> bool:
     """Update the parent consent record with a bounded, evidence-free completion summary."""
     if app is None:
