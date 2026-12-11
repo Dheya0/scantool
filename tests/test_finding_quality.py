@@ -301,3 +301,45 @@ def test_name_words_do_not_raise_default_confidence():
     assert EthicalSecurityScannerV7._estimate_confidence(
         "Blind SQL Injection Confirmed"
     ) == 0.55
+
+
+def test_duplicate_finding_tracks_all_independent_source_modules(monkeypatch):
+    from scanner.scan_context import ScanContext
+
+    engine = _engine(monkeypatch)
+    context_a = ScanContext(engine, module_name="SQLInjectionModuleV5")
+    context_b = ScanContext(engine, module_name="GraphQLSecurityModule")
+    evidence = {
+        "url": "https://target.example.test/api/items",
+        "header_name": "content-type",
+        "header_value": "application/json",
+        "response_status": 200,
+    }
+
+    context_a.add_vulnerability(
+        name="Observed input handling",
+        severity="Info",
+        description="Read-only integration observation.",
+        cwe="CWE-20",
+        remediation="Review the input contract.",
+        evidence=evidence,
+        confidence=0.3,
+    )
+    context_b.add_vulnerability(
+        name="Observed input handling",
+        severity="Info",
+        description="Independent engine observation.",
+        cwe="CWE-20",
+        remediation="Review the input contract.",
+        evidence={**evidence, "response_status": 201},
+        confidence=0.3,
+    )
+
+    assert len(engine.results["vulnerabilities"]) == 1
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["source_module"] == "SQLInjectionModuleV5"
+    assert finding["source_modules"] == [
+        "GraphQLSecurityModule",
+        "SQLInjectionModuleV5",
+    ]
+    assert finding["corroboration_count"] == 2
