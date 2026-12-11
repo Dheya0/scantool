@@ -17,7 +17,7 @@ import urllib3
 from . import db, redis_client
 from .base_module import OOBInteractionManager
 from .models import Scan, Vulnerability
-from .utils import clean_for_json
+from .utils import clean_for_json, redact_sensitive_text
 from .finding_quality import (
     DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
 )
@@ -979,7 +979,12 @@ class EthicalSecurityScannerV7:
             self._fatal_error = exc
             terminal_status = "error"
             self._cancel_event.set()
-            self.logger.critical("Fatal orchestration error: %s", exc, exc_info=True)
+            safe_message = redact_sensitive_text(exc, max_length=500)
+            self.logger.critical(
+                "Fatal orchestration error (%s): %s",
+                type(exc).__name__,
+                safe_message,
+            )
             self._update_progress(-1, f"Fatal orchestration error: {type(exc).__name__}")
         finally:
             # The executor context above has waited for running modules to leave.
@@ -996,7 +1001,7 @@ class EthicalSecurityScannerV7:
             stats.setdefault("runtime_errors", []).append({
                 "component": component,
                 "error_type": type(exc).__name__,
-                "message": str(exc)[:500],
+                "message": redact_sensitive_text(exc, max_length=500),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
         if redis_client:
@@ -1014,7 +1019,7 @@ class EthicalSecurityScannerV7:
                 self._module_state_details = {}
                 details = self._module_state_details
             if detail:
-                details[name] = str(detail)[:300]
+                details[name] = redact_sensitive_text(detail, max_length=300)
             states = dict(self._module_states)
             total = getattr(self, "_module_total", 0)
             finished = sum(1 for value in states.values() if value in terminal)
@@ -1078,10 +1083,18 @@ class EthicalSecurityScannerV7:
             self._record_module_state(name, state, f"Module {name} {state}.")
             return state
         except Exception as exc:
-            self._module_failures.append({"module": name, "error": str(exc)[:500]})
+            self._module_failures.append({
+                "module": name,
+                "error": redact_sensitive_text(exc, max_length=500),
+            })
             self._record_runtime_error(name, exc)
             self._record_module_state(name, "failed", f"Module {name} failed: {type(exc).__name__}.")
-            self.logger.exception("Module %s failed.", name)
+            self.logger.error(
+                "Module %s failed (%s): %s",
+                name,
+                type(exc).__name__,
+                redact_sensitive_text(exc, max_length=500),
+            )
             return "failed"
 
     def _site_discovery_incomplete(self) -> bool:
