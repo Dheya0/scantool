@@ -21,8 +21,17 @@ if TYPE_CHECKING:
 class ScanContext:
     """Narrow module-facing façade over a single scan's runtime state."""
 
-    def __init__(self, scanner_instance: "EthicalSecurityScannerV7"):
+    def __init__(
+        self,
+        scanner_instance: "EthicalSecurityScannerV7",
+        module_name: Optional[str] = None,
+    ):
         self._scanner = scanner_instance
+        self.module_name = (
+            str(module_name).strip()[:96]
+            if isinstance(module_name, str) and module_name.strip()
+            else None
+        )
         results = self._scanner.results
         self.shared_data: Dict[str, Any] = results.setdefault("context", {})
         # Use the existing orchestration lock when available. A local lock keeps
@@ -30,6 +39,15 @@ class ScanContext:
         self._shared_lock = getattr(
             self._scanner, "vulnerability_lock", None
         ) or RLock()
+
+    def for_module(self, module_name: str) -> "ScanContext":
+        """Create a module-scoped facade sharing the same scan runtime and lock.
+
+        The facade carries immutable engine identity so findings can be traced
+        back to the module that emitted them, even when modules execute in
+        parallel. Shared discovery state remains common to the scan.
+        """
+        return ScanContext(self._scanner, module_name=module_name)
 
     @property
     def target_url(self) -> str:
@@ -102,6 +120,9 @@ class ScanContext:
         self._scanner.clear_browser_replay_forms()
 
     def add_vulnerability(self, *args, **kwargs):
+        """Publish a finding with this module's provenance attached."""
+        if self.module_name:
+            kwargs.setdefault("source_module", self.module_name)
         return self._scanner.add_vulnerability(*args, **kwargs)
 
     def update_progress(self, message: str, progress: int = -1):
