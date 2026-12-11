@@ -386,3 +386,46 @@ def test_high_risk_endpoint_still_requires_operator_review_when_method_is_unknow
     assert task["decision"] == "requires_operator_approval"
     assert task["approval_required"] is True
     assert any("high-risk or critical" in item for item in task["approval_reasons"])
+
+
+def test_due_prior_finding_retains_its_source_engines_for_targeted_revalidation():
+    endpoint = _node(
+        "prior-finding-route",
+        "api_endpoint",
+        "https://app.example.test/accounts/{id}",
+        "Account endpoint",
+        method="GET",
+        route_risk="standard",
+        route_risk_categories=[],
+        in_scope=True,
+    )
+    baseline = {
+        "finding_memories": [
+            {
+                "locator": "https://app.example.test/accounts/{id}",
+                "result_state": "confirmed",
+                "due": True,
+                "source_modules": ["AccessControlModule", "SQLInjectionModuleV5"],
+            },
+            {
+                "locator": "https://app.example.test/accounts/{id}",
+                "result_state": "candidate",
+                "due": True,
+                "source_modules": ["GraphQLSecurityModule"],
+            },
+        ],
+    }
+
+    plan = build_adaptive_test_plan(_graph([endpoint], []), baseline)
+    review_task = next(
+        item for item in plan["tasks"]
+        if item["family"] == "finding_revalidation_review"
+    )
+
+    assert review_task["candidate_modules"] == [
+        "AccessControlModule",
+        "GraphQLSecurityModule",
+        "SQLInjectionModuleV5",
+    ]
+    assert review_task["execution_performed"] is False
+    assert plan["module_priority_scores"] == {}
