@@ -112,9 +112,9 @@ def test_registered_engine_catalogue_renders_passive_observers_from_raw_and_expo
 
     coverage = {
         "module_registry": {
-            "registered_count": 3,
+            "registered_count": 4,
             "healthy": True,
-            "registered_modules": ["FingerprintModule", "PassiveObserverModule", "CrawlerModule"],
+            "registered_modules": ["FingerprintModule", "PassiveObserverModule", "CrawlerModule", "AvailableEngineModule"],
             "import_failures": [],
         },
         "scheduled_modules": ["CrawlerModule"],
