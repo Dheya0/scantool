@@ -126,3 +126,17 @@ def test_report_chart_and_application_map_follow_shared_theme_changes():
     assert "var(--es-text" in map_template
     assert "var(--es-muted" in map_template
     assert "var(--es-faint" in map_template
+
+
+def test_dashboard_theme_toggle_uses_the_shared_theme_controller():
+    dashboard = read("scanner/templates/index.html")
+    controller = read("scanner/static/js/app.js")
+    unified = read("scanner/static/css/unified-ui.css")
+
+    assert 'class="chat-theme-toggle"' in dashboard
+    assert 'data-theme-toggle' in dashboard
+    assert 'data-theme-icon' in dashboard
+    assert "querySelectorAll(themeButtonSelector)" in controller
+    assert ".chat-theme-toggle" in unified
+    assert ".chat-settings-content .form-select" in unified
+    assert "background: var(--es-inset) !important" in unified

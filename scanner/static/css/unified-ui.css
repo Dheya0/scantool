@@ -116,6 +116,54 @@ body.app-body ::selection { color: #fff; background: rgba(82,107,232,.72); }
 .chat-history-target { color: var(--es-text); }
 .chat-history-meta, .chat-history-empty { color: var(--es-muted); }
 
+/* The authenticated dashboard owns its own top bar, so it exposes the shared theme action here. */
+.chat-theme-toggle {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  place-items: center;
+  border: 1px solid var(--es-line);
+  border-radius: 11px;
+  color: var(--es-muted);
+  background: var(--es-surface);
+  transition: color .16s ease, background .16s ease, border-color .16s ease;
+}
+.chat-theme-toggle:hover { color: var(--es-text); border-color: var(--es-line-strong); background: var(--es-raised); }
+.chat-theme-toggle:focus-visible { outline: 2px solid var(--es-primary); outline-offset: 3px; }
+
+/* Remove fixed dark Bootstrap utility colors from dashboard settings in light mode. */
+.chat-workspace .bg-dark {
+  color: var(--es-text) !important;
+  border-color: var(--es-line) !important;
+  background: var(--es-raised) !important;
+}
+.chat-workspace .text-white { color: var(--es-text) !important; }
+.chat-workspace .text-white-50 { color: var(--es-muted) !important; }
+.chat-workspace .chat-settings-content .bg-dark,
+.chat-workspace .chat-settings-content .card.bg-dark {
+  color: var(--es-text) !important;
+  background: var(--es-raised) !important;
+}
+.chat-workspace .chat-settings-content .form-control,
+.chat-workspace .chat-settings-content .form-select {
+  color: var(--es-text) !important;
+  border-color: var(--es-line-strong) !important;
+  background: var(--es-inset) !important;
+}
+.chat-workspace .chat-settings-content .form-text,
+.chat-workspace .chat-settings-content .form-check-label { color: var(--es-muted) !important; }
+.chat-workspace .chat-settings-content .form-label { color: var(--es-muted); }
+.chat-workspace .chat-url-input-row .input-group-text { color: var(--es-teal) !important; }
+.chat-workspace .chat-scan-card > .card-header h4,
+.chat-workspace .chat-scan-card > .card-header { color: var(--es-text) !important; }
+.chat-workspace .chat-form-intro h2,
+.chat-workspace .chat-topbar-title { color: var(--es-text) !important; }
+.chat-workspace .chat-side-link { color: var(--es-muted); }
+.chat-workspace .chat-side-link:hover,
+.chat-workspace .chat-side-link.active { color: var(--es-text); }
+
+
 /* Progress and topology share the same surfaces and spacing. */
 .scan-workspace { color: var(--es-text); }
 .scan-workspace .scan-progress-card, .scan-workspace .scan-panel, .scan-workspace .scan-stat-card, .scan-workspace .scan-side-card {
