@@ -1,95 +1,102 @@
-// /static/js/app.js
-
+/* Ethical Scanner — shared interaction and appearance controller. */
 (() => {
-    'use strict';
+  'use strict';
 
-    /**
-     * يقوم بتهيئة جميع عناصر التوست (Toast) في الصفحة لتظهر تلقائيًا.
-     */
-    const initializeToasts = () => {
-        // [تحسين] استخدام try-catch فردي لضمان استمرار عمل بقية التوستات
-        // في حالة فشل واحد منها.
-        document.querySelectorAll('.toast').forEach(toastEl => {
-            try {
-                const toast = new bootstrap.Toast(toastEl, {
-                    autohide: true,
-                    delay: 5000 // يختفي بعد 5 ثوانٍ
-                });
-                toast.show();
-            } catch (error) {
-                console.error("Failed to initialize a toast element:", error, toastEl);
-            }
-        });
-    };
+  const root = document.documentElement;
+  const themeButton = document.getElementById('theme-toggler');
+  const themeIcon = document.getElementById('theme-icon');
+  const storageKeys = ['scanner_theme', 'theme'];
 
-    /**
-     * يقوم بإدارة وظيفة تبديل السمات (فاتح/داكن) وحفظ اختيار المستخدم.
-     */
-    const initializeThemeSwitcher = () => {
-        const themeToggler = document.getElementById('theme-toggler');
-        if (!themeToggler) {
-            return; // توقف إذا لم يكن زر التبديل موجودًا في الصفحة
-        }
+  function readTheme() {
+    try {
+      for (const key of storageKeys) {
+        const value = window.localStorage.getItem(key);
+        if (value === 'light' || value === 'dark') return value;
+      }
+    } catch (_) { /* Storage can be unavailable in hardened browser contexts. */ }
+    return root.getAttribute('data-bs-theme') === 'light' ? 'light' : 'dark';
+  }
 
-        const htmlEl = document.documentElement;
-
-        /**
-         * يطبق سمة معينة ويحفظها في localStorage.
-         * @param {string} theme - السمة المراد تطبيقها ('light' or 'dark').
-         */
-        const applyTheme = (theme) => {
-            htmlEl.setAttribute('data-bs-theme', theme);
-            localStorage.setItem('theme', theme);
-            const icon = themeToggler.querySelector('i');
-            if (icon) {
-                // تبديل الأيقونة بناءً على السمة
-                icon.className = theme === 'dark' ? 'bi bi-sun-fill' : 'bi bi-moon-stars-fill';
-            }
-        };
-
-        /**
-         * يقرأ السمة الحالية ويقوم بتبديلها إلى السمة الأخرى.
-         */
-        const toggleTheme = () => {
-            const currentTheme = htmlEl.getAttribute('data-bs-theme');
-            const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
-            applyTheme(newTheme);
-        };
-
-        // --- التهيئة الأولية ---
-        // عند تحميل الصفحة، قم بتطبيق السمة المحفوظة أو السمة الافتراضية (داكن)
-        const savedTheme = localStorage.getItem('theme');
-        // [تحسين] التحقق من صحة القيمة المحفوظة
-        applyTheme((savedTheme === 'light' || savedTheme === 'dark') ? savedTheme : 'dark');
-
-        // إضافة معالج الحدث للزر
-        themeToggler.addEventListener('click', toggleTheme);
-    };
-
-    /**
-     * [ميزة جديدة] إضافة وظيفة لإعادة تهيئة العناصر الديناميكية.
-     * مفيدة لواجهات htmx أو أي محتوى يتم تحميله بعد تحميل الصفحة الأولي.
-     */
-    const reinitializeDynamicComponents = () => {
-        initializeToasts();
-        // أضف هنا أي وظائف تهيئة أخرى تحتاجها (مثل Tooltips)
-    };
-
-    // --- نقطة الدخول الرئيسية ---
-    // انتظر حتى يتم تحميل محتوى الصفحة بالكامل قبل تشغيل السكريبتات
-    if (document.readyState === "loading") {
-        document.addEventListener('DOMContentLoaded', () => {
-            initializeToasts();
-            initializeThemeSwitcher();
-        });
-    } else {
-        // إذا تم تحميل الصفحة بالفعل، قم بالتشغيل فورًا
-        initializeToasts();
-        initializeThemeSwitcher();
+  function applyTheme(value, persist = false) {
+    const theme = value === 'light' ? 'light' : 'dark';
+    root.setAttribute('data-bs-theme', theme);
+    if (themeIcon) {
+      themeIcon.className = theme === 'dark' ? 'bi bi-sun-fill' : 'bi bi-moon-stars-fill';
     }
+    if (themeButton) {
+      const nextLabel = theme === 'dark' ? 'تفعيل المظهر الفاتح' : 'تفعيل المظهر الداكن';
+      themeButton.setAttribute('aria-label', nextLabel);
+      themeButton.setAttribute('title', nextLabel);
+      themeButton.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+      themeButton.dataset.theme = theme;
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem('scanner_theme', theme);
+        window.localStorage.setItem('theme', theme);
+      } catch (_) { /* The current page theme remains usable without persistence. */ }
+    }
+    document.dispatchEvent(new CustomEvent('ethicalscanner:themechange', {
+      detail: { theme }
+    }));
+  }
 
-    // [ميزة جديدة] جعل وظيفة إعادة التهيئة متاحة عالميًا إذا لزم الأمر
-    window.App = window.App || {};
-    window.App.reinitialize = reinitializeDynamicComponents;
+  function initializeTheme() {
+    applyTheme(readTheme(), false);
+    if (themeButton && !themeButton.dataset.themeBound) {
+      themeButton.dataset.themeBound = 'true';
+      themeButton.addEventListener('click', () => {
+        const current = root.getAttribute('data-bs-theme');
+        applyTheme(current === 'dark' ? 'light' : 'dark', true);
+      });
+    }
+  }
 
+  function initializeToasts(scope = document) {
+    scope.querySelectorAll('.toast').forEach((element) => {
+      if (element.dataset.sharedToastBound) return;
+      element.dataset.sharedToastBound = 'true';
+      try {
+        if (window.bootstrap && window.bootstrap.Toast) {
+          window.bootstrap.Toast.getOrCreateInstance(element, {
+            autohide: true,
+            delay: 6500
+          }).show();
+        } else {
+          window.setTimeout(() => element.classList.remove('show'), 6500);
+        }
+      } catch (error) {
+        console.warn('[EthicalScanner] Toast initialization failed.', error);
+      }
+    });
+  }
+
+  function initializeTooltips(scope = document) {
+    if (!window.bootstrap || !window.bootstrap.Tooltip) return;
+    scope.querySelectorAll('[data-bs-toggle="tooltip"]').forEach((element) => {
+      try {
+        window.bootstrap.Tooltip.getOrCreateInstance(element);
+      } catch (error) {
+        console.warn('[EthicalScanner] Tooltip initialization failed.', error);
+      }
+    });
+  }
+
+  function initialize(scope = document) {
+    initializeTheme();
+    initializeToasts(scope);
+    initializeTooltips(scope);
+  }
+
+  window.App = window.App || {};
+  window.App.reinitialize = initialize;
+  window.EthicalScannerUI = window.EthicalScannerUI || {};
+  window.EthicalScannerUI.applyTheme = applyTheme;
+  window.EthicalScannerUI.getTheme = () => root.getAttribute('data-bs-theme') || 'dark';
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => initialize(document), { once: true });
+  } else {
+    initialize(document);
+  }
 })();

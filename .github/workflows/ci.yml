@@ -82,7 +82,9 @@ jobs:
               "scanner/templates/report_template.html",
               "scanner/static/js/site_map.js",
               "scanner/static/js/scan_progress.js",
+              "scanner/static/js/app.js",
               "scanner/static/css/style.css",
+              "scanner/static/css/unified-ui.css",
           }
           with ZipFile(wheels[0]) as archive:
               members = set(archive.namelist())
@@ -93,6 +95,9 @@ jobs:
 
       - name: Validate interactive and authentication JavaScript
         run: |
+          node --check scanner/static/js/app.js
+          node --check scanner/static/js/index.js
+          node --check scanner/static/js/results.js
           node --check scanner/static/js/site_map.js
           node --check scanner/static/js/scan_progress.js
           node --check scanner/static/js/auth.js

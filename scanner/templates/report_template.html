@@ -4,15 +4,15 @@
     <meta charset="UTF-8">
     <title>{{ tr.security_assessment_report }}</title>
     <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Tajawal:wght@400;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Cairo:wght@400;500;600;700;800&family=JetBrains+Mono&display=swap" rel="stylesheet">
 
     <style>
         :root {
-            --font-main: {% if lang == 'ar' %}'Tajawal', sans-serif{% else %}'Inter', sans-serif{% endif %};
+            --font-main: {% if lang == 'ar' %}'Cairo', sans-serif{% else %}'Inter', sans-serif{% endif %};
             --font-code: 'JetBrains Mono', monospace;
-            --color-primary: #0A2E5C;
-            --color-secondary: #00A3A1;
-            --color-text: #344054;
+            --color-primary: #263A63;
+            --color-secondary: #168B79;
+            --color-text: #25344D;
             --color-border: #eaecf0;
             --sev-critical: #D92D20; --sev-critical-bg: #FEF3F2;
             --sev-high: #F79009;     --sev-high-bg: #FEFBEB;
@@ -144,6 +144,48 @@
             <canvas id="severityChart"></canvas>
         </div>
     </div>
+
+
+    {% set pipeline_raw = results.get('pipeline', {}) %}
+    {% set pipeline = pipeline_raw if pipeline_raw is mapping else {} %}
+    {% set stages = pipeline.get('stages', {}) %}
+    {% set coverage_raw = results.get('scan_coverage', {}) %}
+    {% set coverage = coverage_raw if coverage_raw is mapping else {} %}
+    {% set counts = coverage.get('counts', {}) if coverage.get('counts', {}) is mapping else {} %}
+    {% if pipeline or coverage %}
+    <section id="execution-pipeline">
+      <h2 class="section-title">1.1 {% if lang == 'ar' %}سجل تنفيذ المحركات وتغطية الفحص{% else %}Engine Execution and Assessment Coverage{% endif %}</h2>
+      <p class="workflow-note">{% if lang == 'ar' %}يعرض هذا القسم المراحل والمحركات المجدولة لهذه الجلسة فقط. الوحدات غير المحددة لا تُحتسب فاشلة ولا تدخل في مقام اكتمال التنفيذ.{% else %}This section reports the stages and engines scheduled for this session. Unselected engines are not treated as failures and are excluded from the execution denominator.{% endif %}</p>
+      <table class="workflow-table">
+        <thead><tr><th>{% if lang == 'ar' %}المرحلة{% else %}Stage{% endif %}</th><th>{% if lang == 'ar' %}الحالة{% else %}Status{% endif %}</th><th>{% if lang == 'ar' %}ملخص{% else %}Summary{% endif %}</th></tr></thead>
+        <tbody>
+        {% for key, ar_label, en_label in [('discovery','الاكتشاف','Discovery'),('application_graph','خريطة التطبيق','Application graph'),('detection','الكشف','Detection'),('correlation','ربط النتائج','Correlation'),('verification','مراجعة الأدلة','Evidence review')] %}
+          {% set stage = stages.get(key,{}) %}
+          {% set summary = stage.get('summary',{}) %}
+          <tr><td>{{ ar_label if lang == 'ar' else en_label }}</td><td>{{ stage.get('status','not_recorded') }}</td><td>
+            {% if key == 'detection' %}{{ summary.get('scheduled',counts.get('scheduled',0)) }} scheduled · {{ summary.get('completed',counts.get('completed',0)) }} completed · {{ summary.get('failed',counts.get('failed',0)) }} failed · {{ summary.get('unstarted',counts.get('unstarted',0)) }} unstarted
+            {% elif key == 'application_graph' %}{{ summary.get('nodes','—') }} nodes · {{ summary.get('edges','—') }} edges
+            {% elif key == 'correlation' %}{{ summary.get('linked_to_application_assets','—') }} linked · {{ summary.get('unmapped_findings','—') }} unmapped
+            {% elif key == 'verification' %}{{ summary.get('evidence_supported','—') }} evidence-supported · {{ summary.get('manual_review_required','—') }} manual review
+            {% else %}{{ stage.get('started_at','—') }}{% endif %}
+          </td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <div class="summary-grid">
+        <div class="summary-card"><div class="value">{{ counts.get('scheduled',coverage.get('scheduled_modules',[])|length) }}</div><div class="label">{% if lang == 'ar' %}محركات مجدولة{% else %}Scheduled engines{% endif %}</div></div>
+        <div class="summary-card"><div class="value">{{ counts.get('completed',0) }}</div><div class="label">{% if lang == 'ar' %}مكتملة{% else %}Completed{% endif %}</div></div>
+        <div class="summary-card"><div class="value">{{ counts.get('failed',0) + counts.get('timed_out',0) }}</div><div class="label">{% if lang == 'ar' %}فشل / مهلة{% else %}Failed / timeout{% endif %}</div></div>
+        <div class="summary-card"><div class="value">{{ counts.get('unstarted',coverage.get('unstarted_modules',[])|length) }}</div><div class="label">{% if lang == 'ar' %}لم تبدأ{% else %}Unstarted{% endif %}</div></div>
+      </div>
+      {% if coverage.get('module_states') %}
+      <table class="workflow-table"><thead><tr><th>{% if lang == 'ar' %}المحرك{% else %}Engine{% endif %}</th><th>{% if lang == 'ar' %}الحالة{% else %}State{% endif %}</th></tr></thead>
+        <tbody>{% for name,state in coverage.get('module_states',{})|dictsort %}<tr><td>{{ name }}</td><td>{{ state }}</td></tr>{% endfor %}</tbody>
+      </table>
+      {% endif %}
+      <p class="workflow-note">{% if lang == 'ar' %}مراجعة الدليل هنا محلية وغير نشطة؛ لم يتم تنفيذ إعادة اختبار للثغرات على الهدف.{% else %}Evidence review is offline and non-active; no vulnerability retest was sent to the target.{% endif %}</p>
+    </section>
+    {% endif %}
 
     {% set technology_inventory = results.context.get('technology_inventory', {}) %}
     {% set technology_map = technology_inventory.get('technologies', {}) %}
@@ -401,6 +443,25 @@
                         </span>
                     {% endif %}
                 </div>
+                {% set sources = vuln.get('source_modules', []) %}
+                {% set relation = vuln.get('correlation', {}) %}
+                {% set verification = vuln.get('verification', {}) %}
+                {% if sources or vuln.get('source_module') or relation or verification %}
+                <div class="quality-meta">
+                  <strong>{% if lang == 'ar' %}محركات الكشف:{% else %}Detection engines:{% endif %}</strong>
+                  {{ sources|join(', ') if sources else vuln.get('source_module','—') }}
+                  {% if relation %}
+                    <br><strong>{% if lang == 'ar' %}علاقة خريطة التطبيق:{% else %}Application graph relation:{% endif %}</strong>
+                    {{ relation.get('status','unmapped') }} · {{ relation.get('endpoint_type','') }} · {{ relation.get('endpoint_locator','') }}
+                    {% if relation.get('related_input_field_keys') %}<br>{% if lang == 'ar' %}حقول الإدخال:{% else %}Input fields:{% endif %} {{ relation.get('related_input_field_keys')|join(', ') }}{% endif %}
+                  {% endif %}
+                  {% if verification %}
+                    <br><strong>{% if lang == 'ar' %}سلامة الدليل:{% else %}Evidence integrity:{% endif %}</strong>
+                    {{ verification.get('verification_status','not_assessed') }} · {{ verification.get('evidence_strength','unknown') }}
+                    <br>{% if lang == 'ar' %}إعادة اختبار نشطة:{% else %}Active retest:{% endif %} {{ 'نعم' if verification.get('active_verification_performed') else 'لا' }} ({{ verification.get('verification_mode','offline_evidence_integrity') }})
+                  {% endif %}
+                </div>
+                {% endif %}
                 <div class="vuln-body">
                     <h3>{{ tr.description_impact }}</h3>
                     <p>{{ vuln.description_translated or vuln.description }}</p>

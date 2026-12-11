@@ -1478,6 +1478,18 @@ def _safe_export_scalar(value, max_length=2000):
     return None
 
 
+def _safe_export_identifier_list(value, limit=20):
+    """Keep only bounded identifier-like values; exclude arbitrary paths and payloads."""
+    if not isinstance(value, (list, tuple, set)):
+        return []
+    return sorted({
+        item.strip()[:128]
+        for item in value
+        if isinstance(item, str)
+        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", item.strip())
+    })[:limit]
+
+
 def _safe_export_finding(finding):
     if not isinstance(finding, dict):
         return {}
@@ -1487,6 +1499,15 @@ def _safe_export_finding(finding):
             value = _safe_export_scalar(finding.get(key))
             if value is not None:
                 exported[key] = value
+
+    sources = finding.get("source_modules", [])
+    if not isinstance(sources, (list, tuple, set)):
+        sources = []
+    if finding.get("source_module"):
+        sources = list(sources) + [finding.get("source_module")]
+    safe_sources = _safe_export_identifier_list(sources, limit=12)
+    if safe_sources:
+        exported["source_modules"] = safe_sources
 
     evidence = finding.get("evidence")
     if isinstance(evidence, dict):
@@ -1503,7 +1524,182 @@ def _safe_export_finding(finding):
                 safe_evidence[key] = value
         if safe_evidence:
             exported["evidence"] = safe_evidence
+
+    correlation = finding.get("correlation")
+    if isinstance(correlation, dict):
+        safe_correlation = {}
+        if isinstance(correlation.get("status"), str) and correlation.get("status") in {"linked", "unmapped"}:
+            safe_correlation["status"] = correlation["status"]
+        endpoint_type = correlation.get("endpoint_type")
+        if isinstance(endpoint_type, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", endpoint_type):
+            safe_correlation["endpoint_type"] = endpoint_type
+        for field in ("relationship_types", "related_input_field_keys"):
+            values = _safe_export_identifier_list(correlation.get(field), limit=20)
+            if values:
+                safe_correlation[field] = values
+        fingerprint = correlation.get("application_graph_fingerprint")
+        if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-fA-F]{16,64}", fingerprint):
+            safe_correlation["application_graph_fingerprint"] = fingerprint.lower()
+        # Endpoint locators and asset keys are intentionally omitted: they can
+        # expose private route names, identifiers, or application topology.
+        if safe_correlation:
+            exported["correlation"] = safe_correlation
+
+    verification = finding.get("verification")
+    if isinstance(verification, dict):
+        allowed_statuses = {"evidence_supported", "manual_review_required", "invalid_record"}
+        allowed_modes = {"offline_evidence_integrity", "active_retest"}
+        safe_verification = {}
+        if isinstance(verification.get("verification_status"), str) and verification.get("verification_status") in allowed_statuses:
+            safe_verification["verification_status"] = verification["verification_status"]
+        mode = verification.get("verification_mode")
+        if isinstance(mode, str) and mode in allowed_modes:
+            safe_verification["verification_mode"] = mode
+        safe_verification["active_verification_performed"] = bool(
+            verification.get("active_verification_performed", False)
+        )
+        for field in ("evidence_level", "evidence_strength"):
+            value = verification.get(field)
+            if isinstance(value, str):
+                safe_verification[field] = value[:48]
+        try:
+            safe_verification["observation_count"] = max(
+                0, min(1000, int(verification.get("observation_count", 0)))
+            )
+        except (TypeError, ValueError, OverflowError):
+            pass
+        missing = _safe_export_identifier_list(verification.get("missing_signals"), limit=12)
+        if missing:
+            safe_verification["missing_signals"] = missing
+        safe_verification["cross_engine_corroborated"] = bool(
+            verification.get("cross_engine_corroborated", len(safe_sources) >= 2)
+        )
+        if verification.get("confidence_cap") is not None:
+            cap = _safe_export_scalar(verification.get("confidence_cap"))
+            if isinstance(cap, (int, float)) and 0 <= cap <= 1:
+                safe_verification["confidence_cap"] = cap
+        exported["verification"] = safe_verification
     return exported
+
+
+def _safe_export_pipeline(pipeline):
+    if not isinstance(pipeline, dict):
+        return None
+    stage_names = ("discovery", "application_graph", "detection", "correlation", "verification")
+    allowed_statuses = {"pending", "running", "completed", "partial", "failed", "skipped"}
+    safe = {
+        "version": 1,
+        "status": pipeline.get("status") if isinstance(pipeline.get("status"), str) and pipeline.get("status") in allowed_statuses else "unknown",
+        "flow": [name for name in pipeline.get("flow", []) if name in stage_names]
+        if isinstance(pipeline.get("flow", []), list) else list(stage_names),
+        "stages": {},
+    }
+    summary_fields = {
+        "scheduled", "completed", "partial", "failed", "skipped", "unstarted",
+        "nodes", "edges", "omitted_nodes", "omitted_edges",
+        "findings_considered", "linked_to_application_assets", "unmapped_findings",
+        "corroborated_by_multiple_engines", "evidence_supported",
+        "manual_review_required", "invalid_record", "cross_engine_corroborated",
+        "active_verification_performed", "verification_mode", "graph_fingerprint",
+    }
+    stages = pipeline.get("stages", {})
+    if isinstance(stages, dict):
+        for name in stage_names:
+            record = stages.get(name)
+            if not isinstance(record, dict):
+                continue
+            status = record.get("status")
+            if not isinstance(status, str) or status not in allowed_statuses:
+                status = "unknown"
+            stage = {"status": status}
+            for field in ("started_at", "completed_at"):
+                stamp = record.get(field)
+                if isinstance(stamp, str):
+                    stage[field] = stamp[:48]
+            summary = record.get("summary", {})
+            if isinstance(summary, dict):
+                safe_summary = {}
+                for key in summary_fields:
+                    value = summary.get(key)
+                    if isinstance(value, (bool, int, float)):
+                        safe_summary[key] = value
+                    elif isinstance(value, str) and key in {"verification_mode", "graph_fingerprint"}:
+                        safe_summary[key] = value[:96]
+                stage["summary"] = safe_summary
+            safe["stages"][name] = stage
+    claims = pipeline.get("claims", {})
+    if isinstance(claims, dict):
+        safe["claims"] = {
+            key: bool(claims.get(key, False))
+            for key in ("active_verification_performed", "evidence_integrity_validation_performed")
+        }
+    return safe
+
+
+def _safe_export_coverage(coverage):
+    if not isinstance(coverage, dict):
+        return None
+    safe = {"version": 1}
+    for field in (
+        "module_execution_completeness",
+        "surface_coverage_completeness",
+        "overall_coverage_completeness",
+        "execution_completeness",
+    ):
+        value = coverage.get(field)
+        if isinstance(value, str) and value in {"complete", "partial", "unknown"}:
+            safe[field] = value
+    for field in ("selected_modules", "scheduled_modules", "auto_enabled_modules", "passive_observers", "unstarted_modules", "detected_protocols"):
+        values = _safe_export_identifier_list(coverage.get(field), limit=200)
+        if values:
+            safe[field] = values
+    states = coverage.get("module_states", {})
+    if isinstance(states, dict):
+        safe_states = {}
+        for name, state in states.items():
+            if (
+                isinstance(name, str)
+                and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name)
+                and isinstance(state, str) and state in {"completed", "partial", "cached", "skipped", "failed", "timed_out"}
+            ):
+                safe_states[name] = state
+        if safe_states:
+            safe["module_states"] = safe_states
+    raw_counts = coverage.get("counts", {})
+    count_fields = {
+        "scheduled", "completed", "partial", "cached", "skipped", "failed",
+        "timed_out", "unstarted", "protocol_coverage_gaps", "surface_route_gaps",
+    }
+    if isinstance(raw_counts, dict):
+        counts = {}
+        for key in count_fields:
+            value = raw_counts.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                counts[key] = value
+        if counts:
+            safe["counts"] = counts
+    gaps = coverage.get("coverage_gaps", [])
+    if isinstance(gaps, list):
+        safe_gaps = []
+        for gap in gaps[:200]:
+            if not isinstance(gap, dict):
+                continue
+            entry = {}
+            for field in ("category", "reason"):
+                value = gap.get(field)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                    entry[field] = value
+            name = gap.get("name")
+            if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name):
+                entry["name"] = name
+            missing = _safe_export_identifier_list(gap.get("missing_modules"), limit=30)
+            if missing:
+                entry["missing_modules"] = missing
+            if entry:
+                safe_gaps.append(entry)
+        if safe_gaps:
+            safe["coverage_gaps"] = safe_gaps
+    return safe
 
 
 def _build_safe_export_bundle(scan, results, status, warning=None):
@@ -1547,6 +1743,8 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
             "risk_score": risk_score,
         },
         "scan_stats": safe_stats,
+        "pipeline": _safe_export_pipeline(results.get("pipeline")),
+        "scan_coverage": _safe_export_coverage(results.get("scan_coverage")),
         "findings": safe_findings,
         "export_safety": {
             "raw_request_and_response_bodies_included": False,
@@ -1617,6 +1815,9 @@ def export_report_route(scan_id, export_format):
         "finding_no", "name", "severity", "cwe", "cvss_score", "confidence",
         "description", "remediation", "method", "parameter", "input_location",
         "evidence_origin", "status_code", "response_hash",
+        "source_engines", "correlation_status", "correlation_endpoint_type",
+        "relationship_types", "related_input_field_keys",
+        "verification_status", "evidence_strength", "verification_mode",
     )
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
@@ -1637,6 +1838,14 @@ def export_report_route(scan_id, export_format):
             "evidence_origin": _csv_safe_cell(evidence.get("url")),
             "status_code": _csv_safe_cell(evidence.get("status_code", evidence.get("response_status"))),
             "response_hash": _csv_safe_cell(evidence.get("response_hash")),
+            "source_engines": _csv_safe_cell(", ".join(finding.get("source_modules", []))),
+            "correlation_status": _csv_safe_cell(finding.get("correlation", {}).get("status")),
+            "correlation_endpoint_type": _csv_safe_cell(finding.get("correlation", {}).get("endpoint_type")),
+            "relationship_types": _csv_safe_cell(", ".join(finding.get("correlation", {}).get("relationship_types", []))),
+            "related_input_field_keys": _csv_safe_cell(", ".join(finding.get("correlation", {}).get("related_input_field_keys", []))),
+            "verification_status": _csv_safe_cell(finding.get("verification", {}).get("verification_status")),
+            "evidence_strength": _csv_safe_cell(finding.get("verification", {}).get("evidence_strength")),
+            "verification_mode": _csv_safe_cell(finding.get("verification", {}).get("verification_mode")),
         })
 
     response = make_response("\ufeff" + output.getvalue())

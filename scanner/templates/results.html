@@ -233,6 +233,83 @@
         </div>
     </section>
 
+
+    {% set pipe_raw = results.get('pipeline', {}) %}
+    {% set pipe = pipe_raw if pipe_raw is mapping else {} %}
+    {% set stages = pipe.get('stages', {}) %}
+    {% set coverage_raw = results.get('scan_coverage', {}) %}
+    {% set coverage = coverage_raw if coverage_raw is mapping else {} %}
+    {% set counts = coverage.get('counts', {}) if coverage.get('counts', {}) is mapping else {} %}
+    <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="execution-audit-heading">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong id="execution-audit-heading"><i class="bi bi-cpu me-2 text-primary"></i>سجل تشغيل المحركات وتغطية الفحص</strong>
+        <span class="badge {{ 'bg-success' if pipe.get('status') == 'completed' else 'bg-warning text-dark' if pipe.get('status') == 'partial' else 'bg-danger' if pipe.get('status') == 'failed' else 'bg-secondary' }}">{{ pipe.get('status', 'غير مسجل')|upper }}</span>
+      </div>
+      <div class="card-body">
+        <p class="small text-secondary">البيانات التالية من سجل التنفيذ المحفوظ لهذه الجلسة، وتفصل بين المحركات المجدولة والمستبعدة أو التي لم تبدأ. اكتمال الجلسة لا يعني تشغيل كل وحدة مسجلة أو اختبار كل عنصر مكتشف.</p>
+        {% set stage_defs = [('discovery','الاكتشاف'),('application_graph','خريطة التطبيق'),('detection','الكشف'),('correlation','ربط النتائج'),('verification','مراجعة الأدلة')] %}
+        <div class="execution-stage-grid mb-4">
+        {% for key,label in stage_defs %}
+          {% set stage = stages.get(key, {}) %}
+          {% set state = stage.get('status','not_recorded') %}
+          {% set summary = stage.get('summary',{}) %}
+          <article class="execution-stage-card">
+            <strong>{{ label }}</strong>
+            <span class="badge mt-2 {{ 'bg-success' if state == 'completed' else 'bg-warning text-dark' if state in ('partial','skipped') else 'bg-danger' if state == 'failed' else 'bg-info text-dark' if state == 'running' else 'bg-secondary' }}">{{ {'completed':'مكتمل','partial':'جزئي','failed':'فشل','skipped':'متجاوز','running':'قيد التنفيذ','pending':'بانتظار التنفيذ'}.get(state,'غير مسجل') }}</span>
+            <small>
+              {% if key == 'detection' %}مجدول {{ summary.get('scheduled',counts.get('scheduled',0)) }} · مكتمل {{ summary.get('completed',counts.get('completed',0)) }} · فشل {{ summary.get('failed',counts.get('failed',0)) }}
+              {% elif key == 'application_graph' %}{{ summary.get('nodes','—') }} عقدة · {{ summary.get('edges','—') }} علاقة
+              {% elif key == 'correlation' %}{{ summary.get('linked_to_application_assets','—') }} نتيجة مرتبطة
+              {% elif key == 'verification' %}{{ summary.get('evidence_supported','—') }} دليل مدعوم · {{ summary.get('manual_review_required','—') }} يحتاج مراجعة
+              {% else %}{{ stage.get('started_at','لا يوجد وقت بدء مسجل')|truncate(19,True,'') }}{% endif %}
+            </small>
+          </article>
+        {% endfor %}
+        </div>
+        <div class="row g-3 mb-3">
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>محركات مجدولة</small><strong>{{ counts.get('scheduled',coverage.get('scheduled_modules',[])|length) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>مكتملة</small><strong>{{ counts.get('completed',0) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>فاشلة / انتهت مهلتها</small><strong>{{ counts.get('failed',0) + counts.get('timed_out',0) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>لم تبدأ</small><strong>{{ counts.get('unstarted',coverage.get('unstarted_modules',[])|length) }}</strong></div></div>
+        </div>
+        <div class="row g-2 small mb-3">
+          <div class="col-md-4">تنفيذ المحركات: <strong>{{ coverage.get('module_execution_completeness','غير متاح') }}</strong></div>
+          <div class="col-md-4">تغطية السطح: <strong>{{ coverage.get('surface_coverage_completeness','غير متاح') }}</strong></div>
+          <div class="col-md-4">التغطية الإجمالية: <strong>{{ coverage.get('overall_coverage_completeness','غير متاح') }}</strong></div>
+        </div>
+        {% if coverage.get('module_states') %}
+        <details class="report-coverage-details mb-3"><summary>حالة كل محرك مجدول · {{ coverage.get('module_states',{})|length }}</summary>
+          <div class="report-coverage-detail-body table-responsive">
+            <table class="table table-sm engine-state-table mb-0"><thead><tr><th>المحرك</th><th>الحالة</th><th>التفاصيل</th></tr></thead><tbody>
+            {% for name,state in coverage.get('module_states',{})|dictsort %}
+              <tr><td><code dir="ltr">{{ name }}</code></td><td><span class="badge {{ 'bg-success' if state == 'completed' else 'bg-warning text-dark' if state in ('partial','skipped','cached') else 'bg-danger' if state in ('failed','timed_out') else 'bg-secondary' }}">{{ state }}</span></td><td class="small text-secondary">{{ coverage.get('module_state_details',{}).get(name,'—')|truncate(130,True,'…') }}</td></tr>
+            {% endfor %}
+            </tbody></table>
+          </div>
+        </details>
+        {% endif %}
+        {% if coverage.get('coverage_gaps') %}
+        <details class="report-coverage-details coverage-gap-list mb-3"><summary>فجوات التغطية · {{ coverage.get('coverage_gaps',[])|length }}</summary><div class="report-coverage-detail-body"><ul class="mb-0">
+          {% for gap in coverage.get('coverage_gaps',[])[:100] %}
+            <li><strong>{{ gap.get('category','coverage') }}</strong> — {{ gap.get('reason','unspecified') }} {% if gap.get('name') %}<code dir="ltr">{{ gap.get('name') }}</code>{% endif %}{% if gap.get('missing_modules') %} · غير مجدول: {{ gap.get('missing_modules')|join(', ') }}{% endif %}</li>
+          {% endfor %}
+        </ul></div></details>
+        {% endif %}
+        <p class="small text-secondary mb-0">الوحدات غير المحددة لا تُحتسب فاشلة ولا تدخل مقام اكتمال التنفيذ؛ أما الوحدات الموصى بها وغير المجدولة أو التي لم تبدأ فتظهر كفجوات.</p>
+        {% if pipe.get('claims',{}).get('active_verification_performed') == false %}
+        <div class="alert alert-info small mt-3 mb-0">حد التحقق: هذه المرحلة تراجع بنية الدليل وقوته محلياً؛ لم تنفذ إعادة اختبار نشطة للثغرات على الهدف.</div>
+        {% endif %}
+      </div>
+    </section>
+    <section class="remediation-guidance mb-5">
+      <h4><i class="bi bi-tools me-2"></i>مسار معالجة النتائج وإغلاقها</h4>
+      <ol class="small mb-0 ps-3">
+        <li>عالج السبب الجذري وفق توصية كل نتيجة وحدد المكوّن المسؤول قبل النشر.</li>
+        <li>اختبر التغيير في بيئة مناسبة وأضف اختباراً وظيفياً أو أمنياً يمنع عودة السبب نفسه.</li>
+        <li>أعد التقييم على النطاق المصرّح به ولا تغلق النتيجة قبل توفر دليل لاحق على نجاح المعالجة.</li>
+      </ol>
+    </section>
+
     <!-- ======================= قسم الاستطلاع (آمن) ======================= -->
     <div class="row g-4 mb-5 text-start">
         <div class="col-lg-6">
@@ -355,6 +432,32 @@
                         {% if vuln.cwe %}<span class="badge bg-secondary">{{ vuln.cwe }}</span>{% endif %}
                         {% if vuln.confidence is defined and vuln.confidence is not none %}<span>الثقة: {{ vuln.confidence }}</span>{% endif %}
                     </div>
+                    {% set sources = vuln.get('source_modules', []) %}
+                    {% set relation = vuln.get('correlation', {}) %}
+                    {% set verification = vuln.get('verification', {}) %}
+                    {% if sources or vuln.get('source_module') or relation or verification %}
+                    <div class="finding-lineage">
+                      <section class="lineage-block"><h5>محركات الكشف</h5>
+                        <p>{{ sources|join(' · ') if sources else vuln.get('source_module','لم يسجل المصدر') }}</p>
+                        {% if verification.get('cross_engine_corroborated') %}<span class="badge bg-success">دعم متعدد المحركات</span>{% endif %}
+                      </section>
+                      <section class="lineage-block"><h5>العلاقة بخريطة التطبيق</h5>
+                        {% if relation.get('status') == 'linked' %}
+                          <p>{{ relation.get('endpoint_type','endpoint') }} · <code dir="ltr">{{ relation.get('endpoint_locator','') }}</code></p>
+                          {% if relation.get('relationship_types') %}<p>العلاقات: {{ relation.get('relationship_types')|join(' · ') }}</p>{% endif %}
+                          {% if relation.get('related_input_field_keys') %}<p>حقول الإدخال: {{ relation.get('related_input_field_keys')|join(' · ') }}</p>{% endif %}
+                        {% elif relation %}<p>غير مرتبطة بعنصر في الخريطة؛ لا يعني ذلك أن النتيجة غير صحيحة.</p>
+                        {% else %}<p>لا توجد بيانات ربط لهذه النتيجة.</p>{% endif %}
+                      </section>
+                      <section class="lineage-block"><h5>مراجعة سلامة الدليل</h5>
+                        {% if verification %}
+                          <p>الحالة: <strong>{{ verification.get('verification_status','غير متاح') }}</strong> · القوة: {{ verification.get('evidence_strength','غير محددة') }}</p>
+                          <p>النمط: {{ verification.get('verification_mode','غير مسجل') }} · إعادة اختبار نشطة: {{ 'نعم' if verification.get('active_verification_performed') else 'لا' }}</p>
+                          {% if verification.get('missing_signals') %}<p>إشارات ناقصة: {{ verification.get('missing_signals')|join(', ') }}</p>{% endif %}
+                        {% else %}<p>لم تُسجل مراجعة للدليل.</p>{% endif %}
+                      </section>
+                    </div>
+                    {% endif %}
                 </div>
             </details>
             {% endfor %}

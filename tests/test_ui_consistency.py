@@ -1,0 +1,75 @@
+"""Regression contracts for the shared user interface and its key actions."""
+
+from pathlib import Path
+
+from jinja2 import Environment
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATES = ROOT / "scanner" / "templates"
+STATIC = ROOT / "scanner" / "static"
+
+
+def read(relative):
+    return (ROOT / relative).read_text(encoding="utf-8")
+
+
+def test_all_templates_parse_after_shared_shell_changes():
+    environment = Environment()
+    for template in sorted(TEMPLATES.rglob("*.html")):
+        environment.parse(template.read_text(encoding="utf-8"))
+
+
+def test_shared_shell_owns_theme_and_loads_one_global_controller():
+    base = read("scanner/templates/base.html")
+    controller = read("scanner/static/js/app.js")
+
+    assert "css/unified-ui.css" in base
+    assert "css/design-system.css" in base
+    assert "js/app.js" in base
+    assert base.count('id="theme-toggler"') == 1
+    assert "toggle.addEventListener" not in base
+    assert "localStorage.setItem('scanner_theme', theme)" in controller
+    assert "ethicalscanner:themechange" in controller
+    assert "themeBound" in controller
+
+
+def test_primary_interactive_controls_have_page_controllers():
+    index = read("scanner/templates/index.html")
+    index_js = read("scanner/static/js/index.js")
+    progress = read("scanner/templates/scan_progress.html")
+    progress_js = read("scanner/static/js/scan_progress.js")
+    site_map = read("scanner/templates/site_map.html")
+    map_js = read("scanner/static/js/site_map.js")
+
+    assert 'id="scan-form"' in index and "scanForm.addEventListener('submit'" in index_js
+    assert 'id="ai-recon-btn"' in index and "aiBtn.addEventListener('click'" in index_js
+    assert 'id="btn-abort-scan"' in progress and "btn-abort-scan" in progress_js
+    for control in ("map-reset", "map-zoom-in", "map-zoom-out"):
+        assert f'id="{control}"' in site_map
+        assert f'getElementById("{control}")' in map_js
+    assert 'id="critical-route-authorization-form"' in site_map
+    assert 'critical-route-authorization-form' in map_js
+    assert "reportValidity()" in map_js
+
+
+def test_reports_expose_the_actual_execution_and_finding_lineage_contracts():
+    html_report = read("scanner/templates/results.html")
+    pdf_report = read("scanner/templates/report_template.html")
+
+    for token in ("execution-audit-card", "module_states", "coverage_gaps", "finding-lineage",
+                  "source_modules", "correlation", "verification_mode", "active_verification_performed"):
+        assert token in html_report
+    for token in ("execution-pipeline", "module_states", "source_modules",
+                  "correlation", "verification_mode", "active_verification_performed"):
+        assert token in pdf_report
+
+
+def test_report_download_actions_are_backed_by_registered_routes():
+    report = read("scanner/templates/results.html")
+    routes = read("scanner/main_routes.py")
+
+    assert "main.export_report_route" in report
+    assert "main.download_report_route" in report
+    assert '@main_bp.route(\'/export_report/<scan_id>/<export_format>\')' in routes
+    assert '@main_bp.route(\'/download_report/<scan_id>/<lang>\')' in routes

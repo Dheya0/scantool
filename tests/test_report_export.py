@@ -85,3 +85,82 @@ def test_authenticated_assessment_api_responses_are_not_cached():
     assert response.headers["Pragma"] == "no-cache"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
+    scan = SimpleNamespace(
+        id="scan-lineage",
+        target_url="https://example.test/private/path?session=should-not-export",
+        created_at=datetime(2026, 12, 11, tzinfo=timezone.utc),
+    )
+    results = {
+        "scan_stats": {"total_requests": 3},
+        "pipeline": {
+            "version": 1,
+            "status": "partial",
+            "flow": ["discovery", "application_graph", "detection", "correlation", "verification"],
+            "stages": {
+                "verification": {
+                    "status": "completed",
+                    "summary": {
+                        "evidence_supported": 2,
+                        "active_verification_performed": False,
+                    },
+                }
+            },
+            "claims": {"active_verification_performed": False},
+        },
+        "scan_coverage": {
+            "overall_coverage_completeness": "partial",
+            "module_execution_completeness": "complete",
+            "surface_coverage_completeness": "partial",
+            "scheduled_modules": ["SQLInjectionModule", "XSSModule"],
+            "module_states": {"SQLInjectionModule": "completed", "XSSModule": "failed"},
+            "counts": {"scheduled": 2, "completed": 1, "failed": 1},
+            "coverage_gaps": [{
+                "category": "module_execution",
+                "reason": "module_failed",
+                "name": "XSSModule",
+                "detail": "https://example.test/private/path?token=not-exported",
+            }],
+        },
+        "vulnerabilities": [{
+            "name": "Input Validation",
+            "severity": "Medium",
+            "cwe": "CWE-20",
+            "source_modules": ["SQLInjectionModule", "XSSModule"],
+            "correlation": {
+                "status": "linked",
+                "endpoint_type": "api_endpoint",
+                "endpoint_locator": "https://example.test/private/route?secret=private",
+                "application_asset_key": "secret-private-asset-key",
+                "relationship_types": ["accepts_input", "contains_input"],
+                "related_input_field_keys": ["field_email", "field_username"],
+            },
+            "verification": {
+                "verification_status": "evidence_supported",
+                "verification_mode": "offline_evidence_integrity",
+                "active_verification_performed": False,
+                "evidence_strength": "moderate",
+                "evidence_level": "structured_observation",
+                "observation_count": 2,
+                "cross_engine_corroborated": True,
+            },
+            "evidence": {"method": "GET", "url": "https://example.test/private/route?secret=private"},
+        }],
+    }
+
+    exported = _build_safe_export_bundle(scan, results, "completed")
+    encoded = json.dumps(exported, ensure_ascii=False)
+    finding = exported["findings"][0]
+
+    assert exported["pipeline"]["status"] == "partial"
+    assert exported["pipeline"]["stages"]["verification"]["status"] == "completed"
+    assert exported["scan_coverage"]["module_states"]["XSSModule"] == "failed"
+    assert finding["source_modules"] == ["SQLInjectionModule", "XSSModule"]
+    assert finding["correlation"]["status"] == "linked"
+    assert finding["correlation"]["relationship_types"] == ["accepts_input", "contains_input"]
+    assert "endpoint_locator" not in finding["correlation"]
+    assert finding["verification"]["active_verification_performed"] is False
+    for secret in ("private/path", "secret-private-asset-key", "token=not-exported", "?secret=private"):
+        assert secret not in encoded
