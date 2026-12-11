@@ -51,29 +51,29 @@ def redact_sensitive_text(message: Any, max_length: int = 500) -> str:
     value = str(message or "")[:2000]
 
     value = re.sub(
-        r"(?i)\\b(authorization|proxy-authorization)(\\s*[:=]\\s*)(?:bearer|basic)\\s+[^\\s,;]+",
-        r"\\1\\2[REDACTED]",
+        r"(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)(?:bearer|basic)\s+[^\s,;]+",
+        r"\1\2[REDACTED]",
         value,
     )
     value = re.sub(
-        r"(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]{8,}",
-        r"\\1 [REDACTED]",
+        r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}",
+        r"\1 [REDACTED]",
         value,
     )
     value = re.sub(
-        r"(?i)\\b(cookie|set-cookie)(\\s*:\\s*)[^\\r\\n]+",
-        r"\\1\\2[REDACTED]",
+        r"(?i)\b(cookie|set-cookie)(\s*:\s*)[^\r\n]+",
+        r"\1\2[REDACTED]",
         value,
     )
     value = re.sub(
-        rf'''(?i)(["']?(?:{_SENSITIVE_QUERY_KEYS})["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^&\\s,;]+)''',
-        r"\\1[REDACTED]",
+        rf'''(?i)(["']?(?:{_SENSITIVE_QUERY_KEYS})["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^&\s,;]+)''',
+        r"\1[REDACTED]",
         value,
     )
-    value = re.sub(r"(://)[^/@\\s]+:[^/@\\s]+@", r"\\1[REDACTED]@", value)
+    value = re.sub(r"(://)[^/@\s]+:[^/@\s]+@", r"\1[REDACTED]@", value)
     value = re.sub(
-        rf"(?i)([?&](?:{_SENSITIVE_QUERY_KEYS})=)[^&#\\s]+",
-        r"\\1[REDACTED]",
+        rf"(?i)([?&](?:{_SENSITIVE_QUERY_KEYS})=)[^&#\s]+",
+        r"\1[REDACTED]",
         value,
     )
     return value[:limit]
