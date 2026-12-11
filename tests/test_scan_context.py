@@ -1,0 +1,68 @@
+"""Regression tests for the shared ScanContext module boundary."""
+
+from threading import Thread
+from types import SimpleNamespace
+
+from scanner.scan_context import ScanContext
+
+
+def _context():
+    scanner = SimpleNamespace(
+        results={"context": {}, "vulnerabilities": []},
+        vulnerability_lock=None,
+        options={"nested": {"safe": True}},
+        redis_client=None,
+    )
+    return ScanContext(scanner), scanner
+
+
+def test_context_creates_missing_shared_context_without_key_error():
+    scanner = SimpleNamespace(results={"vulnerabilities": []}, options={})
+    context = ScanContext(scanner)
+    assert context.shared_data == {}
+    assert scanner.results["context"] is context.shared_data
+
+
+def test_options_are_deep_copied_from_active_scan():
+    context, scanner = _context()
+    options = context.options
+    options["nested"]["safe"] = False
+    assert scanner.options["nested"]["safe"] is True
+
+
+def test_get_shared_data_returns_defensive_copy_for_mutable_values():
+    context, _ = _context()
+    context.set_shared_data("nested", {"items": [1]})
+    returned = context.get_shared_data("nested")
+    returned["items"].append(2)
+    assert context.get_shared_data("nested") == {"items": [1]}
+
+
+def test_set_shared_data_and_merge_discovery_are_thread_safe_and_deduplicate():
+    context, _ = _context()
+    threads = [
+        Thread(
+            target=context.merge_discovery_results,
+            kwargs={
+                "urls": {f"https://app.example.test/{index % 10}"},
+                "forms": [{"action": f"/submit/{index % 10}", "method": "POST"}],
+            },
+        )
+        for index in range(100)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+
+    urls = context.get_shared_data("urls_found")
+    forms = context.get_shared_data("forms_found")
+    assert len(urls) == 10
+    assert len(forms) == 10
+
+
+def test_get_redis_client_tolerates_partial_scanner_fixture():
+    scanner = SimpleNamespace(results={"context": {}}, options={})
+    context = ScanContext(scanner)
+    assert context.get_redis_client() is None
