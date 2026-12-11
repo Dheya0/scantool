@@ -64,7 +64,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Compile Python sources
-        run: python -m compileall -q scanner run.py
+        run: python -m compileall -q scanner run.py && python -m py_compile scripts/run_owasp_lab_integration.py
 
       - name: Build and inspect the distributable wheel
         run: |
