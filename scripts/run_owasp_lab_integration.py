@@ -8,7 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import uuid
+from pathlib import Path
+
+# Running a file under scripts/ places that directory at sys.path[0].
+# Add the repository root explicitly so source-tree execution can import scanner.
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPOSITORY_ROOT))
 
 os.environ.setdefault("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
 os.environ.setdefault("SCANNER_ROLE", "worker")
