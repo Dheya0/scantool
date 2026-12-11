@@ -258,7 +258,7 @@ def test_coverage_report_includes_protocol_and_unrouted_surface_gaps(monkeypatch
     assert report["execution_completeness"] == "partial"
 
 
-def test_unchanged_surface_reuses_only_recently_completed_module_memory(monkeypatch):
+def test_unchanged_surface_memory_is_advisory_and_never_skips_detection_modules(monkeypatch):
     import scanner.site_intelligence as site_intelligence
     from datetime import datetime, timedelta, timezone
 
@@ -303,13 +303,13 @@ def test_unchanged_surface_reuses_only_recently_completed_module_memory(monkeypa
 
     plan = engine._plan_site_delta_scan(phases)
 
-    assert plan["mode"] == "unchanged_surface_incremental"
-    assert plan["cached_modules"] == ["CachedModule"]
-    assert plan["modules_due"] == ["DueModule"]
-    assert phases[4] == [due_class]
-    assert engine._module_states["CachedModule"] == "cached"
-    assert "unchanged surface" in engine._module_state_details["CachedModule"]
-
+    assert plan["mode"] == "unchanged_surface_revalidation"
+    assert plan["cached_modules"] == []
+    assert plan["recent_module_memory_candidates"] == ["CachedModule"]
+    assert plan["modules_due"] == ["CachedModule", "DueModule"]
+    assert phases[4] == [cached_class, due_class]
+    assert plan["module_result_reuse_enabled"] is False
+    assert "CachedModule" not in engine._module_states
 
 def test_surface_change_or_explicit_full_scan_never_uses_cached_modules(monkeypatch):
     import scanner.site_intelligence as site_intelligence
@@ -349,26 +349,35 @@ def test_surface_change_or_explicit_full_scan_never_uses_cached_modules(monkeypa
     assert "CachedModule" not in engine._module_states
 
 
-def test_cache_report_counts_reused_modules_as_completed_coverage_not_gaps(monkeypatch):
+def test_recent_memory_candidate_is_not_counted_as_executed_coverage(monkeypatch):
     engine = _engine(monkeypatch)
     engine._module_plan["scheduled_modules"] = ["CachedModule"]
-    engine._module_states = {"CachedModule": "cached"}
+    engine._module_states = {}
     engine.context = _RoutingContext(["rest"])
     engine.context.shared["surface_routing_plan"] = {
         "detected_protocols": ["rest"],
         "coverage_gaps": [],
         "routes": [],
     }
-    engine.context.shared["site_delta_plan"] = {"mode": "unchanged_surface_incremental"}
+    engine.context.shared["site_delta_plan"] = {
+        "mode": "unchanged_surface_revalidation",
+        "cached_modules": [],
+        "recent_module_memory_candidates": ["CachedModule"],
+        "modules_due": ["CachedModule"],
+        "module_result_reuse_enabled": False,
+    }
 
     report = engine._build_module_coverage_report()
 
-    assert report["counts"]["cached"] == 1
-    assert report["counts"]["unstarted"] == 0
-    assert report["module_execution_completeness"] == "complete"
-    assert report["delta_plan"]["mode"] == "unchanged_surface_incremental"
-    assert report["coverage_gaps"] == []
-
+    assert report["counts"]["cached"] == 0
+    assert report["counts"]["unstarted"] == 1
+    assert report["module_execution_completeness"] == "partial"
+    assert report["delta_plan"]["module_result_reuse_enabled"] is False
+    assert any(
+        gap.get("reason") == "not_started_before_scan_termination"
+        and gap.get("name") == "CachedModule"
+        for gap in report["coverage_gaps"]
+    )
 
 def test_authentication_context_and_business_state_modules_bypass_cache(monkeypatch):
     import scanner.site_intelligence as site_intelligence

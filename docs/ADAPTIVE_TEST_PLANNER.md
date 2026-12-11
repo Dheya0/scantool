@@ -50,13 +50,18 @@ The existing critical-route authorization workflow remains authoritative. It req
 
 ## Fingerprints and scope
 
-The application graph exposes a scope fingerprint derived from the explicitly allowed hosts and ports. Structural topology fingerprints remain separate from volatile browser-observation fingerprints so that request ordering or transient response differences do not invalidate the site-level module cache.
+The application graph exposes a scope fingerprint derived from the explicitly allowed hosts and ports. Structural topology fingerprints remain separate from volatile browser-observation fingerprints so that request ordering or transient response differences do not invalidate the site-level module memory.
 
 The planner accepts only a complete graph. Incomplete graph construction yields an empty plan with status `incomplete_graph`; it never treats an incomplete inventory as permission to suppress tests.
 
 ## Persistence and presentation
 
 The plan is stored with the completed scan result, not merged into the stable structural graph. The site-map route retrieves it through the profile's latest completed scan only after confirming that the scan belongs to the same owner as the profile. The UI provides live search and decision/priority filters, the actual task execution ledger, and sanitized runtime counters from the latest completed scan. The ledger distinguishes no matching input, queued-but-not-selected, assessed without a reproducible anomaly, reproducible behavioral anomaly, and inconclusive/partial assessments.
+
+
+## Detection-result reuse safety
+
+Recent module execution metadata is retained as a site-memory and prioritization hint, but it does not suppress a scheduled detection module. The earlier module-status cache could mark a detector as reused without replaying that detector's prior findings and evidence into the new scan report. That could make a repeat assessment omit an existing finding even though the detector did not run. Until per-module finding snapshots, provenance, and report replay are implemented and verified, all scheduled phase-four detection modules run on every scan. An unchanged graph may still improve task ordering and identify recent prior assessments, but it is not proof that the application's security state is unchanged.
 
 ## Per-task execution and feedback memory
 

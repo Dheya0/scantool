@@ -1128,11 +1128,11 @@ class EthicalSecurityScannerV7:
         return False
 
     def _plan_site_delta_scan(self, phases: dict) -> dict:
-        """Cache completed phase-4 modules only when the sanitized site surface is identical.
+        """Build site-delta hints without suppressing detection modules.
 
-        A changed surface always falls back to active assessment. Unchanged surfaces
-        receive a short, expiring module cache; failed/partial/unknown prior runs are
-        never cacheable. Operators can force a full scan or disable site intelligence.
+        The previous module-status cache did not replay that module's findings into
+        the new scan report. Until per-module finding snapshots are implemented,
+        prior execution memory is advisory only and every scheduled detector runs.
         """
         from .site_intelligence import build_application_graph
 
@@ -1319,11 +1319,15 @@ class EthicalSecurityScannerV7:
             memories = baseline.get("module_memories", {})
             memories = memories if isinstance(memories, dict) else {}
             due_modules = []
-            cached_modules = []
+            recent_module_memory_candidates = []
             now = datetime.now(timezone.utc)
-            # These modules depend on volatile identity, business state, token
-            # lifetime, or race timing. They must be re-evaluated each scan.
-            never_cache = {
+
+            # Module execution status and the sanitized site graph do not contain
+            # the prior module's full finding evidence. Reusing that status as a
+            # cache hit would silently omit previously discovered findings from
+            # the new scan report. Therefore every scheduled detection module is
+            # re-run until per-module finding snapshots can be safely replayed.
+            always_revalidate = {
                 "AccessControlModule",
                 "BusinessLogicModule",
                 "RaceConditionModule",
@@ -1335,21 +1339,20 @@ class EthicalSecurityScannerV7:
             }
             for module_class in list(phases.get(4, [])):
                 module_name = module_class.__name__
-                if module_name in never_cache:
-                    due_modules.append(module_name)
+                due_modules.append(module_name)
+                if module_name in always_revalidate:
                     continue
+
                 memory = memories.get(module_name)
                 if not isinstance(memory, dict):
-                    due_modules.append(module_name)
                     continue
                 if memory.get("result_state") != "completed":
-                    due_modules.append(module_name)
                     continue
                 if memory.get("target_fingerprint") != current_fingerprint:
-                    due_modules.append(module_name)
                     continue
-                # Honor the TTL selected for this scan, measured from the last
-                # actual execution. A cache hit never refreshes last_tested_at.
+
+                # Recent module memory remains useful as a prioritization and
+                # reporting hint, but it is never permission to suppress a run.
                 tested_at_value = memory.get("last_tested_at")
                 review_at = memory.get("next_review_at")
                 try:
@@ -1367,30 +1370,20 @@ class EthicalSecurityScannerV7:
                             review_time = review_time.replace(tzinfo=timezone.utc)
                 except (TypeError, ValueError):
                     review_time = None
-                if review_time is None or review_time <= now:
-                    due_modules.append(module_name)
-                    continue
+                if review_time is not None and review_time > now:
+                    recent_module_memory_candidates.append(module_name)
 
-                cached_modules.append(module_name)
-                self._record_module_state(
-                    module_name,
-                    "cached",
-                    f"Module {module_name} reused recent site-level test memory; unchanged surface and cache not expired.",
-                )
-
-            if cached_modules:
-                cached_set = set(cached_modules)
-                phases[4] = [
-                    module_class for module_class in phases.get(4, [])
-                    if module_class.__name__ not in cached_set
-                ]
             plan.update({
-                "mode": "unchanged_surface_incremental",
-                "cached_modules": cached_modules,
+                "mode": "unchanged_surface_revalidation",
+                "cached_modules": [],
+                "recent_module_memory_candidates": recent_module_memory_candidates,
                 "modules_due": due_modules,
+                "module_result_reuse_enabled": False,
+                "cache_suppression_reason": "per_module_findings_are_not_replayed_into_new_reports",
                 "reason": (
-                    "Unchanged topology: recently completed modules were reused from site memory; "
-                    "expired, incomplete, or previously failing modules remain scheduled."
+                    "The application topology is unchanged, but all scheduled detection modules "
+                    "remain active. Prior module status is advisory only because per-module finding "
+                    "evidence is not yet replayed into the current report."
                 ),
             })
 
