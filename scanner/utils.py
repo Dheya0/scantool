@@ -29,6 +29,55 @@ except ImportError:
 # --- 3. Module-level Setup ---
 logger = logging.getLogger(__name__)
 
+_SENSITIVE_QUERY_KEYS = (
+    r"password|passwd|token|access[-_]?token|refresh[-_]?token|"
+    r"api[-_]?key|client[-_]?secret|secret|authorization|"
+    r"proxy[-_]?authorization|session(?:id)?|csrf(?:[-_]?token)?|"
+    r"cookie|signature|private[-_]?key|credential"
+)
+
+
+def redact_sensitive_text(message: Any, max_length: int = 500) -> str:
+    """Redact common authentication material before persisting diagnostics.
+
+    This is intentionally conservative and bounded: diagnostic messages may
+    contain URLs, headers, JSON fragments, or exception text produced by
+    third-party HTTP/database libraries.
+    """
+    try:
+        limit = max(0, min(int(max_length), 2000))
+    except (TypeError, ValueError, OverflowError):
+        limit = 500
+    value = str(message or "")[:2000]
+
+    value = re.sub(
+        r"(?i)\\b(authorization|proxy-authorization)(\\s*[:=]\\s*)(?:bearer|basic)\\s+[^\\s,;]+",
+        r"\\1\\2[REDACTED]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]{8,}",
+        r"\\1 [REDACTED]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)\\b(cookie|set-cookie)(\\s*:\\s*)[^\\r\\n]+",
+        r"\\1\\2[REDACTED]",
+        value,
+    )
+    value = re.sub(
+        rf'''(?i)(["']?(?:{_SENSITIVE_QUERY_KEYS})["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^&\\s,;]+)''',
+        r"\\1[REDACTED]",
+        value,
+    )
+    value = re.sub(r"(://)[^/@\\s]+:[^/@\\s]+@", r"\\1[REDACTED]@", value)
+    value = re.sub(
+        rf"(?i)([?&](?:{_SENSITIVE_QUERY_KEYS})=)[^&#\\s]+",
+        r"\\1[REDACTED]",
+        value,
+    )
+    return value[:limit]
+
 # [COMPLETE] The full, centralized translation dictionary
 TRANSLATIONS = {
     'ar': {
