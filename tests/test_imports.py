@@ -79,3 +79,15 @@ def test_passive_technology_fingerprint_module_is_registered():
 def test_phases_are_valid():
     for name, cls in modules.MODULES.items():
         assert 1 <= getattr(cls, 'PHASE', 4) <= 5, f"{name}: PHASE خارج مراحل المحرك"
+
+
+def test_registry_diagnostics_are_structured_and_secret_free():
+    diagnostics = modules.get_registry_diagnostics()
+
+    assert diagnostics["registered_count"] == len(modules.MODULES)
+    assert diagnostics["registered_modules"] == sorted(modules.MODULES)
+    assert isinstance(diagnostics["healthy"], bool)
+    assert isinstance(diagnostics["import_failures"], list)
+    for failure in diagnostics["import_failures"]:
+        assert set(failure) == {"module", "error_type", "reason"}
+        assert failure["reason"] == "import_failed"

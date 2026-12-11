@@ -535,3 +535,40 @@ def test_incomplete_surface_discovery_disables_delta_cache(monkeypatch):
     assert plan["mode"] == "discovery_incomplete_full_scan"
     assert phases[4] == [protected_module]
     assert engine._module_states.get("ProtectedModule") != "cached"
+
+
+
+def test_module_registry_import_failure_is_visible_in_coverage_report(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._module_plan = {
+        "selected_modules": ["UnavailableModule"],
+        "scheduled_modules": [],
+        "auto_enabled_modules": [],
+        "passive_observers": [],
+        "rejected_modules": [{
+            "name": "UnavailableModule",
+            "reason": "module_import_failed",
+            "error_type": "ModuleNotFoundError",
+        }],
+        "module_registry": {
+            "registered_count": 30,
+            "registered_modules": ["AvailableModule"],
+            "import_failures": [{
+                "module": "UnavailableModule",
+                "error_type": "ModuleNotFoundError",
+                "reason": "import_failed",
+            }],
+            "healthy": False,
+        },
+    }
+
+    report = engine._build_module_coverage_report()
+
+    assert report["module_registry"]["healthy"] is False
+    assert report["module_registry"]["import_failures"][0]["module"] == "UnavailableModule"
+    assert report["module_execution_completeness"] == "partial"
+    assert any(
+        gap.get("reason") == "module_import_failed"
+        and gap.get("name") == "UnavailableModule"
+        for gap in report["coverage_gaps"]
+    )
