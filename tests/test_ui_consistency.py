@@ -83,8 +83,9 @@ def test_live_progress_lists_every_scheduled_engine_and_reports_real_statuses():
 
     assert '"scheduled_modules": json.dumps(scheduled_names' in core
     assert '"module_state_details": json.dumps(safe_details' in core
-    assert "'scheduled_modules': _decode_status_json_field" in api
+    assert "'scheduled_modules': _safe_module_name_list(" in api
     assert "'module_states': _decode_status_json_field" in api
+    assert "'available_modules': _safe_module_name_list(" in api
     assert "def _decode_status_json_field" in api
     assert 'id="scan-engine-list"' in template
     assert 'id="scan-engine-meta"' in template
