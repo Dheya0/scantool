@@ -360,7 +360,10 @@
             id: "map-arrow", markerWidth: 8, markerHeight: 8,
             refX: 6, refY: 3, orient: "auto", markerUnits: "strokeWidth"
         });
-        marker.appendChild(el("path", { d: "M0,0 L0,6 L6,3 z", fill: "#77819b" }));
+        marker.appendChild(el("path", {
+            d: "M0,0 L0,6 L6,3 z",
+            fill: getComputedStyle(document.documentElement).getPropertyValue("--es-muted").trim() || "#77819b"
+        }));
         defs.appendChild(marker);
         viewport.appendChild(defs);
 
@@ -372,11 +375,11 @@
             const x = columnX[index];
             viewport.appendChild(el("text", {
                 x, y: 32, "text-anchor": "middle",
-                fill: "#8792ad", "font-size": 13, "font-weight": 700
+                fill: getComputedStyle(document.documentElement).getPropertyValue("--es-muted").trim() || "#8792ad", "font-size": 13, "font-weight": 700
             }, label));
             viewport.appendChild(el("line", {
                 x1: x, y1: 48, x2: x, y2: height - 24,
-                stroke: "rgba(137,149,180,.09)", "stroke-dasharray": "3 9"
+                stroke: getComputedStyle(document.documentElement).getPropertyValue("--es-line").trim() || "rgba(137,149,180,.09)", "stroke-dasharray": "3 9"
             }));
         });
 
@@ -452,7 +455,7 @@
         if (!nodes.length) {
             const message = el("text", {
                 x: width / 2, y: height / 2, "text-anchor": "middle",
-                fill: "#9ba4bd", "font-size": 18
+                fill: getComputedStyle(document.documentElement).getPropertyValue("--es-muted").trim() || "#9ba4bd", "font-size": 18
             }, "لا توجد عناصر تطابق عوامل التصفية الحالية.");
             viewport.appendChild(message);
         }
@@ -573,5 +576,6 @@
     canvas.addEventListener("pointerup", () => { drag = null; });
     canvas.addEventListener("pointercancel", () => { drag = null; });
 
+    document.addEventListener("ethicalscanner:themechange", () => render());
     render();
 })();

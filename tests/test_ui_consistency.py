@@ -112,3 +112,17 @@ def test_auth_pages_have_visible_shared_theme_controls_and_light_theme_tokens():
     assert "themeBound" in app
     assert '[data-bs-theme="light"] body.auth-page .auth-control' in auth_css
     assert '[data-bs-theme="light"] body.auth-page .auth-form-heading h2' in auth_css
+
+
+def test_report_chart_and_application_map_follow_shared_theme_changes():
+    chart = read("scanner/static/js/results.js")
+    site_map = read("scanner/static/js/site_map.js")
+    map_template = read("scanner/templates/site_map.html")
+
+    assert "ethicalscanner:themechange" in chart
+    assert "severityChart.update('none')" in chart
+    assert "ethicalscanner:themechange" in site_map
+    assert "getComputedStyle(document.documentElement)" in site_map
+    assert "var(--es-text" in map_template
+    assert "var(--es-muted" in map_template
+    assert "var(--es-faint" in map_template

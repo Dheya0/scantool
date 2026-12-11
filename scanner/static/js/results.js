@@ -23,10 +23,16 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
     }
 
-    // Determine current theme
-    const theme = document.documentElement.getAttribute('data-bs-theme') || 'light';
-    const textColor = theme === 'dark' ? '#dcddde' : '#495057';
-    const cardBgColor = theme === 'dark' ? 'rgba(47, 49, 54, 0.85)' : '#fff';
+    // Resolve chart chrome from the active shared application theme.
+    function chartThemeColors() {
+        const theme = document.documentElement.getAttribute('data-bs-theme') || 'dark';
+        return {
+            text: theme === 'dark' ? '#dcddde' : '#495057',
+            surface: theme === 'dark' ? '#121e31' : '#ffffff',
+            tooltip: theme === 'dark' ? 'rgba(8, 14, 25, .94)' : 'rgba(28, 41, 64, .94)'
+        };
+    }
+    const initialTheme = chartThemeColors();
 
     // Register plugin for data labels
     Chart.register(ChartDataLabels);
@@ -40,7 +46,7 @@ document.addEventListener("DOMContentLoaded", () => {
         info: '#6c757d'
     };
 
-    new Chart(chartCanvas, {
+    const severityChart = new Chart(chartCanvas, {
         type: 'doughnut',
         data: {
             labels: chartLabels,
@@ -59,7 +65,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     colors.low,
                     colors.info
                 ],
-                borderColor: cardBgColor,
+                borderColor: initialTheme.surface,
                 borderWidth: 4,
                 hoverOffset: 12
             }]
@@ -72,11 +78,11 @@ document.addEventListener("DOMContentLoaded", () => {
             plugins: {
                 legend: {
                     position: 'bottom',
-                    labels: { color: textColor, font: { family: "'Poppins', sans-serif" }, padding: 15 }
+                    labels: { color: initialTheme.text, font: { family: "'Poppins', sans-serif" }, padding: 15 }
                 },
                 tooltip: {
                     enabled: true,
-                    backgroundColor: 'rgba(0,0,0,0.7)',
+                    backgroundColor: initialTheme.tooltip,
                     titleFont: { family: "'Poppins', sans-serif" },
                     bodyFont: { family: "'Poppins', sans-serif" }
                 },
@@ -94,4 +100,14 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         }
     });
+
+    function syncChartTheme() {
+        const theme = chartThemeColors();
+        severityChart.options.plugins.legend.labels.color = theme.text;
+        severityChart.options.plugins.tooltip.backgroundColor = theme.tooltip;
+        severityChart.data.datasets[0].borderColor = theme.surface;
+        severityChart.update('none');
+    }
+
+    document.addEventListener('ethicalscanner:themechange', syncChartTheme);
 });
