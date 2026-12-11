@@ -108,10 +108,21 @@ class ScanContext:
         self._scanner._update_progress(progress, message)
 
     def get_shared_data(self, key: str, default: Any = None) -> Any:
+        """Return the shared value using the legacy live-reference contract.
+
+        Several discovery modules intentionally mutate a returned set/list and
+        later publish it through the same context. Returning a copy here would
+        silently discard those updates. Use snapshot_shared_data() for isolated
+        read-only analysis, and prefer merge_discovery_results() for concurrent
+        discovery writes.
+        """
+        with self._shared_lock:
+            return self.shared_data.get(key, default)
+
+    def snapshot_shared_data(self, key: str, default: Any = None) -> Any:
+        """Return a detached snapshot for read-only processing."""
         with self._shared_lock:
             value = self.shared_data.get(key, default)
-            # Return a defensive copy for mutable structures. Scanner modules
-            # must publish changes through set_shared_data/merge_discovery_results.
             try:
                 return deepcopy(value)
             except Exception:
