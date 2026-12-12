@@ -265,8 +265,10 @@ def test_routing_uses_technology_and_browser_inventory_for_graphql_grpc_and_sse(
 
     route = module._routing_plan({"asyncapi": [], "wsdl": [], "wadl": []})
 
-    assert {"graphql", "grpc", "sse", "websocket"} <= set(route["detected_protocols"])
-    assert any(item["surface"] == "graphql" for item in route["routes"])
+    assert {"grpc", "sse", "websocket"} <= set(route["detected_protocols"])
+    assert "graphql" not in route["detected_protocols"]
+    assert "graphql" in route["candidate_protocols"]
+    assert not any(item["surface"] == "graphql" for item in route["routes"])
     assert any(item["surface"] == "grpc" for item in route["coverage_gaps"])
     assert any(item["surface"] == "websocket_messages" for item in route["coverage_gaps"])
 
@@ -637,3 +639,17 @@ def test_browser_protocol_marker_discovers_graphql_on_custom_route():
     assert "graphql" in route["detected_protocols"]
     graphql_route = next(item for item in route["routes"] if item["surface"] == "graphql")
     assert graphql_route["recommended_modules"] == ["GraphQLSecurityModule"]
+
+
+def test_graphql_path_name_alone_is_not_confirmed_protocol_discovery():
+    context = FakeContext()
+    context.shared["apis_found"] = {"https://api.example.test/graphql"}
+    context.shared["forms_found"] = [{
+        "url": "https://api.example.test/v2/graphql",
+        "method": "post",
+    }]
+    route = _module(context)._routing_plan({"asyncapi": [], "wsdl": [], "wadl": [], "openapi": []})
+
+    assert "graphql" not in route["detected_protocols"]
+    assert "graphql" in route["candidate_protocols"]
+    assert not any(item["surface"] == "graphql" for item in route["routes"])
