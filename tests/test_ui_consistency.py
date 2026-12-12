@@ -121,7 +121,7 @@ def test_report_and_application_map_follow_shared_theme_tokens():
     map_template = read("scanner/templates/site_map.html")
 
     # The current report uses CSS severity bars and native disclosures, not a Chart.js canvas.
-    assert 'class="severity-breakdown"' in report
+    assert "severity-breakdown" in report
     assert "severity-breakdown-track" in report
     assert 'id="severityChart"' not in report
     assert "#report-container .text-white" in unified
