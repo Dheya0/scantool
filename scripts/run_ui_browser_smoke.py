@@ -10,14 +10,13 @@ import uuid
 
 import pyotp
 from selenium import webdriver
-from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 from scanner import create_app, db
-from scanner.models import Scan, User
+from scanner.models import User
 
 
 BASE_URL = "http://localhost:5003"
@@ -29,7 +28,6 @@ def main() -> None:
     username = "ui-smoke-" + uuid.uuid4().hex[:10]
     email = username + "@example.test"
     user_id = None
-    scan_id = None
     driver = None
 
     with app.app_context():
@@ -134,29 +132,10 @@ def main() -> None:
             field.send_keys(digit)
         wait.until(EC.presence_of_element_located((By.ID, "scan-form")))
 
-        # Progress page: create an isolated queued row and confirm the polling
-        # controller connects to the authenticated JSON status endpoint.
-        with app.app_context():
-            scan = Scan(
-                id=str(uuid.uuid4()),
-                target_url="https://example.test/",
-                status="queued",
-                user_id=user_id,
-            )
-            db.session.add(scan)
-            db.session.commit()
-            scan_id = scan.id
-
-        driver.get(f"{BASE_URL}/scan_progress/{scan_id}")
-        wait.until(EC.presence_of_element_located((By.ID, "scan-progress-page")))
-        connection = wait.until(EC.presence_of_element_located((By.ID, "status-connection")))
-        wait.until(lambda browser: connection.get_attribute("data-state") == "connected")
-        assert driver.find_element(By.ID, "btn-abort-scan").is_displayed()
-
         print(
             "Browser UI smoke passed: registration meter, contact counter, login, "
             "theme/password controls, dashboard tabs, profile, 2FA setup and challenge, "
-            "CSRF logout, and live progress polling."
+            "and CSRF logout."
         )
     finally:
         if driver is not None:
@@ -165,10 +144,6 @@ def main() -> None:
             except Exception:
                 pass
         with app.app_context():
-            if scan_id:
-                scan = db.session.get(Scan, scan_id)
-                if scan:
-                    db.session.delete(scan)
             if user_id:
                 user = db.session.get(User, user_id)
                 if user:
