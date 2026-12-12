@@ -194,3 +194,29 @@ def test_2fa_verification_script_checks_form_before_querying_its_controls():
     query_controls = script.index("this.digitInputs = this.form.querySelectorAll")
     assert guard < query_controls
     assert "The verification form was not found." in script
+
+
+def test_ai_recon_frontend_consumes_nested_results_and_reports_unavailable_states():
+    script = read("scanner/static/js/index.js")
+    module = read("scanner/modules/AIReconModule.py")
+    requirements = read("requirements.txt")
+
+    assert "data.analysis" in script
+    assert "module_status" in script
+    assert "gemini_api_key_missing" in script
+    assert "summary_ar" in script
+    assert "from google import genai" in module
+    assert "genai.Client(api_key=self.api_key)" in module
+    assert "gemini-3.8-flash" in module
+    assert "google-genai" in requirements
+    assert "import google.generativeai" not in module
+
+
+def test_pdf_runtime_installs_and_verifies_wkhtmltopdf():
+    dockerfile = read("Dockerfile")
+    routes = read("scanner/main_routes.py")
+
+    assert "wkhtmltopdf" in dockerfile
+    assert "WKHTMLTOPDF_PATH=/usr/bin/wkhtmltopdf" in dockerfile
+    assert "wkhtmltopdf --version" in dockerfile
+    assert "os.getenv('WKHTMLTOPDF_PATH')" in routes
