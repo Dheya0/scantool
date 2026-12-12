@@ -263,7 +263,7 @@ class FakeDeepDiscoveryContext(FakeDiscoveryContext):
         self.shared["asset_references"] = {"https://app.example/assets/app.js"}
         self.responses = {
             "https://app.example/robots.txt": FakeRequestsResponse(
-                "\\n".join([
+                "\n".join([
                     "User-agent: *",
                     "Disallow: /admin",
                     "Sitemap: https://app.example/maps/index.xml",
