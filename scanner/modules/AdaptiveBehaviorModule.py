@@ -1156,7 +1156,9 @@ class AdaptiveBehaviorModule(ScannerModule):
             "input_location": location,
             "input_discovery_source": point.get("context", {}).get("source", "crawler_or_api_discovery"),
             "method": str(point.get("method", "get")).upper(),
-            "payload_sent": self._safe_probe_label(anomaly["probe_value"]),
+            "payload_sent": self._safe_probe_label(
+                anomaly.get("raw_value", anomaly.get("probe_value"))
+            ),
             "probe_value_redacted": True,
             "probe_kind": anomaly["probe_kind"],
             "baseline_status": baseline["status"],
