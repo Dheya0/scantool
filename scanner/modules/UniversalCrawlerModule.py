@@ -1046,7 +1046,7 @@ class UniversalCrawlerModule(ScannerModule):
                         0.05,
                         min(
                             float(self.context.options.get('timeout', 10)),
-                            self.context.remaining_scan_seconds(),
+                            self.context.remaining_scan_seconds,
                         ),
                     )
                 )
