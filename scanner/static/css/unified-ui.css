@@ -311,3 +311,19 @@ body.app-body ::selection { color: #fff; background: rgba(82,107,232,.72); }
   #report-container .finding-info-block p, #report-container .lineage-block p { color:#25344d !important; }
   #report-container .execution-stage-grid { grid-template-columns: repeat(5,minmax(0,1fr)); }
 }
+
+
+/* Report content must inherit the active theme instead of Bootstrap's fixed dark utilities. */
+#report-container .text-white { color: var(--es-text) !important; }
+#report-container .text-white-50 { color: var(--es-muted) !important; }
+#report-container .bg-dark {
+  color: var(--es-text) !important;
+  border-color: var(--es-line) !important;
+  background: var(--es-raised) !important;
+}
+#report-container .evidence-box {
+  color: var(--es-text) !important;
+  border-color: var(--es-line-strong) !important;
+  background: var(--es-inset) !important;
+}
+#report-container .evidence-box .text-info { color: var(--es-primary) !important; }
