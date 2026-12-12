@@ -101,10 +101,11 @@ def test_abort_routes_resolve_current_redis_client_after_reinitialization():
     assert "active_redis.hset" in api_abort
 
 
-def test_ci_syntax_checks_authentication_scripts():
+def test_ci_syntax_checks_every_first_party_browser_script():
     ci = read(".github/workflows/ci.yml")
-    assert "node --check scanner/static/js/auth.js" in ci
-    assert "node --check scanner/static/js/register.js" in ci
+    assert "for script in scanner/static/js/*.js" in ci
+    assert 'node --check "$script"' in ci
+    assert 'scanner/static/js/bootstrap.bundle.min.js' in ci
 
 
 def test_auth_templates_compile_as_valid_jinja():

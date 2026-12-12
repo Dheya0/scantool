@@ -93,15 +93,15 @@ jobs:
           print(f"Wheel package contents OK: {wheels[0].name}")
           PY
 
-      - name: Validate interactive and authentication JavaScript
+      - name: Validate all first-party browser JavaScript
         run: |
-          node --check scanner/static/js/app.js
-          node --check scanner/static/js/index.js
-          node --check scanner/static/js/results.js
-          node --check scanner/static/js/site_map.js
-          node --check scanner/static/js/scan_progress.js
-          node --check scanner/static/js/auth.js
-          node --check scanner/static/js/register.js
+          for script in scanner/static/js/*.js; do
+            if [ "$script" = "scanner/static/js/bootstrap.bundle.min.js" ]; then
+              continue
+            fi
+            echo "Checking $script"
+            node --check "$script"
+          done
 
       - name: Validate Docker Compose configuration
         run: |
