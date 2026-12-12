@@ -114,13 +114,21 @@ def test_auth_pages_have_visible_shared_theme_controls_and_light_theme_tokens():
     assert '[data-bs-theme="light"] body.auth-page .auth-form-heading h2' in auth_css
 
 
-def test_report_chart_and_application_map_follow_shared_theme_changes():
-    chart = read("scanner/static/js/results.js")
+def test_report_and_application_map_follow_shared_theme_tokens():
+    report = read("scanner/templates/results.html")
+    unified = read("scanner/static/css/unified-ui.css")
     site_map = read("scanner/static/js/site_map.js")
     map_template = read("scanner/templates/site_map.html")
 
-    assert "ethicalscanner:themechange" in chart
-    assert "severityChart.update('none')" in chart
+    # The current report uses CSS severity bars and native disclosures, not a Chart.js canvas.
+    assert 'class="severity-breakdown"' in report
+    assert "severity-breakdown-track" in report
+    assert 'id="severityChart"' not in report
+    assert "#report-container .text-white" in unified
+    assert "#report-container .text-white-50" in unified
+    assert "#report-container .bg-dark" in unified
+    assert "#report-container .evidence-box" in unified
+
     assert "ethicalscanner:themechange" in site_map
     assert "getComputedStyle(document.documentElement)" in site_map
     assert "var(--es-text" in map_template
