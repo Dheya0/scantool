@@ -11,15 +11,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FLASK_RUN_PORT=5003 \
     REDIS_URL=redis://redis:6379/0 \
     CHROME_BIN=/usr/bin/chromium \
-    CHROMEDRIVER_PATH=/usr/bin/chromedriver \
-    WKHTMLTOPDF_PATH=/usr/bin/wkhtmltopdf
+    CHROMEDRIVER_PATH=/usr/bin/chromedriver
 
 WORKDIR /app
 
 # Install a matched Chromium/ChromeDriver pair; Selenium does not download
 # browser binaries at scan time in the production image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    chromium chromium-driver wkhtmltopdf fonts-liberation ca-certificates \
+    chromium chromium-driver fonts-liberation fonts-noto-core ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # التبعيات أولاً لاستفادة طبقة الكاش في Docker
@@ -32,7 +31,7 @@ COPY . .
 # Fail the image build if any dynamically loaded module is not valid on
 # the actual production interpreter (Python 3.11).
 RUN python -m compileall -q scanner run.py && \
-    chromium --version && chromedriver --version && wkhtmltopdf --version
+    chromium --version && chromedriver --version
 
 # مستخدم غير جذر (الأداة لا تحتاج امتيازات)
 RUN useradd --create-home --uid 1001 scanner && \
