@@ -1086,34 +1086,106 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.warning("Crawler redirect limit reached for %s", url)
         return None, ""
 
+    def _fetch_sync(self, url: str) -> Tuple[Optional[str], str, str]:
+        """Fetch one bounded text document with the same redirect and route gates as async mode."""
+        headers = {'User-Agent': random.choice(USER_AGENTS)}
+        current_url = url
+        for _ in range(6):
+            if is_stateful_request_target(current_url):
+                return None, "", current_url
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                return None, "", current_url
+            response = None
+            try:
+                response = self.context.make_request(
+                    'get', current_url, headers=headers,
+                    allow_redirects=False, stream=True
+                )
+                if response is None:
+                    return None, "", current_url
+                if response.status_code in (301, 302, 303, 307, 308):
+                    location = response.headers.get("Location")
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                    if not location:
+                        return None, "", current_url
+                    next_url = self._resolve_scoped_redirect(current_url, location)
+                    if not next_url:
+                        return None, "", current_url
+                    current_url = next_url
+                    continue
+
+                content_type = response.headers.get('Content-Type', '')
+                if response.status_code not in {200, 401, 403, 404}:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                    return None, "", current_url
+                if not self._is_textual_content_type(content_type):
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                    return None, "", current_url
+
+                limit = (
+                    MAX_SCRIPT_BYTES
+                    if urlparse(current_url).path.lower().endswith((".js", ".mjs", ".cjs"))
+                    else MAX_DOCUMENT_BYTES
+                )
+                body = self._read_response_text_bounded(response, limit)
+                return body, content_type, current_url
+            except Exception as exc:
+                if response is not None:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                self.logger.debug("Synchronous crawler fetch failed for %s: %s", current_url, exc)
+                return None, "", current_url
+
+        self.logger.warning("Synchronous crawler redirect limit reached for %s", url)
+        return None, "", current_url
+
     def _crawl_static_sync(self, start_url: str):
-        """[إصلاح الخطأ 2 و النقص 11] تطبيق حقيقي للزحف المتزامن."""
+        """Bounded synchronous fallback with feature parity for JS/API discovery."""
         q = deque([(start_url, 0)])
         seen = {start_url}
-
         while q:
             current_url, depth = q.popleft()
-            if depth > self.max_depth or not self._is_valid_target(current_url): continue
-
+            if depth > self.max_depth or not self._is_valid_target(current_url):
+                continue
             self.urls_found.add(current_url)
-            if self.polite_delay > 0: time.sleep(self.polite_delay)
+            if self.polite_delay > 0:
+                time.sleep(self.polite_delay)
 
-            headers = {'User-Agent': random.choice(USER_AGENTS)}
-            response = self.context.make_request('get', current_url, headers=headers, allow_redirects=True)
+            content, content_type, final_url = self._fetch_sync(current_url)
+            if not content:
+                continue
+            current_links, current_scripts = self._extract_from_content(
+                content, final_url or current_url, content_type
+            )
+            self.urls_found.add(final_url or current_url)
+            self.urls_found.update(current_links)
 
-            # [فحص 2026-12 — C4] got_response: استجابة 4xx قد تحمل روابط تستحق التحليل
-            if got_response(response) and response.text:
-                ct = response.headers.get('Content-Type', '').lower()
-                if self._is_textual_content_type(ct):
-                    new_links, _ = self._extract_from_content(response.text, current_url, ct)
-                    self.urls_found.update(new_links)
+            for script_url in sorted(current_scripts):
+                if script_url in self.scripts_parsed or not self._is_valid_target(script_url):
+                    continue
+                self.scripts_parsed.add(script_url)
+                script_body, _, script_final_url = self._fetch_sync(script_url)
+                if script_body:
+                    self.js_endpoints.update(
+                        self._extract_js_endpoints(script_body, script_final_url or script_url)
+                    )
 
-                    for link in new_links:
-                        if link not in seen:
-                            seen.add(link)
-                            q.append((link, depth + 1))
+            for link in current_links:
+                if link not in seen:
+                    seen.add(link)
+                    q.append((link, depth + 1))
 
-            if len(seen) % 10 == 0: self._save_state_to_context()
+            if len(seen) % 10 == 0:
+                self._save_state_to_context()
 
     # ==========================================
     #             UTILITY & PARSING
