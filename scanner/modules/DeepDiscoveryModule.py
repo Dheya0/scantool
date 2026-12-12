@@ -156,6 +156,10 @@ class DeepDiscoveryModule(ScannerModule):
                 observe_passive=False,
             )
             if not got_response(response) or response.status_code != 200:
+                if response is not None:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
                 return response, None
             return response, self._read_bounded_response(response, max_bytes)
         except Exception:
@@ -261,7 +265,10 @@ class DeepDiscoveryModule(ScannerModule):
         self._inventory["sitemaps"] = self._inventory["sitemaps"][:self.MAX_SITEMAPS]
 
     def _mine_javascript(self):
-        urls = self._urls_container()
+        urls = set(self._urls_container())
+        assets = self.context.get_shared_data("asset_references", set()) or set()
+        if isinstance(assets, (list, tuple, set)):
+            urls.update(assets)
         js_files = sorted(
             url for url in urls
             if isinstance(url, str)
