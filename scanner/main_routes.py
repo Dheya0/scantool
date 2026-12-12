@@ -1392,15 +1392,20 @@ def ai_recon_route():
     temp_scan_id = f"ai-recon-{uuid.uuid4().hex[:8]}"
     app_instance = current_app._get_current_object()
 
+    scanner = None
     try:
         scanner = EthicalSecurityScannerV7(app_instance, target_url, temp_scan_id, {})
         recon_module = AIReconModule(scanner.context)
-        result = recon_module.run()
-        scanner.shutdown_selenium_driver()
-        return jsonify(result)
+        return jsonify(recon_module.run())
     except Exception as e:
-        logger.error(f"AI Recon Error: {e}")
+        logger.error("AI Recon failed (%s).", type(e).__name__, exc_info=True)
         return jsonify({"error": "Failed to perform AI reconnaissance"}), 500
+    finally:
+        if scanner is not None:
+            try:
+                scanner.shutdown_selenium_driver()
+            except Exception:
+                logger.warning("AI Recon browser cleanup failed.", exc_info=True)
 
 
 @main_bp.route('/scan_progress/<scan_id>')
