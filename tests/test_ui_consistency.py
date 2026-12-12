@@ -212,14 +212,21 @@ def test_ai_recon_frontend_consumes_nested_results_and_reports_unavailable_state
     assert "import google.generativeai" not in module
 
 
-def test_pdf_runtime_installs_and_verifies_wkhtmltopdf():
+def test_pdf_runtime_uses_the_installed_chromium_without_legacy_wkhtmltopdf():
     dockerfile = read("Dockerfile")
     routes = read("scanner/main_routes.py")
+    requirements = read("requirements.txt")
+    report = read("scanner/templates/report_template.html")
 
-    assert "wkhtmltopdf" in dockerfile
-    assert "WKHTMLTOPDF_PATH=/usr/bin/wkhtmltopdf" in dockerfile
-    assert "wkhtmltopdf --version" in dockerfile
-    assert "os.getenv('WKHTMLTOPDF_PATH')" in routes
+    assert "CHROME_BIN=/usr/bin/chromium" in dockerfile
+    assert "chromium --version" in dockerfile
+    assert "_render_report_pdf_with_chromium" in routes
+    assert "wkhtmltopdf" not in dockerfile + routes + requirements
+    assert "pdfkit" not in requirements
+    assert "severity-chart-list" in report
+    assert "<canvas id=\"severityChart\">" not in report
+    assert "<script" not in report
+    assert "fonts.googleapis.com" not in report
 
 
 def test_unconfigured_oauth_providers_are_not_rendered_as_working_buttons():
@@ -240,3 +247,50 @@ def test_contact_form_explains_and_disables_email_delivery_without_smtp():
     assert "mail_available=mail_available" in routes
     assert "disabled=not mail_available" in contact
     assert "إعداد MAIL_SERVER" in contact
+
+
+def test_every_executable_template_script_uses_flask_talisman_nonce():
+    import re
+
+    templates = sorted((ROOT / "scanner" / "templates").rglob("*.html"))
+    for template in templates:
+        source = template.read_text(encoding="utf-8")
+        assert "g.csp_nonce" not in source, template.name
+        for attributes in re.findall(r"<script\\b([^>]*)>", source, flags=re.IGNORECASE):
+            script_type = re.search(r"""\\btype\\s*=\\s*["']([^"']+)["']""", attributes, flags=re.IGNORECASE)
+            if script_type and script_type.group(1).casefold() in {"application/json", "application/ld+json", "importmap"}:
+                continue
+            assert re.search(
+                r"""\\bnonce\\s*=\\s*["']{{\\s*csp_nonce\\(\\)\\s*}}["']""",
+                attributes,
+                flags=re.IGNORECASE,
+            ), f"{template.name} contains an executable script without the per-request CSP nonce"
+
+    talisman_setup = read("scanner/__init__.py")
+    assert "content_security_policy_nonce_in=['script-src']" in talisman_setup
+
+
+def test_flask_flash_messages_are_consumed_once_by_the_shared_shell():
+    templates = sorted((ROOT / "scanner" / "templates").rglob("*.html"))
+    consumers = [
+        template.name
+        for template in templates
+        if "get_flashed_messages" in template.read_text(encoding="utf-8")
+    ]
+    assert consumers == ["base.html"]
+
+
+def test_robots_and_retryable_503_contracts_are_registered():
+    routes = read("scanner/main_routes.py")
+    api_routes = read("scanner/api_routes.py")
+
+    assert "@main_bp.route('/robots.txt')" in routes
+    assert "Disallow: /results/" in routes
+    assert "Retry-After" in routes
+    assert "Retry-After" in api_routes
+
+
+def test_dashboard_preview_uses_an_existing_static_asset():
+    template = read("scanner/templates/index.html")
+    assert "images/dashboard.png" in template
+    assert (STATIC / "images" / "dashboard.png").is_file()
