@@ -65,7 +65,7 @@ class TwoFactorSetup {
         if (this.form.dataset.submitting) return;
 
         this.form.dataset.submitting = 'true';
-        this.form.submit();
+        HTMLFormElement.prototype.requestSubmit.call(this.form);
     }
     
     showCopyFeedback() {
