@@ -150,8 +150,8 @@ class ParameterMiningModule(ScannerModule):
             parsed = urlparse(value)
             if (
                 parsed.scheme in {"http", "https"}
-                and parsed.netloc == target.netloc
-                and parsed.path.lower().split("?", 1)[0].endswith(".js")
+                and parsed.path.lower().split("?", 1)[0].endswith((".js", ".mjs", ".cjs"))
+                and self.context.is_in_scope(value)
             ):
                 scripts.append(value)
         scripts = sorted(set(scripts))[:self.MAX_JS_FILES]
@@ -298,54 +298,143 @@ class ParameterMiningModule(ScannerModule):
         return candidates[:limit]
 
     def _candidate_urls(self) -> List[str]:
-        """Collect in-scope HTTP(S) routes from the target, crawler and same-origin assets."""
-        candidates = [self.context.target_url.rstrip("/") or self.context.target_url]
-        response = self._safe_get(self.context.target_url)
+        """Collect scoped read-only routes from pages, forms, APIs, and browser observations."""
+        candidates = []
+        seen = set()
+        target = self.context.target_url.rstrip("/") or self.context.target_url
+
+        def add(value):
+            if not isinstance(value, str) or not value.strip():
+                return
+            absolute = urljoin(target, value.strip())
+            parsed = urlparse(absolute)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+            ):
+                return
+            if parsed.path.casefold().endswith((
+                ".js", ".mjs", ".cjs", ".css", ".map", ".png", ".jpg",
+                ".jpeg", ".gif", ".svg", ".woff", ".woff2", ".pdf", ".zip",
+            )):
+                return
+            normalized = urlunparse(parsed._replace(query="", fragment=""))
+            if not self.context.is_in_scope(normalized) or normalized in seen:
+                return
+            seen.add(normalized)
+            candidates.append(normalized)
+
+        add(target)
+        response = self._safe_get(target)
         if got_response(response) and response.text:
             try:
                 from bs4 import BeautifulSoup
-                soup = BeautifulSoup(response.text, "html.parser")
+                soup = BeautifulSoup(response.text[:self.MAX_RESPONSE_BYTES], "html.parser")
                 for anchor in soup.find_all("a", href=True)[:60]:
-                    absolute = urljoin(self.context.target_url, anchor["href"])
-                    parsed = urlparse(absolute)
-                    if (
-                        parsed.scheme in {"http", "https"}
-                        and self.context.is_in_scope(absolute)
-                        and not parsed.query
-                    ):
-                        candidates.append(urlunparse(parsed._replace(fragment="")))
+                    add(anchor["href"])
             except Exception:
                 self.logger.debug("Could not parse target homepage during input discovery.", exc_info=True)
 
-        discovered = self.context.get_shared_data("urls_found", set()) or set()
-        for value in discovered:
-            if not isinstance(value, str):
-                continue
-            parsed = urlparse(value)
-            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-                continue
-            normalized = urlunparse(parsed._replace(query="", fragment=""))
-            if self.context.is_in_scope(normalized):
-                candidates.append(normalized)
+        for value in self.context.get_shared_data("urls_found", set()) or set():
+            add(value)
 
-        unique = []
-        seen = set()
-        for url in candidates:
-            if url not in seen:
-                seen.add(url)
-                unique.append(url)
-            if len(unique) >= self.max_urls:
-                break
-        return unique
+        # Form actions are input surfaces even when they are not ordinary links.
+        # Only GET forms are candidates for this query-string-only miner.
+        for form in self.context.get_shared_data("forms_found", []) or []:
+            if not isinstance(form, dict):
+                continue
+            method = str(form.get("method") or "get").strip().casefold()
+            if method in {"get", "head", "options"}:
+                add(form.get("url"))
+
+        # Use read-only API operations and captured browser requests only.
+        for store_key in ("api_operations", "browser_network_observations"):
+            records = self.context.get_shared_data(store_key, []) or []
+            if isinstance(records, dict):
+                records = [records]
+            for record in list(records)[:200]:
+                if not isinstance(record, dict):
+                    continue
+                method = str(
+                    record.get("method") or record.get("http_method")
+                    or record.get("request_method") or ""
+                ).strip().casefold()
+                if method in {"get", "head", "options"}:
+                    add(
+                        record.get("url") or record.get("endpoint")
+                        or record.get("target_url")
+                    )
+
+        for store_key in ("apis_found", "api_spec_urls", "openapi_documents", "api_schemas"):
+            records = self.context.get_shared_data(store_key, []) or []
+            if isinstance(records, str):
+                records = [records]
+            elif isinstance(records, dict):
+                records = [records]
+            elif isinstance(records, (tuple, set)):
+                records = list(records)
+            for record in list(records)[:200]:
+                if isinstance(record, str):
+                    add(record)
+                elif isinstance(record, dict):
+                    add(record.get("url") or record.get("endpoint") or record.get("spec_url"))
+
+        return candidates[:self.max_urls]
+
+    @staticmethod
+    def _bound_response_body(response, max_bytes):
+        """Consume a streamed body with a strict decoded-size ceiling."""
+        if response is None:
+            return None
+        try:
+            try:
+                declared = int(response.headers.get("Content-Length", "0") or "0")
+            except (AttributeError, TypeError, ValueError):
+                declared = 0
+            if declared > max_bytes:
+                return None
+            iterator = getattr(response, "iter_content", None)
+            if callable(iterator):
+                chunks, total = [], 0
+                for chunk in iterator(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return None
+                    chunks.append(chunk)
+                response._content = b"".join(chunks)
+                response._content_consumed = True
+            else:
+                body = str(getattr(response, "text", "") or "")
+                if len(body.encode("utf-8", errors="replace")) > max_bytes:
+                    return None
+            return response
+        except (OSError, ValueError, TypeError, UnicodeError):
+            return None
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
 
     def _safe_get(self, url, **kwargs):
+        if not isinstance(url, str) or not self.context.is_in_scope(url):
+            return None
         with self._request_lock:
             if self._request_count >= self._request_budget:
                 return None
             self._request_count += 1
         if self.context.remaining_scan_seconds <= 0:
             return None
-        return self.context.make_request("get", url, **kwargs)
+        request_options = dict(kwargs)
+        request_options.setdefault("timeout", min(
+            8, max(1, int(self.context.options.get("timeout", 8)))
+        ))
+        request_options["stream"] = True
+        response = self.context.make_request("get", url, **request_options)
+        return self._bound_response_body(response, self.MAX_RESPONSE_BYTES)
 
     @staticmethod
     def _with_param(base_url: str, param: str, value: str) -> str:
