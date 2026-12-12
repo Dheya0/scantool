@@ -195,7 +195,8 @@ def test_chromium_pdf_renderer_uses_private_tempfiles_and_validates_output(monke
     from types import SimpleNamespace
     from urllib.parse import unquote, urlparse
 
-    import scanner.main_routes as routes
+    import importlib
+    routes = importlib.import_module("scanner.main_routes")
 
     monkeypatch.setenv("CHROME_BIN", "/usr/bin/chromium")
 
@@ -228,7 +229,8 @@ def test_chromium_pdf_renderer_rejects_missing_or_invalid_pdf_output(monkeypatch
     from types import SimpleNamespace
 
     import pytest
-    import scanner.main_routes as routes
+    import importlib
+    routes = importlib.import_module("scanner.main_routes")
 
     monkeypatch.setenv("CHROME_BIN", "/usr/bin/chromium")
     monkeypatch.setattr(
