@@ -3,13 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <title>{{ tr.security_assessment_report }}</title>
-    <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Cairo:wght@400;500;600;700;800&family=JetBrains+Mono&display=swap" rel="stylesheet">
-
     <style>
         :root {
-            --font-main: {% if lang == 'ar' %}'Cairo', sans-serif{% else %}'Inter', sans-serif{% endif %};
-            --font-code: 'JetBrains Mono', monospace;
+            --font-main: {% if lang == 'ar' %}'Noto Naskh Arabic', 'Arial', sans-serif{% else %}'Inter', 'Arial', sans-serif{% endif %};
+            --font-code: 'DejaVu Sans Mono', monospace;
             --color-primary: #263A63;
             --color-secondary: #168B79;
             --color-text: #25344D;
@@ -66,7 +63,17 @@
             word-break: break-all;
         }
 
-        .chart-container { width: 400px; margin: 0 auto; }
+        .chart-container { width: min(480px, 100%); margin: 0 auto; }
+        .severity-chart-list { display: grid; gap: 9px; margin: 14px 0 22px; }
+        .severity-chart-row { display: grid; grid-template-columns: 92px 1fr 38px; align-items: center; gap: 10px; font-size: 9pt; }
+        .severity-chart-row strong { text-align: end; }
+        .severity-track { height: 10px; background: #eef2f6; border-radius: 999px; overflow: hidden; }
+        .severity-track span { display: block; height: 100%; min-width: 0; border-radius: inherit; }
+        .severity-critical .severity-track span { background: #D92D20; }
+        .severity-high .severity-track span { background: #F79009; }
+        .severity-medium .severity-track span { background: #3b82f6; }
+        .severity-low .severity-track span { background: #027a48; }
+        .severity-info .severity-track span { background: #98a2b3; }
         .workflow-table { width: 100%; border-collapse: collapse; font-size: 9pt; margin: 12px 0 24px; }
         .workflow-table th, .workflow-table td { border: 1px solid var(--color-border); padding: 7px 8px; text-align: start; vertical-align: top; }
         .workflow-table th { background: #f2f4f7; color: var(--color-primary); }
@@ -140,8 +147,22 @@
             </div>
         </div>
 
-        <div class="chart-container">
-            <canvas id="severityChart"></canvas>
+        <div class="chart-container" aria-label="{% if lang == 'ar' %}توزيع النتائج حسب الشدة{% else %}Finding severity distribution{% endif %}">
+            <div class="severity-chart-list">
+                {% for severity, label in [
+                    ('critical', 'Critical' if lang == 'en' else 'حرجة'),
+                    ('high', 'High' if lang == 'en' else 'عالية'),
+                    ('medium', 'Medium' if lang == 'en' else 'متوسطة'),
+                    ('low', 'Low' if lang == 'en' else 'منخفضة'),
+                    ('info', 'Info' if lang == 'en' else 'معلوماتية')
+                ] %}
+                <div class="severity-chart-row severity-{{ severity }}">
+                    <span>{{ label }}</span>
+                    <div class="severity-track"><span style="width: {{ chart_percentages[severity] }}%;"></span></div>
+                    <strong>{{ chart_data[severity] }}</strong>
+                </div>
+                {% endfor %}
+            </div>
         </div>
     </div>
 
@@ -535,30 +556,7 @@
         {% endif %}
     </div>
 
-    <!-- Chart Scripts (Inline for PDF) -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script>
-        // إعداد الرسم البياني ليكون متوافقاً مع الـ PDF
-        const ctx = document.getElementById('severityChart').getContext('2d');
-        new Chart(ctx, {
-            type: 'doughnut',
-            data: {
-                labels: ['Critical', 'High', 'Medium', 'Low'],
-                datasets: [{
-                    data: [{{ chart_data.critical }}, {{ chart_data.high }}, {{ chart_data.medium }}, {{ chart_data.low }}],
-                    backgroundColor: ['#D92D20', '#F79009', '#3b82f6', '#027a48']
-                }]
-            },
-            options: {
-                animation: false, // مهم جداً للـ PDF
-                responsive: false, // لضمان ثبات الحجم
-                devicePixelRatio: 2, // لزيادة الجودة عند الطباعة
-                plugins: {
-                    legend: { position: 'bottom' }
-                }
-            }
-        });
-    </script>
+    <!-- Static severity bars render consistently in browsers and offline PDF exports. -->
 
     {% set workflow_summary = results.context.get('browser_workflow_summary', {}) %}
     {% set workflow_graph = results.context.get('browser_workflow_graph', {}) %}
