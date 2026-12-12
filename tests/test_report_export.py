@@ -188,3 +188,54 @@ def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
     assert finding["verification"]["active_verification_performed"] is False
     for secret in ("private/path", "secret-private-asset-key", "token=not-exported", "?secret=private", "private/secret", "never-export"):
         assert secret not in encoded
+
+
+def test_chromium_pdf_renderer_uses_private_tempfiles_and_validates_output(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from urllib.parse import unquote, urlparse
+
+    import scanner.main_routes as routes
+
+    monkeypatch.setenv("CHROME_BIN", "/usr/bin/chromium")
+
+    def fake_run(command, **kwargs):
+        assert "--headless=new" in command
+        assert "--no-sandbox" in command
+        assert "--disable-background-networking" in command
+        assert "--no-pdf-header-footer" in command
+        assert kwargs["timeout"] == 60
+        html_uri = next(item for item in command if item.startswith("file://"))
+        html_path = Path(unquote(urlparse(html_uri).path))
+        assert html_path.is_file()
+        assert "secret-sample" in html_path.read_text(encoding="utf-8")
+        output_arg = next(item for item in command if item.startswith("--print-to-pdf="))
+        pdf_path = Path(output_arg.split("=", 1)[1])
+        pdf_path.write_bytes(b"%PDF-1.7\\n" + (b"sample-pdf-content\\n" * 20))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(routes.subprocess, "run", fake_run)
+
+    rendered = routes._render_report_pdf_with_chromium(
+        "<!doctype html><html><body>secret-sample</body></html>"
+    )
+
+    assert rendered.startswith(b"%PDF-1.7")
+    assert len(rendered) > 100
+
+
+def test_chromium_pdf_renderer_rejects_missing_or_invalid_pdf_output(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    import scanner.main_routes as routes
+
+    monkeypatch.setenv("CHROME_BIN", "/usr/bin/chromium")
+    monkeypatch.setattr(
+        routes.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+
+    with pytest.raises(RuntimeError, match="without creating a PDF"):
+        routes._render_report_pdf_with_chromium("<html><body>report</body></html>")
