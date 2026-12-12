@@ -256,6 +256,12 @@ def test_every_executable_template_script_uses_flask_talisman_nonce():
     for template in templates:
         source = template.read_text(encoding="utf-8")
         assert "g.csp_nonce" not in source, template.name
+        inline_event = re.search(
+            r"""\\bon(?:click|change|submit|input|load|error|keyup|keydown|mouseover|focus|blur)\\s*=""",
+            source,
+            flags=re.IGNORECASE,
+        )
+        assert inline_event is None, f"{template.name} contains an inline event handler blocked by CSP"
         for attributes in re.findall(r"<script\b([^>]*)>", source, flags=re.IGNORECASE):
             script_type = re.search(r"""\btype\s*=\s*["']([^"']+)["']""", attributes, flags=re.IGNORECASE)
             if script_type and script_type.group(1).casefold() in {"application/json", "application/ld+json", "importmap"}:
