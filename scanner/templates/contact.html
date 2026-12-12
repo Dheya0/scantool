@@ -85,6 +85,6 @@
 
 {% block page_scripts %}
 <!-- تحميل السكربت المخصص لهذه الصفحة -->
-<script src="{{ url_for('static', filename='js/contact.js') }}"></script>
+<script src="{{ url_for('static', filename='js/contact.js') }}" nonce="{{ csp_nonce() }}"></script>
 
 {% endblock page_scripts %}
