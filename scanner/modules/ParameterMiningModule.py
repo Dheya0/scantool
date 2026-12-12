@@ -298,13 +298,13 @@ class ParameterMiningModule(ScannerModule):
         return candidates[:limit]
 
     def _candidate_urls(self) -> List[str]:
-        """Collect scoped read-only routes from pages, forms, APIs, and browser observations."""
+        """Prioritize in-scope, read-only input routes over generic discovered links."""
         candidates = []
         seen = set()
         target = self.context.target_url.rstrip("/") or self.context.target_url
 
         def add(value):
-            if not isinstance(value, str) or not value.strip():
+            if not isinstance(value, str) or not value.strip() or len(candidates) >= self.max_urls:
                 return
             absolute = urljoin(target, value.strip())
             parsed = urlparse(absolute)
@@ -315,9 +315,13 @@ class ParameterMiningModule(ScannerModule):
                 or parsed.password is not None
             ):
                 return
-            if parsed.path.casefold().endswith((
+            path_lower = parsed.path.casefold()
+            if path_lower.endswith((
                 ".js", ".mjs", ".cjs", ".css", ".map", ".png", ".jpg",
                 ".jpeg", ".gif", ".svg", ".woff", ".woff2", ".pdf", ".zip",
+            )) or any(token in path_lower for token in (
+                "openapi", "swagger", "api-doc", "api-docs", "v2/api-docs",
+                "v3/api-docs", "graphiql", "schema.json",
             )):
                 return
             normalized = urlunparse(parsed._replace(query="", fragment=""))
@@ -327,34 +331,23 @@ class ParameterMiningModule(ScannerModule):
             candidates.append(normalized)
 
         add(target)
-        response = self._safe_get(target)
-        if got_response(response) and response.text:
-            try:
-                from bs4 import BeautifulSoup
-                soup = BeautifulSoup(response.text[:self.MAX_RESPONSE_BYTES], "html.parser")
-                for anchor in soup.find_all("a", href=True)[:60]:
-                    add(anchor["href"])
-            except Exception:
-                self.logger.debug("Could not parse target homepage during input discovery.", exc_info=True)
 
-        for value in self.context.get_shared_data("urls_found", set()) or set():
-            add(value)
-
-        # Form actions are input surfaces even when they are not ordinary links.
-        # Only GET forms are candidates for this query-string-only miner.
+        # Forms are the most reliable source of an application-owned input contract.
         for form in self.context.get_shared_data("forms_found", []) or []:
             if not isinstance(form, dict):
                 continue
             method = str(form.get("method") or "get").strip().casefold()
             if method in {"get", "head", "options"}:
                 add(form.get("url"))
+            if len(candidates) >= self.max_urls:
+                return candidates
 
-        # Use read-only API operations and captured browser requests only.
+        # API operation and browser evidence provide route + method context.
         for store_key in ("api_operations", "browser_network_observations"):
             records = self.context.get_shared_data(store_key, []) or []
             if isinstance(records, dict):
                 records = [records]
-            for record in list(records)[:200]:
+            for record in list(records)[:500]:
                 if not isinstance(record, dict):
                     continue
                 method = str(
@@ -364,10 +357,14 @@ class ParameterMiningModule(ScannerModule):
                 if method in {"get", "head", "options"}:
                     add(
                         record.get("url") or record.get("endpoint")
-                        or record.get("target_url")
+                        or record.get("target_url") or record.get("path")
                     )
+                if len(candidates) >= self.max_urls:
+                    return candidates
 
-        for store_key in ("apis_found", "api_spec_urls", "openapi_documents", "api_schemas"):
+        # JS/API route hints are probed only with GET and remain subject to the
+        # central ScanContext scope, redirect, stateful-route and network budgets.
+        for store_key in ("js_endpoints", "apis_found"):
             records = self.context.get_shared_data(store_key, []) or []
             if isinstance(records, str):
                 records = [records]
@@ -375,11 +372,32 @@ class ParameterMiningModule(ScannerModule):
                 records = [records]
             elif isinstance(records, (tuple, set)):
                 records = list(records)
-            for record in list(records)[:200]:
+            for record in list(records)[:500]:
                 if isinstance(record, str):
                     add(record)
                 elif isinstance(record, dict):
-                    add(record.get("url") or record.get("endpoint") or record.get("spec_url"))
+                    add(record.get("url") or record.get("endpoint"))
+                if len(candidates) >= self.max_urls:
+                    return candidates
+
+        for value in sorted(self.context.get_shared_data("urls_found", set()) or set())[:1000]:
+            add(value)
+            if len(candidates) >= self.max_urls:
+                return candidates
+
+        # Homepage links are the fallback source, so they cannot crowd out
+        # observed form/API endpoints when the page contains many navigation links.
+        response = self._safe_get(target)
+        if got_response(response) and response.text:
+            try:
+                from bs4 import BeautifulSoup
+                soup = BeautifulSoup(response.text[:self.MAX_RESPONSE_BYTES], "html.parser")
+                for anchor in soup.find_all("a", href=True)[:100]:
+                    add(anchor["href"])
+                    if len(candidates) >= self.max_urls:
+                        break
+            except Exception:
+                self.logger.debug("Could not parse target homepage during input discovery.", exc_info=True)
 
         return candidates[:self.max_urls]
 
