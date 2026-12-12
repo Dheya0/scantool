@@ -162,9 +162,6 @@ def _protect_assessment_responses(response):
 def index_route():
     context = {"current_year": datetime.now().year}
     if current_user.is_authenticated:
-        scan_verification_token = str(uuid.uuid4())
-        session['scan_verification_token'] = scan_verification_token
-        context['scan_verification_token'] = scan_verification_token
         context['csrf_token_for_form'] = generate_csrf()
 
         # The dashboard history is strictly tenant-scoped and intentionally
