@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 import sys
+import time
 from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,7 @@ if str(APP_ROOT) not in sys.path:
 
 import pyotp
 from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -27,6 +29,15 @@ from scanner.models import User
 
 BASE_URL = "http://localhost:5003"
 PASSWORD = "Browser-Smoke-2026!"
+
+
+def stable_totp_code(secret: str) -> str:
+    """Start near the beginning of a 30-second TOTP window."""
+    totp = pyotp.TOTP(secret)
+    remaining = totp.interval - (int(time.time()) % totp.interval)
+    if remaining < 10:
+        time.sleep(remaining + 0.75)
+    return totp.now()
 
 
 def main() -> None:
@@ -114,10 +125,17 @@ def main() -> None:
         secret_field = wait.until(EC.presence_of_element_located((By.ID, "secret-key-input")))
         secret = secret_field.get_attribute("value")
         assert secret, "2FA setup did not render an authenticator secret."
-        otp = pyotp.TOTP(secret).now()
+        otp = stable_totp_code(secret)
         otp_field = driver.find_element(By.ID, "otp-input")
         otp_field.send_keys(otp)
-        wait.until(EC.presence_of_element_located((By.ID, "settings-nav")))
+        try:
+            wait.until(EC.presence_of_element_located((By.ID, "settings-nav")))
+        except TimeoutException as exc:
+            body_text = driver.find_element(By.TAG_NAME, "body").text[:1200]
+            raise AssertionError(
+                "2FA setup did not return to the profile page. "
+                f"Current URL={driver.current_url}; response={body_text!r}"
+            ) from exc
         profile_text = driver.find_element(By.TAG_NAME, "body").text
         assert "مُفعّلة" in profile_text or "مفعّلة" in profile_text, "2FA setup did not persist as enabled."
 
@@ -133,7 +151,7 @@ def main() -> None:
         two_factor_form = wait.until(EC.presence_of_element_located((By.ID, "2fa-form")))
         digits = two_factor_form.find_elements(By.CSS_SELECTOR, ".otp-digit")
         assert len(digits) == 6, f"Expected six visible OTP inputs, got {len(digits)}."
-        current_otp = pyotp.TOTP(secret).now()
+        current_otp = stable_totp_code(secret)
         for field, digit in zip(digits, current_otp):
             field.send_keys(digit)
         wait.until(EC.presence_of_element_located((By.ID, "scan-form")))
