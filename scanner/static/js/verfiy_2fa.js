@@ -102,7 +102,7 @@ class VerifyTwoFactor {
 
         this.form.dataset.submitting = 'true';
         // Add a slight delay for better UX, allowing the last digit to render
-        setTimeout(() => this.form.submit(), 100); 
+        setTimeout(() => HTMLFormElement.prototype.requestSubmit.call(this.form), 100); 
     }
 }
 
