@@ -198,27 +198,51 @@ document.addEventListener('DOMContentLoaded', () => {
                 spinner.style.display = 'none';
                 content.style.display = 'block';
 
-                if (data.error) {
-                    summaryEl.textContent = data.error;
-                    tagsEl.innerHTML = '';
-                    recEl.textContent = '';
+                if (!res.ok || data.error) {
+                    throw new Error(data.error || 'تعذر تنفيذ خدمة التحليل الذكي (HTTP ' + res.status + ').');
+                }
+
+                // The backend wraps successful model output in {module_status, analysis}.
+                // Handle skipped/partial states explicitly instead of rendering an empty card.
+                const moduleStatus = String(data.module_status || '').toLowerCase();
+                if (moduleStatus && moduleStatus !== 'completed') {
+                    const reasonMessages = {
+                        gemini_sdk_missing: 'مكتبة Gemini الحديثة غير مثبتة على الخادم.',
+                        gemini_api_key_missing: 'محرك Gemini غير مفعّل. يلزم ضبط GEMINI_API_KEY في إعدادات Render.',
+                        gemini_client_unavailable: 'تعذر تهيئة اتصال Gemini. تحقق من المفتاح وصلاحيات المزود.',
+                        target_content_unavailable: 'تعذر الحصول على محتوى قابل للتحليل من الهدف.',
+                        invalid_ai_analysis: 'أعاد مزود الذكاء الاصطناعي استجابة غير صالحة للتحليل.',
+                        ai_provider_error: 'تعذر الاتصال بمزود الذكاء الاصطناعي؛ راجع إعداداته وسجلاته.'
+                    };
+                    summaryEl.textContent = reasonMessages[data.reason_code]
+                        || data.reason
+                        || 'لم يكتمل تحليل الذكاء الاصطناعي.';
+                    tagsEl.replaceChildren();
+                    recEl.textContent = 'الحالة: ' + moduleStatus;
                     return;
                 }
 
-                summaryEl.textContent = data.summary_ar || '';
-                tagsEl.innerHTML = '';
-                (data.potential_tech || []).forEach(t => {
+                const analysis = data.analysis && typeof data.analysis === 'object'
+                    ? data.analysis
+                    : data;
+                summaryEl.textContent = analysis.summary_ar
+                    || 'اكتمل التحليل، لكن لم يرد ملخص عربي.';
+                tagsEl.replaceChildren();
+                (Array.isArray(analysis.potential_tech) ? analysis.potential_tech : []).forEach(t => {
                     const badge = document.createElement('span');
                     badge.className = 'badge bg-secondary me-1';
-                    badge.textContent = t;   // textContent لا JS مباشر — حماية من XSS
+                    badge.textContent = String(t);
                     tagsEl.appendChild(badge);
                 });
-                recEl.textContent = 'وحدات مقترحة: ' + (data.recommended_modules || []).join(', ');
+                recEl.textContent = 'وحدات مقترحة: ' +
+                    (Array.isArray(analysis.recommended_modules) ? analysis.recommended_modules : []).join(', ');
             } catch (e) {
                 spinner.style.display = 'none';
                 content.style.display = 'block';
-                summaryEl.textContent = 'تعذر إتمام التحليل الذكي. تأكد من إعداد GEMINI_API_KEY على الخادم.';
-                tagsEl.innerHTML = '';
+                summaryEl.textContent = e && e.message
+                    ? e.message
+                    : 'تعذر إتمام التحليل الذكي. تحقق من إعدادات Gemini في Render.';
+                tagsEl.replaceChildren();
                 recEl.textContent = '';
             }
         });
