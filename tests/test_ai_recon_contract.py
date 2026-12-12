@@ -1,10 +1,11 @@
 """AI Recon provider contract tests; no live Gemini credentials or network calls are used."""
 
+import importlib
 import json
 from types import SimpleNamespace
 
-import scanner.modules.AIReconModule as ai_module
-from scanner.modules.AIReconModule import AIReconModule
+ai_module = importlib.import_module("scanner.modules.AIReconModule")
+AIReconModule = ai_module.AIReconModule
 
 
 def test_ai_recon_uses_current_gemini_client_and_returns_nested_analysis(monkeypatch):
