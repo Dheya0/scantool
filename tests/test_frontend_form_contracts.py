@@ -115,7 +115,7 @@ def test_every_post_form_targets_a_post_enabled_route_and_contains_csrf():
                 continue
 
             action_match = re.search(r"""\baction\s*=\s*(['"])(.*?)\1""", attrs, re.IGNORECASE)
-            action = action_match.group(1) if action_match else ""
+            action = action_match.group(2) if action_match else ""
             endpoint_match = re.search(r"url_for\(\s*['\"]([^'\"]+)['\"]", action)
             if endpoint_match:
                 endpoint = endpoint_match.group(1)
