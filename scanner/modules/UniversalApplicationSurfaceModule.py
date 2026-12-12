@@ -750,6 +750,7 @@ class UniversalApplicationSurfaceModule(ScannerModule):
 
     def _routing_plan(self, contracts):
         protocols = set()
+        candidate_protocols = set()
         if contracts.get("asyncapi"):
             for contract in contracts["asyncapi"]:
                 for protocol in contract.get("protocols", []):
@@ -777,15 +778,20 @@ class UniversalApplicationSurfaceModule(ScannerModule):
         }
         for technology_name in tech_map:
             protocol = protocol_names.get(technology_name)
-            if protocol:
+            if protocol == "graphql":
+                candidate_protocols.add(protocol)
+            elif protocol:
                 protocols.add(protocol)
 
+        # A path containing the word "graphql" is only a naming heuristic,
+        # not proof that the service implements GraphQL. Preserve it as a
+        # candidate for operator review without routing GraphQL test engines.
         for url in self.context.get_shared_data("apis_found", set()) or set():
             if isinstance(url, str) and "graphql" in url.lower():
-                protocols.add("graphql")
+                candidate_protocols.add("graphql")
         for form in self.context.get_shared_data("forms_found", []) or []:
             if isinstance(form, dict) and "graphql" in str(form.get("url", "")).lower():
-                protocols.add("graphql")
+                candidate_protocols.add("graphql")
 
         for item in self.context.get_shared_data("browser_network_observations", []) or []:
             if not isinstance(item, dict):
@@ -897,6 +903,7 @@ class UniversalApplicationSurfaceModule(ScannerModule):
                 })
         return {
             "detected_protocols": sorted(protocols),
+            "candidate_protocols": sorted(candidate_protocols - protocols),
             "routes": routes,
             "coverage_gaps": gaps,
             "active_modules_auto_enabled": [],
