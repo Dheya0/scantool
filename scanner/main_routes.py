@@ -12,13 +12,15 @@ import os
 import random
 import re
 import secrets
+import subprocess
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
 # --- 2. Third-Party Imports ---
-import pdfkit
 import pyotp
 import qrcode
 from flask import (Blueprint, Response, current_app, flash, jsonify,
@@ -61,6 +63,60 @@ def _active_redis_client():
     import scanner as scanner_package
     return scanner_package.redis_client or redis_client
 
+
+
+def _render_report_pdf_with_chromium(rendered_html: str) -> bytes:
+    """Render the self-contained report HTML to PDF using the Chromium already in the image."""
+    if not isinstance(rendered_html, str) or not rendered_html.strip():
+        raise ValueError("The report HTML is empty.")
+    if len(rendered_html.encode("utf-8")) > 12 * 1024 * 1024:
+        raise ValueError("The report HTML exceeds the PDF rendering size limit.")
+
+    executable = (os.getenv("CHROME_BIN") or "chromium").strip()
+    with tempfile.TemporaryDirectory(prefix="ethical-scanner-pdf-") as temp_dir:
+        root = Path(temp_dir)
+        html_path = root / "report.html"
+        pdf_path = root / "report.pdf"
+        profile_path = root / "profile"
+        html_path.write_text(rendered_html, encoding="utf-8")
+
+        command = [
+            executable,
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--disable-background-networking",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-pdf-header-footer",
+            "--run-all-compositor-stages-before-draw",
+            "--virtual-time-budget=1000",
+            f"--user-data-dir={profile_path}",
+            f"--print-to-pdf={pdf_path}",
+            html_path.as_uri(),
+        ]
+        process = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if process.returncode != 0:
+            detail = (process.stderr or process.stdout or "").strip()[-700:]
+            raise RuntimeError(
+                f"Chromium PDF generation failed with exit code {process.returncode}: {detail}"
+            )
+        if not pdf_path.is_file():
+            raise RuntimeError("Chromium completed without creating a PDF file.")
+        pdf_bytes = pdf_path.read_bytes()
+        if not pdf_bytes.startswith(b"%PDF-") or len(pdf_bytes) < 100:
+            raise RuntimeError("Chromium returned an invalid or empty PDF document.")
+        return pdf_bytes
 
 
 
@@ -1552,26 +1608,16 @@ def download_report_route(scan_id, lang='en'):
     rendered_html = render_template('report_template.html', **context)
 
     try:
-        config_path = os.getenv('WKHTMLTOPDF_PATH')
-        config = pdfkit.configuration(wkhtmltopdf=config_path) if config_path else None
-
-        # Block local-file reads by wkhtmltopdf. Do not enable local-file access.
-        options = {
-            'javascript-delay': '2000',
-            'disable-local-file-access': '',
-            'encoding': "UTF-8",
-            'quiet': ''
-        }
-        pdf = pdfkit.from_string(rendered_html, False, options=options, configuration=config)
-
+        pdf = _render_report_pdf_with_chromium(rendered_html)
         response = make_response(pdf)
         response.headers['Content-Type'] = 'application/pdf'
         response.headers['Content-Disposition'] = f'attachment; filename=Security_Report_{scan_id}.pdf'
+        response.headers['Content-Length'] = str(len(pdf))
         return response
 
     except Exception as e:
         logger.error("PDF Generation Error for scan %s: %s", scan_id, e, exc_info=True)
-        flash("خطأ أثناء إنشاء ملف PDF. تأكد من تثبيت وتكوين 'wkhtmltopdf'.", "danger")
+        flash("تعذر إنشاء PDF باستخدام Chromium. تحقق من تثبيت المتصفح وسجلات الخادم.", "danger")
         return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
 
 
