@@ -87,7 +87,7 @@ def main() -> None:
         password_toggle.click()
         assert password.get_attribute("type") == "password", "Login password visibility control did not restore masking."
 
-        theme_toggle = driver.find_element(By.CSS_SELECTOR, "[data-theme-toggle]")
+        theme_toggle = driver.find_element(By.CSS_SELECTOR, ".auth-theme-toggle[data-theme-toggle]")
         initial_theme = driver.execute_script(
             "return document.documentElement.getAttribute('data-bs-theme')"
         )
