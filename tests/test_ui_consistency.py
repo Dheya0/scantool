@@ -257,7 +257,7 @@ def test_every_executable_template_script_uses_flask_talisman_nonce():
         source = template.read_text(encoding="utf-8")
         assert "g.csp_nonce" not in source, template.name
         inline_event = re.search(
-            r"""\bon(?:click|change|submit|input|load|error|keyup|keydown|mouseover|focus|blur)\s*=""",
+            r"""\s+on[a-z][a-z0-9_-]*\s*=""",
             source,
             flags=re.IGNORECASE,
         )
