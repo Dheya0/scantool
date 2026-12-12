@@ -1041,12 +1041,15 @@ class UniversalCrawlerModule(ScannerModule):
                 )
                 if not self.context.consume_network_operation("crawler_http"):
                     return None, ""
+                remaining_budget = getattr(self.context, "remaining_scan_seconds", 0.0)
+                if callable(remaining_budget):
+                    remaining_budget = remaining_budget()
                 request_timeout = aiohttp.ClientTimeout(
                     total=max(
                         0.05,
                         min(
                             float(self.context.options.get('timeout', 10)),
-                            self.context.remaining_scan_seconds,
+                            float(remaining_budget or 0.0),
                         ),
                     )
                 )
