@@ -103,6 +103,14 @@ def _active_redis_client():
     return scanner_package.redis_client or redis_client
 
 
+def _api_service_unavailable(code: str, message: str):
+    """Return a retryable API 503 when queue infrastructure is temporarily unavailable."""
+    response = jsonify({"code": code, "message": message})
+    response.headers["Retry-After"] = "5"
+    return response, 503
+
+
+
 
 
 def _apply_private_api_headers(response):
@@ -132,7 +140,7 @@ def create_scan(user):
         return jsonify({'code': 'INVALID_FORMAT', 'message': 'Invalid URL.'}), 400
     active_redis = _active_redis_client()
     if active_redis is None:
-        return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
+        return _api_service_unavailable("SERVICE_UNAVAILABLE", "Queue service unavailable.")
 
     # The API contract keeps target_url at the top level; authorization is an
     # explicit caller assertion, never inferred from API-key authentication.
@@ -171,10 +179,10 @@ def create_scan(user):
             scan.status = 'error'
             db.session.commit()
         current_app.logger.error("API scan queueing failed for %s: %s", scan_id, exc)
-        return jsonify({
-            'code': 'QUEUE_UNAVAILABLE',
-            'message': 'The scan could not be safely queued. Verify Redis and the scan payload encryption key.'
-        }), 503
+        return _api_service_unavailable(
+            "QUEUE_UNAVAILABLE",
+            "The scan could not be safely queued. Verify Redis and the scan payload encryption key.",
+        )
     except Exception as exc:
         db.session.rollback()
         current_app.logger.error("API scan creation failed for user %s: %s", user.id, exc, exc_info=True)
@@ -356,7 +364,7 @@ def abort_scan(user, scan_id):
         return jsonify({'scan_id': scan_id, 'status': 'aborting'})
     except Exception as exc:
         current_app.logger.exception("API abort request failed for %s: %s", scan_id, exc)
-        return jsonify({'code': 'ABORT_FAILED', 'message': 'Unable to request cancellation.'}), 503
+        return _api_service_unavailable("ABORT_FAILED", "Unable to request cancellation.")
 
 
 @api_bp.route('/scans/<scan_id>/report', methods=['GET'])
