@@ -139,7 +139,10 @@ class ParameterMiningModule(ScannerModule):
             if self._js_vocabulary is not None:
                 return set(self._js_vocabulary)
 
-        urls = self.context.get_shared_data("urls_found", set()) or set()
+        urls = set(self.context.get_shared_data("urls_found", set()) or set())
+        assets = self.context.get_shared_data("asset_references", set()) or set()
+        if isinstance(assets, (list, tuple, set)):
+            urls.update(assets)
         scripts = []
         for value in urls:
             if not isinstance(value, str):
