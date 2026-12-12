@@ -120,13 +120,17 @@ class APIDiscoveryModule(ScannerModule):
                     continue
                 candidate = urljoin(self.context.target_url, raw_url.strip())
                 parsed = urlparse(candidate)
+                trusted_spec_source = store_key in {
+                    "api_spec_urls", "openapi_documents", "api_schemas",
+                    "api_documentation",
+                }
                 if (
                     parsed.scheme in {"http", "https"}
                     and parsed.hostname
                     and parsed.username is None
                     and parsed.password is None
                     and self.context.is_in_scope(candidate)
-                    and self._looks_like_api_spec_url(candidate)
+                    and (trusted_spec_source or self._looks_like_api_spec_url(candidate))
                 ):
                     # Query strings can contain signed or private values and are
                     # not needed to retrieve the common static specification files.
