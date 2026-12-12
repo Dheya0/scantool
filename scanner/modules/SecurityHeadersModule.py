@@ -126,46 +126,107 @@ class SecurityHeadersModule(ScannerModule):
                     )
 
     def _check_csp_and_frame_options(self, headers: Dict[str, str], url: str):
-        """
-        [إصلاح المنطق] يفحص CSP و X-Frame-Options معاً لفهم السياق ومنع التنبيهات الكاذبة.
-        """
-        csp_value = headers.get('content-security-policy', '')
-        xfo_value = headers.get('x-frame-options', '')
+        """Parse CSP directives independently; never infer framing from script/style sources."""
+        csp_value = headers.get("content-security-policy", "")
+        xfo_value = str(headers.get("x-frame-options", "") or "").strip()
 
-        # 1. تحليل CSP
-        has_strong_csp_framing = False
+        directives = {}
+        for raw_directive in str(csp_value or "").split(";"):
+            tokens = raw_directive.strip().split()
+            if not tokens:
+                continue
+            directive_name = tokens[0].casefold()
+            directives[directive_name] = [token.casefold() for token in tokens[1:]]
 
         if csp_value:
-            self._mark('missing_csp', True, url)
-            csp_lower = csp_value.lower()
-            if 'frame-ancestors' in csp_lower and "'none'" in csp_lower or "'self'" in csp_lower:
-                has_strong_csp_framing = True
-
-            if "'unsafe-inline'" in csp_lower or "'unsafe-eval'" in csp_lower:
-                # نبلغ عن السياسات الضعيفة، ولكن نتأكد أننا نبلغ عنها مرة واحدة لكل سياسة مختلفة
-                if self._should_report(f'weak_csp_{csp_value}'):
-                    self.context.add_vulnerability(
-                        name="Weak Content-Security-Policy (Unsafe Directives)",
-                        severity="Medium",
-                        description="The CSP contains 'unsafe-inline' or 'unsafe-eval', which significantly weakens XSS protection.",
-                        cwe="CWE-693",
-                        remediation="Refactor code to avoid inline scripts and eval(). Implement a nonce-based or hash-based CSP.",
-                        evidence={'url': url, 'policy': csp_value}
-                    )
+            self._mark("missing_csp", True, url)
         else:
-            self._mark('missing_csp', False, url)
+            self._mark("missing_csp", False, url)
 
-        # 2. تحليل X-Frame-Options بناءً على نتائج CSP
-        self._mark('missing_xfo', bool(xfo_value) or has_strong_csp_framing, url)
-        if xfo_value and xfo_value.upper() not in ['DENY', 'SAMEORIGIN']:
-            if self._should_report(f'weak_xfo_{xfo_value}'):
+        # frame-ancestors is a separate directive. 'self' in default-src,
+        # style-src, or script-src does not prevent framing.
+        frame_sources = directives.get("frame-ancestors", [])
+        has_strong_csp_framing = (
+            "'none'" in frame_sources or "'self'" in frame_sources
+        )
+
+        # Inline script execution is controlled by script-src-elem, then
+        # script-src, then default-src. unsafe-inline in style-src is unrelated.
+        inline_sources = directives.get(
+            "script-src-elem",
+            directives.get("script-src", directives.get("default-src", [])),
+        )
+        eval_sources = directives.get(
+            "script-src", directives.get("default-src", [])
+        )
+        has_nonce_or_hash = any(
+            token.startswith("'nonce-")
+            or token.startswith("'sha256-")
+            or token.startswith("'sha384-")
+            or token.startswith("'sha512-")
+            for token in inline_sources
+        )
+        unsafe_inline = "'unsafe-inline'" in inline_sources and not has_nonce_or_hash
+        unsafe_eval = "'unsafe-eval'" in eval_sources
+        weak_directives = []
+        if unsafe_inline:
+            weak_directives.append("unsafe-inline")
+        if unsafe_eval:
+            weak_directives.append("unsafe-eval")
+
+        if weak_directives:
+            # Nonces are different on every response. Redact their values from
+            # the identity key so a nonce-based policy is not reported once
+            # per URL/response (the source of repeated CSP findings).
+            stable_sources = sorted(
+                "'nonce-{dynamic}'" if token.startswith("'nonce-") else token
+                for token in inline_sources
+            )
+            stable_eval_sources = sorted(
+                "'nonce-{dynamic}'" if token.startswith("'nonce-") else token
+                for token in eval_sources
+            )
+            stable_policy_key = "|".join((
+                ",".join(stable_sources),
+                ",".join(stable_eval_sources),
+                ",".join(weak_directives),
+            ))
+            if self._should_report(f"weak_csp_{stable_policy_key}"):
+                self.context.add_vulnerability(
+                    name="Weak Content-Security-Policy (Unsafe Script Directives)",
+                    severity="Medium",
+                    description=(
+                        "The effective script policy permits "
+                        + " and ".join(weak_directives)
+                        + ", weakening protection against script injection."
+                    ),
+                    cwe="CWE-693",
+                    remediation=(
+                        "Remove unsafe script directives. Prefer per-response nonces "
+                        "or hashes and a strict script-src policy."
+                    ),
+                    evidence={
+                        "url": url,
+                        "weak_script_directives": weak_directives,
+                        "script_policy": stable_sources,
+                    },
+                )
+
+        # A valid explicit anti-framing policy satisfies this control even if
+        # the legacy X-Frame-Options header is absent.
+        self._mark("missing_xfo", bool(xfo_value) or has_strong_csp_framing, url)
+        if xfo_value and xfo_value.upper() not in {"DENY", "SAMEORIGIN"}:
+            if self._should_report(f"weak_xfo_{xfo_value.casefold()}"):
                 self.context.add_vulnerability(
                     name="Weak 'X-Frame-Options' Policy",
                     severity="Low",
-                    description=f"The X-Frame-Options header contains a weak or deprecated value: '{xfo_value}'.",
+                    description=(
+                        "The X-Frame-Options header contains a weak or deprecated "
+                        f"value: '{xfo_value}'."
+                    ),
                     cwe="CWE-1021",
-                    remediation="Use 'DENY' or 'SAMEORIGIN'.",
-                    evidence={'url': url, 'header_value': xfo_value}
+                    remediation="Use 'DENY' or 'SAMEORIGIN', or configure a strict CSP frame-ancestors directive.",
+                    evidence={"url": url, "header_value": xfo_value},
                 )
 
     def _check_referrer_policy(self, headers: Dict[str, str], url: str):

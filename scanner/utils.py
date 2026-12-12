@@ -551,37 +551,53 @@ def _prepare_report_context(results: dict, lang: str = 'ar', severity_map=None) 
         results['context'].setdefault('forms_found', [])
         results['context'].setdefault('interesting_paths', [])
 
-    # حساب إحصائيات الرسوم البيانية
-    chart_data = {'critical': 0, 'high': 0, 'medium': 0, 'low': 0, 'info': 0}
-    for vuln in results.get('vulnerabilities', []):
-        sev = vuln.get('severity', 'info').lower()
-        if sev in chart_data:
-            chart_data[sev] += 1
+    # Normalize and validate the finding collection before counting or rendering it.
+    raw_findings = results.get('vulnerabilities', [])
+    if not isinstance(raw_findings, list):
+        raw_findings = []
+    findings = [item for item in raw_findings if isinstance(item, dict)]
+    results['vulnerabilities'] = findings
 
-    # تنظيف بيانات الثغرات لمنع أخطاء UndefinedError
-    for vuln in results.get('vulnerabilities', []):
+    severity_aliases = {
+        'critical': 'critical', 'crit': 'critical',
+        'high': 'high',
+        'medium': 'medium', 'moderate': 'medium',
+        'low': 'low',
+        'info': 'info', 'informational': 'info', 'none': 'info',
+    }
+    for vuln in findings:
         if not isinstance(vuln.get('evidence'), dict):
             vuln['evidence'] = {}
         vuln.setdefault('description_translated', None)
         vuln.setdefault('remediation_translated', None)
         vuln.setdefault('threat_intelligence', [])
-        vuln.setdefault('severity', 'info')
-        vuln['severity'] = str(vuln.get('severity', 'info')).lower()
+        raw_severity = str(vuln.get('severity') or 'info').strip().casefold()
+        vuln['severity'] = severity_aliases.get(raw_severity, 'info')
         vuln.setdefault('name', 'Unknown Vulnerability')
         vuln.setdefault('description', 'No description available.')
         vuln.setdefault('remediation', 'No remediation steps available.')
         vuln.setdefault('cwe', None)
         vuln.setdefault('detected_at', None)
 
-    # حساب مستوى المخاطرة
-    score = int(results.get('risk_score', 0))
-    if score >= 50 or chart_data['critical'] > 0:
+    # Count only normalized findings. The numeric exposure score is cumulative;
+    # using it alone made dozens of Low findings look Critical.
+    chart_data = {'critical': 0, 'high': 0, 'medium': 0, 'low': 0, 'info': 0}
+    for vuln in findings:
+        chart_data[vuln['severity']] += 1
+    chart_total = sum(chart_data.values())
+    chart_percentages = {
+        severity: (round(count * 100 / chart_total, 1) if chart_total else 0)
+        for severity, count in chart_data.items()
+    }
+
+    if chart_data['critical'] > 0:
         risk_level = {'color': '#dc3545', 'text_en': 'Critical', 'text_ar': 'حرج جداً'}
-    elif score >= 20 or chart_data['high'] > 0:
+    elif chart_data['high'] > 0:
         risk_level = {'color': '#fd7e14', 'text_en': 'High', 'text_ar': 'مرتفع'}
-    elif score >= 5 or chart_data['medium'] > 0:
+    elif chart_data['medium'] > 0:
         risk_level = {'color': '#ffc107', 'text_en': 'Medium', 'text_ar': 'متوسط'}
     else:
+        # Low and Informational findings remain low overall regardless of count.
         risk_level = {'color': '#0dcaf0', 'text_en': 'Low', 'text_ar': 'منخفض'}
 
    
@@ -633,6 +649,8 @@ def _prepare_report_context(results: dict, lang: str = 'ar', severity_map=None) 
         'results': results,
         'lang': lang,
         'chart_data': chart_data,
+        'chart_total': chart_total,
+        'chart_percentages': chart_percentages,
         'risk_level': risk_level,
         'tr': tr,
         'severity_map': severity_map

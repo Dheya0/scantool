@@ -200,7 +200,7 @@
 {% endblock %}
 
 {% block page_scripts %}
-<script nonce="{{ g.csp_nonce }}">
+<script nonce="{{ csp_nonce() }}">
     window.__ethicalScanProgressLoaded = false;
     window.__ethicalScanProgressWatchdog = window.setTimeout(function () {
         if (!window.__ethicalScanProgressLoaded) {
@@ -208,5 +208,5 @@
         }
     }, 12000);
 </script>
-<script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261210-progress4" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/scan_progress.js') }}?v=20261212-csp1" nonce="{{ csp_nonce() }}"></script>
 {% endblock %}

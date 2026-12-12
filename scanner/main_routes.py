@@ -12,13 +12,15 @@ import os
 import random
 import re
 import secrets
+import subprocess
+import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
 # --- 2. Third-Party Imports ---
-import pdfkit
 import pyotp
 import qrcode
 from flask import (Blueprint, Response, current_app, flash, jsonify,
@@ -61,6 +63,67 @@ def _active_redis_client():
     import scanner as scanner_package
     return scanner_package.redis_client or redis_client
 
+
+def _service_unavailable_json(message: str):
+    """Return a retryable JSON 503 response when scan queue infrastructure is unavailable."""
+    response = jsonify({"status": "error", "message": message})
+    response.headers["Retry-After"] = "5"
+    return response, 503
+
+
+
+def _render_report_pdf_with_chromium(rendered_html: str) -> bytes:
+    """Render the self-contained report HTML to PDF using the Chromium already in the image."""
+    if not isinstance(rendered_html, str) or not rendered_html.strip():
+        raise ValueError("The report HTML is empty.")
+    if len(rendered_html.encode("utf-8")) > 12 * 1024 * 1024:
+        raise ValueError("The report HTML exceeds the PDF rendering size limit.")
+
+    executable = (os.getenv("CHROME_BIN") or "chromium").strip()
+    with tempfile.TemporaryDirectory(prefix="ethical-scanner-pdf-") as temp_dir:
+        root = Path(temp_dir)
+        html_path = root / "report.html"
+        pdf_path = root / "report.pdf"
+        profile_path = root / "profile"
+        html_path.write_text(rendered_html, encoding="utf-8")
+
+        command = [
+            executable,
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--disable-background-networking",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-pdf-header-footer",
+            "--run-all-compositor-stages-before-draw",
+            "--virtual-time-budget=1000",
+            f"--user-data-dir={profile_path}",
+            f"--print-to-pdf={pdf_path}",
+            html_path.as_uri(),
+        ]
+        process = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if process.returncode != 0:
+            detail = (process.stderr or process.stdout or "").strip()[-700:]
+            raise RuntimeError(
+                f"Chromium PDF generation failed with exit code {process.returncode}: {detail}"
+            )
+        if not pdf_path.is_file():
+            raise RuntimeError("Chromium completed without creating a PDF file.")
+        pdf_bytes = pdf_path.read_bytes()
+        if not pdf_bytes.startswith(b"%PDF-") or len(pdf_bytes) < 100:
+            raise RuntimeError("Chromium returned an invalid or empty PDF document.")
+        return pdf_bytes
 
 
 
@@ -147,31 +210,68 @@ def index_route():
     return render_template('index.html', title="Home", **context)
 
 
+@main_bp.route('/robots.txt')
+def robots_txt_route():
+    """Publish crawler guidance for public pages; this is not an access-control mechanism."""
+    content = """User-agent: *
+Allow: /
+Disallow: /scan
+Disallow: /scan_progress/
+Disallow: /scan_status/
+Disallow: /results/
+Disallow: /download_report/
+Disallow: /export_report/
+Disallow: /site-map/
+Disallow: /api/
+Disallow: /profile
+Disallow: /setup-2fa
+Disallow: /logout
+"""
+    response = make_response(content)
+    response.mimetype = "text/plain"
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
+
+
 @main_bp.route('/contact', methods=['GET', 'POST'])
 @limiter.limit("5 per hour")
 def contact_route():
     form = ContactForm()
+    mail_available = all(
+        current_app.config.get(key)
+        for key in ("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")
+    )
     if current_user.is_authenticated and request.method == 'GET':
         form.email.data = current_user.email
         form.name.data = current_user.username
 
     if form.validate_on_submit():
-        try:
-            # [تم الإصلاح] الآن Message تعمل بشكل صحيح وترسل الإيميل
-            msg = Message(
-                subject=f"Support Message: {form.subject.data}",
-                sender=current_app.config['MAIL_USERNAME'],
-                recipients=[current_app.config.get('SUPPORT_EMAIL', current_app.config['MAIL_USERNAME'])],
-                body=f"From: {form.name.data} <{form.email.data}>\n\n{form.message.data}"
+        if not mail_available:
+            flash(
+                'إرسال رسائل الدعم غير متاح حاليًا لأن إعدادات SMTP غير مكتملة على الخادم.',
+                'warning',
             )
-            mail.send(msg)
-            flash('شكرًا لك! تم إرسال رسالتك بنجاح.', 'success')
-            return redirect(url_for('main.contact_route'))
-        except Exception as e:
-            logger.error(f"Failed to send contact email: {e}", exc_info=True)
-            flash('عذرًا، حدث خطأ أثناء إرسال رسالتك.', 'danger')
+        else:
+            try:
+                msg = Message(
+                    subject=f"Support Message: {form.subject.data}",
+                    sender=current_app.config['MAIL_USERNAME'],
+                    recipients=[current_app.config.get('SUPPORT_EMAIL') or current_app.config['MAIL_USERNAME']],
+                    body=f"From: {form.name.data} <{form.email.data}>\\n\\n{form.message.data}"
+                )
+                mail.send(msg)
+                flash('شكرًا لك! تم إرسال رسالتك بنجاح.', 'success')
+                return redirect(url_for('main.contact_route'))
+            except Exception as e:
+                logger.error("Failed to send contact email (%s).", type(e).__name__, exc_info=True)
+                flash('تعذر إرسال الرسالة عبر البريد. تحقق من إعدادات SMTP وحاول مجددًا.', 'danger')
 
-    return render_template('contact.html', title='Contact Us', form=form)
+    return render_template(
+        'contact.html',
+        title='Contact Us',
+        form=form,
+        mail_available=mail_available,
+    )
 
 
 @main_bp.route('/privacy-policy')
@@ -298,8 +398,19 @@ def login_route():
         flash('اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
         return redirect(url_for('main.login_route'))
 
-    return render_template('login.html', title='تسجيل الدخول', form=form,
-                           show_captcha=show_captcha, captcha_question=captcha_question)
+    oauth_extension = current_app.extensions.get('authlib.integrations.flask_client')
+    oauth_providers = {
+        'google': bool(getattr(oauth_extension, 'google', None)) if oauth_extension else False,
+        'github': bool(getattr(oauth_extension, 'github', None)) if oauth_extension else False,
+    }
+    return render_template(
+        'login.html',
+        title='تسجيل الدخول',
+        form=form,
+        show_captcha=show_captcha,
+        captcha_question=captcha_question,
+        oauth_providers=oauth_providers,
+    )
 
 
 @main_bp.route('/logout', methods=['POST'])
@@ -550,7 +661,7 @@ def scan_route():
         logger.error("Unable to queue scan %s: %s", scan_id, exc)
         message = "تعذر إرسال الفحص إلى عامل التنفيذ. تحقق من Redis ومفتاح تشفير مهام الفحص."
         if is_async_request:
-            return jsonify({"status": "error", "message": message}), 503
+            return _service_unavailable_json(message)
         flash(message, "danger")
         return redirect(url_for('main.index_route'))
     except Exception as exc:
@@ -900,7 +1011,7 @@ def abort_scan_route(scan_id):
 
     active_redis = _active_redis_client()
     if active_redis is None:
-        return jsonify({'status': 'error', 'message': 'Queue service unavailable.'}), 503
+        return _service_unavailable_json("Queue service unavailable.")
 
     try:
         cancelled_before_start = cancel_queued_scan(scan_id)
@@ -951,7 +1062,7 @@ def abort_scan_route(scan_id):
         return jsonify({'status': 'success', 'scan_status': 'aborting'})
     except Exception as exc:
         current_app.logger.exception("Unable to abort scan %s: %s", scan_id, exc)
-        return jsonify({'status': 'error', 'message': 'Unable to request scan cancellation.'}), 503
+        return _service_unavailable_json("Unable to request scan cancellation.")
 
 
 @main_bp.route('/results/<scan_id>')
@@ -1392,15 +1503,20 @@ def ai_recon_route():
     temp_scan_id = f"ai-recon-{uuid.uuid4().hex[:8]}"
     app_instance = current_app._get_current_object()
 
+    scanner = None
     try:
         scanner = EthicalSecurityScannerV7(app_instance, target_url, temp_scan_id, {})
         recon_module = AIReconModule(scanner.context)
-        result = recon_module.run()
-        scanner.shutdown_selenium_driver()
-        return jsonify(result)
+        return jsonify(recon_module.run())
     except Exception as e:
-        logger.error(f"AI Recon Error: {e}")
+        logger.error("AI Recon failed (%s).", type(e).__name__, exc_info=True)
         return jsonify({"error": "Failed to perform AI reconnaissance"}), 500
+    finally:
+        if scanner is not None:
+            try:
+                scanner.shutdown_selenium_driver()
+            except Exception:
+                logger.warning("AI Recon browser cleanup failed.", exc_info=True)
 
 
 @main_bp.route('/scan_progress/<scan_id>')
@@ -1522,26 +1638,16 @@ def download_report_route(scan_id, lang='en'):
     rendered_html = render_template('report_template.html', **context)
 
     try:
-        config_path = os.getenv('WKHTMLTOPDF_PATH')
-        config = pdfkit.configuration(wkhtmltopdf=config_path) if config_path else None
-
-        # Block local-file reads by wkhtmltopdf. Do not enable local-file access.
-        options = {
-            'javascript-delay': '2000',
-            'disable-local-file-access': '',
-            'encoding': "UTF-8",
-            'quiet': ''
-        }
-        pdf = pdfkit.from_string(rendered_html, False, options=options, configuration=config)
-
+        pdf = _render_report_pdf_with_chromium(rendered_html)
         response = make_response(pdf)
         response.headers['Content-Type'] = 'application/pdf'
         response.headers['Content-Disposition'] = f'attachment; filename=Security_Report_{scan_id}.pdf'
+        response.headers['Content-Length'] = str(len(pdf))
         return response
 
     except Exception as e:
         logger.error("PDF Generation Error for scan %s: %s", scan_id, e, exc_info=True)
-        flash("خطأ أثناء إنشاء ملف PDF. تأكد من تثبيت وتكوين 'wkhtmltopdf'.", "danger")
+        flash("تعذر إنشاء PDF باستخدام Chromium. تحقق من تثبيت المتصفح وسجلات الخادم.", "danger")
         return redirect(url_for('main.results_route', scan_id=scan_id, lang=lang))
 
 

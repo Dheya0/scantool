@@ -167,6 +167,6 @@
 {% endblock content %}
 
 {% block page_scripts %}
-<script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ g.csp_nonce }}"></script>
-<script src="{{ url_for('static', filename='js/register.js') }}?v=20261209-auth1" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ csp_nonce() }}"></script>
+<script src="{{ url_for('static', filename='js/register.js') }}?v=20261209-auth1" nonce="{{ csp_nonce() }}"></script>
 {% endblock page_scripts %}

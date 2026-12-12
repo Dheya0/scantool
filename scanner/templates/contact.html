@@ -14,6 +14,11 @@
                 </div>
 
                 <!-- Contact Form -->
+                {% if not mail_available %}
+                <div class="alert alert-warning" role="status">
+                    نموذج الدعم ظاهر، لكن إرسال الرسائل غير مفعّل حاليًا. يلزم إعداد MAIL_SERVER وMAIL_USERNAME وMAIL_PASSWORD على Render.
+                </div>
+                {% endif %}
                 <form method="POST" action="" novalidate>
                     {{ form.hidden_tag() }}
                     <div class="row g-4">
@@ -69,7 +74,7 @@
 
                     <!-- Submit Button -->
                      <div class="d-grid mt-4">
-                        {{ form.submit(class="btn btn-primary btn-lg fw-bold") }}
+                        {{ form.submit(class="btn btn-primary btn-lg fw-bold", disabled=not mail_available) }}
                     </div>
                 </form>
             </div>
@@ -80,6 +85,6 @@
 
 {% block page_scripts %}
 <!-- تحميل السكربت المخصص لهذه الصفحة -->
-<script src="{{ url_for('static', filename='js/contact.js') }}"></script>
+<script src="{{ url_for('static', filename='js/contact.js') }}" nonce="{{ csp_nonce() }}"></script>
 
 {% endblock page_scripts %}

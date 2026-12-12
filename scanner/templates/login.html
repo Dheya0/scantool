@@ -135,15 +135,21 @@
                     </button>
                 </form>
 
+                {% if oauth_providers.google or oauth_providers.github %}
                 <div class="auth-divider"><span>أو تابع باستخدام</span></div>
                 <div class="auth-social-grid">
+                    {% if oauth_providers.google %}
                     <a href="{{ url_for('main.oauth_login', provider='google') }}" class="auth-social-link">
                         <i class="bi bi-google" aria-hidden="true"></i><span>Google</span>
                     </a>
+                    {% endif %}
+                    {% if oauth_providers.github %}
                     <a href="{{ url_for('main.oauth_login', provider='github') }}" class="auth-social-link">
                         <i class="bi bi-github" aria-hidden="true"></i><span>GitHub</span>
                     </a>
+                    {% endif %}
                 </div>
+                {% endif %}
 
                 <div class="auth-switch">
                     <span>ليس لديك حساب بعد؟</span>
@@ -158,5 +164,5 @@
 {% endblock content %}
 
 {% block page_scripts %}
-<script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ g.csp_nonce }}"></script>
+<script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ csp_nonce() }}"></script>
 {% endblock page_scripts %}

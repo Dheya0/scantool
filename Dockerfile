@@ -18,7 +18,7 @@ WORKDIR /app
 # Install a matched Chromium/ChromeDriver pair; Selenium does not download
 # browser binaries at scan time in the production image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    chromium chromium-driver fonts-liberation ca-certificates \
+    chromium chromium-driver fonts-liberation fonts-noto-core ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 # التبعيات أولاً لاستفادة طبقة الكاش في Docker
@@ -37,9 +37,6 @@ RUN python -m compileall -q scanner run.py && \
 RUN useradd --create-home --uid 1001 scanner && \
     mkdir -p /app/instance && chown -R scanner:scanner /app
 USER scanner
-
-# wkhtmltopdf اختياري لتصدير PDF — إن لم يتوفر، تعمل بقية الميزات طبيعيًا.
-# apt-get update && apt-get install -y --no-install-recommends wkhtmltopdf
 
 EXPOSE 5003
 

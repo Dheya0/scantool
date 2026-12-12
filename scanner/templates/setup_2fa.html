@@ -95,5 +95,5 @@
 
 {% block page_scripts %}
 {{ super() }} <!-- Include base scripts -->
-<script src="{{ url_for('static', filename='js/setup_2fa.js') }}"></script>
+<script src="{{ url_for('static', filename='js/setup_2fa.js') }}" nonce="{{ csp_nonce() }}"></script>
 {% endblock page_scripts %}
