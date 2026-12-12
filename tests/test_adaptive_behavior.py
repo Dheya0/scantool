@@ -128,6 +128,43 @@ def test_detects_unclassified_behavior_from_differential_response():
     assert finding["evidence"]["comparison"]["independent_probe_corroboration"] is True
 
 
+def test_adaptive_behavior_candidates_do_not_persist_raw_probe_values():
+    context = FakeContext()
+    module = make_module(context)
+    probe_value = "private-user-input@example.test"
+    module._report_candidate(
+        {
+            "url": "https://app.example.test/search",
+            "param": "q",
+            "input_location": "query",
+            "method": "get",
+            "context": {"source": "observed_form"},
+        },
+        {"status": 200, "length": 12, "body_hash": "baseline-hash"},
+        0.05,
+        0.34,
+        {
+            "probe_value": AdaptiveBehaviorModule._safe_probe_label(probe_value),
+            "raw_value": probe_value,
+            "probe_kind": "shape_preserving_substitution",
+            "probe_status": 500,
+            "probe_length": 24,
+            "probe_hash": "probe-hash",
+            "score": 0.8,
+            "signals": ["status_transition"],
+            "independent_corroboration": True,
+            "confirmation": {"confirmed_behavioral_anomaly": True},
+        },
+        2,
+    )
+
+    evidence = context.findings[0]["evidence"]
+    assert evidence["probe_value_redacted"] is True
+    assert evidence["payload_sent"]["sha256"]
+    assert evidence["payload_sent"]["length"] > 0
+    assert probe_value not in repr(evidence)
+
+
 def test_stable_response_does_not_create_a_candidate():
     context = FakeContext(behavior="stable")
     make_module(context).run()

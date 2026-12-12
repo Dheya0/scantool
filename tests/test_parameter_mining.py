@@ -80,6 +80,47 @@ def _module(context):
     return module
 
 
+def test_candidate_urls_include_read_only_form_and_api_routes_but_not_write_operations():
+    context = FakeContext()
+    context.shared["urls_found"] = {"https://app.example.test/crawler/page?session=private"}
+    context.shared["forms_found"] = [
+        {"url": "https://app.example.test/forms/search?csrf=private", "method": "get"},
+        {"url": "https://app.example.test/forms/save", "method": "post"},
+    ]
+    context.shared["api_operations"] = [
+        {"url": "https://app.example.test/v1/accounts", "method": "GET"},
+        {"url": "https://app.example.test/v1/transfer", "method": "POST"},
+    ]
+    context.shared["browser_network_observations"] = [
+        {"url": "https://app.example.test/v1/profile", "method": "GET"},
+        {"url": "https://app.example.test/v1/payment", "method": "DELETE"},
+    ]
+    context.shared["apis_found"] = {"https://outside.example/openapi.json"}
+
+    urls = _module(context)._candidate_urls()
+
+    assert "https://app.example.test/forms/search" in urls
+    assert "https://app.example.test/v1/accounts" in urls
+    assert "https://app.example.test/v1/profile" in urls
+    assert "https://app.example.test/crawler/page" in urls
+    assert not any("/forms/save" in url or "/v1/transfer" in url or "/v1/payment" in url for url in urls)
+    assert not any("session=" in url or "csrf=" in url or "outside.example" in url for url in urls)
+
+
+def test_parameter_miner_rejects_oversized_response_before_body_analysis(monkeypatch):
+    context = FakeContext()
+    module = _module(context)
+    response = FakeResponse("x" * 1000)
+    response.headers["Content-Length"] = "1000"
+    response.closed = False
+    response.close = lambda: setattr(response, "closed", True)
+    context.make_request = lambda *_args, **_kwargs: response
+    monkeypatch.setattr(module, "MAX_RESPONSE_BYTES", 32)
+
+    assert module._safe_get(context.target_url) is None
+    assert response.closed is True
+
+
 def test_candidate_names_are_derived_from_routes_and_form_vocabulary():
     context = FakeContext()
     module = _module(context)

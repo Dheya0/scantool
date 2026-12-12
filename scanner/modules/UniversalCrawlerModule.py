@@ -58,6 +58,12 @@ JS_ENDPOINT_REGEXES = [
     re.compile(r"url\s*:\s*['\"](?P<url>[^'\"]+)['\"]", re.I | re.S),
     re.compile(r"['\"]((?:https?:)?//[^'\"\s]+|/[^'\"\s?#]+(?:\?[^'\"\s]*)?)['\"]")
 ]
+MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
+MAX_SCRIPT_BYTES = 1024 * 1024
+MAX_SITEMAP_BYTES = 1024 * 1024
+MAX_JSON_API_URLS = 500
+MAX_FORM_FIELDS = 80
+
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15",
@@ -941,6 +947,72 @@ class UniversalCrawlerModule(ScannerModule):
             return None
         return candidate
 
+    @staticmethod
+    def _read_response_text_bounded(response, max_bytes: int) -> Optional[str]:
+        """Read a streamed Requests response under a hard decoded-body byte budget."""
+        if response is None:
+            return None
+        try:
+            try:
+                declared = int(response.headers.get("Content-Length", "0") or "0")
+            except (TypeError, ValueError):
+                declared = 0
+            if declared > max_bytes:
+                return None
+            iterator = getattr(response, "iter_content", None)
+            if callable(iterator):
+                chunks, total = [], 0
+                for chunk in iterator(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return None
+                    chunks.append(chunk)
+                encoding = getattr(response, "encoding", None) or "utf-8"
+                try:
+                    return b"".join(chunks).decode(encoding, errors="replace")
+                except LookupError:
+                    return b"".join(chunks).decode("utf-8", errors="replace")
+            body = str(getattr(response, "text", "") or "")
+            return body if len(body.encode("utf-8", errors="replace")) <= max_bytes else None
+        except (OSError, ValueError, TypeError, UnicodeError):
+            return None
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+
+    async def _read_async_response_text_bounded(self, response, max_bytes: int) -> Optional[str]:
+        """Read aiohttp's decompressed stream without buffering unbounded bodies."""
+        try:
+            try:
+                declared = int(response.headers.get("Content-Length", "0") or "0")
+            except (TypeError, ValueError):
+                declared = 0
+            if declared > max_bytes:
+                return None
+            content = getattr(response, "content", None)
+            iterator = getattr(content, "iter_chunked", None)
+            if not callable(iterator):
+                text = await response.text()
+                return text if len(text.encode("utf-8", errors="replace")) <= max_bytes else None
+            chunks, total = [], 0
+            async for chunk in iterator(8192):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+            encoding = getattr(response, "charset", None) or "utf-8"
+            try:
+                return b"".join(chunks).decode(encoding, errors="replace")
+            except LookupError:
+                return b"".join(chunks).decode("utf-8", errors="replace")
+        except (OSError, ValueError, TypeError, UnicodeError):
+            return None
+
     async def _fetch_async(self, session, url: str) -> Tuple[Optional[str], str]:
         if self.polite_delay > 0:
             await asyncio.sleep(self.polite_delay)
@@ -969,12 +1041,15 @@ class UniversalCrawlerModule(ScannerModule):
                 )
                 if not self.context.consume_network_operation("crawler_http"):
                     return None, ""
+                remaining_budget = getattr(self.context, "remaining_scan_seconds", 0.0)
+                if callable(remaining_budget):
+                    remaining_budget = remaining_budget()
                 request_timeout = aiohttp.ClientTimeout(
                     total=max(
                         0.05,
                         min(
                             float(self.context.options.get('timeout', 10)),
-                            self.context.remaining_scan_seconds(),
+                            float(remaining_budget or 0.0),
                         ),
                     )
                 )
@@ -996,11 +1071,15 @@ class UniversalCrawlerModule(ScannerModule):
 
                     content_type = response.headers.get('Content-Type', '')
                     if response.status == 200 and self._is_textual_content_type(content_type):
-                        # Let aiohttp honor the response charset (including non-UTF-8 pages).
-                        try:
-                            body = await response.text()
-                        except (UnicodeDecodeError, LookupError):
-                            body = await response.text(encoding="utf-8", errors="replace")
+                        limit = (
+                            MAX_SCRIPT_BYTES
+                            if urlparse(current_url).path.lower().endswith((".js", ".mjs", ".cjs"))
+                            else MAX_DOCUMENT_BYTES
+                        )
+                        body = await self._read_async_response_text_bounded(response, limit)
+                        if body is None:
+                            self.logger.debug("Skipped oversized or unreadable crawler response: %s", current_url)
+                            return None, ""
                         return body, content_type
                     return None, ""
             except Exception as exc:
@@ -1010,34 +1089,106 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.warning("Crawler redirect limit reached for %s", url)
         return None, ""
 
+    def _fetch_sync(self, url: str) -> Tuple[Optional[str], str, str]:
+        """Fetch one bounded text document with the same redirect and route gates as async mode."""
+        headers = {'User-Agent': random.choice(USER_AGENTS)}
+        current_url = url
+        for _ in range(6):
+            if is_stateful_request_target(current_url):
+                return None, "", current_url
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                return None, "", current_url
+            response = None
+            try:
+                response = self.context.make_request(
+                    'get', current_url, headers=headers,
+                    allow_redirects=False, stream=True
+                )
+                if response is None:
+                    return None, "", current_url
+                if response.status_code in (301, 302, 303, 307, 308):
+                    location = response.headers.get("Location")
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                    if not location:
+                        return None, "", current_url
+                    next_url = self._resolve_scoped_redirect(current_url, location)
+                    if not next_url:
+                        return None, "", current_url
+                    current_url = next_url
+                    continue
+
+                content_type = response.headers.get('Content-Type', '')
+                if response.status_code not in {200, 401, 403, 404}:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                    return None, "", current_url
+                if not self._is_textual_content_type(content_type):
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                    return None, "", current_url
+
+                limit = (
+                    MAX_SCRIPT_BYTES
+                    if urlparse(current_url).path.lower().endswith((".js", ".mjs", ".cjs"))
+                    else MAX_DOCUMENT_BYTES
+                )
+                body = self._read_response_text_bounded(response, limit)
+                return body, content_type, current_url
+            except Exception as exc:
+                if response is not None:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                self.logger.debug("Synchronous crawler fetch failed for %s: %s", current_url, exc)
+                return None, "", current_url
+
+        self.logger.warning("Synchronous crawler redirect limit reached for %s", url)
+        return None, "", current_url
+
     def _crawl_static_sync(self, start_url: str):
-        """[إصلاح الخطأ 2 و النقص 11] تطبيق حقيقي للزحف المتزامن."""
+        """Bounded synchronous fallback with feature parity for JS/API discovery."""
         q = deque([(start_url, 0)])
         seen = {start_url}
-
         while q:
             current_url, depth = q.popleft()
-            if depth > self.max_depth or not self._is_valid_target(current_url): continue
-
+            if depth > self.max_depth or not self._is_valid_target(current_url):
+                continue
             self.urls_found.add(current_url)
-            if self.polite_delay > 0: time.sleep(self.polite_delay)
+            if self.polite_delay > 0:
+                time.sleep(self.polite_delay)
 
-            headers = {'User-Agent': random.choice(USER_AGENTS)}
-            response = self.context.make_request('get', current_url, headers=headers, allow_redirects=True)
+            content, content_type, final_url = self._fetch_sync(current_url)
+            if not content:
+                continue
+            current_links, current_scripts = self._extract_from_content(
+                content, final_url or current_url, content_type
+            )
+            self.urls_found.add(final_url or current_url)
+            self.urls_found.update(current_links)
 
-            # [فحص 2026-12 — C4] got_response: استجابة 4xx قد تحمل روابط تستحق التحليل
-            if got_response(response) and response.text:
-                ct = response.headers.get('Content-Type', '').lower()
-                if self._is_textual_content_type(ct):
-                    new_links, _ = self._extract_from_content(response.text, current_url, ct)
-                    self.urls_found.update(new_links)
+            for script_url in sorted(current_scripts):
+                if script_url in self.scripts_parsed or not self._is_valid_target(script_url):
+                    continue
+                self.scripts_parsed.add(script_url)
+                script_body, _, script_final_url = self._fetch_sync(script_url)
+                if script_body:
+                    self.js_endpoints.update(
+                        self._extract_js_endpoints(script_body, script_final_url or script_url)
+                    )
 
-                    for link in new_links:
-                        if link not in seen:
-                            seen.add(link)
-                            q.append((link, depth + 1))
+            for link in current_links:
+                if link not in seen:
+                    seen.add(link)
+                    q.append((link, depth + 1))
 
-            if len(seen) % 10 == 0: self._save_state_to_context()
+            if len(seen) % 10 == 0:
+                self._save_state_to_context()
 
     # ==========================================
     #             UTILITY & PARSING
@@ -1122,63 +1273,112 @@ class UniversalCrawlerModule(ScannerModule):
             if norm:
                 scripts.add(norm)
 
-        for form in soup.find_all('form'):
+        existing_form_signatures = {
+            (
+                item.get("url"), item.get("method"),
+                tuple((field.get("name"), field.get("type"), field.get("in"))
+                      for field in item.get("inputs", []) if isinstance(field, dict)),
+            )
+            for item in self.forms_found if isinstance(item, dict)
+        }
+        for form_index, form in enumerate(soup.find_all('form')[:100], start=1):
             details = self._parse_form(form, base_url)
-            if details and not any(
-                    f['url'] == details['url'] and f['method'] == details['method'] for f in self.forms_found):
+            if not details:
+                continue
+            signature = (
+                details["url"], details["method"],
+                tuple((field.get("name"), field.get("type"), field.get("in"))
+                      for field in details.get("inputs", [])),
+            )
+            if signature not in existing_form_signatures and len(self.forms_found) < 2000:
+                details["form_index"] = form_index
                 self.forms_found.append(details)
+                existing_form_signatures.add(signature)
 
         for script in soup.find_all('script', string=True):
-            self.js_endpoints.update(self._extract_js_endpoints(script.string, base_url))
+            self.js_endpoints.update(self._extract_js_endpoints(script.string or "", base_url))
 
         return links, scripts
 
     def _parse_form(self, form_tag, base_url: str) -> Optional[dict]:
-        """[إصلاح النقص 13] استخراج تفاصيل أعمق للنماذج."""
+        """Extract form structure while excluding credential, token and hidden-field values."""
         action = form_tag.get('action', '') or base_url
-        method = form_tag.get('method', 'get').lower()
+        method = str(form_tag.get('method', 'get') or 'get').lower()
+        if method not in {"get", "post"}:
+            method = "get"
         inputs = []
-        for i in form_tag.find_all(['input', 'textarea', 'select']):
-            if i.get('name'):
-                inputs.append({
-                    'name': i.get('name'),
-                    'type': i.get('type', 'text'),
-                    'value': i.get('value', ''),
-                    'class': ' '.join(i.get('class', [])),
-                    'id': i.get('id', '')
-                })
-
+        for element in form_tag.find_all(['input', 'textarea', 'select'])[:MAX_FORM_FIELDS]:
+            name = str(element.get('name') or "").strip()
+            if not name:
+                continue
+            field_type = str(element.get('type', 'text') or 'text').lower()
+            raw_value = element.get('value', '')
+            sensitive = self._is_sensitive_browser_field(name) or field_type in {
+                "password", "hidden", "file", "submit", "button", "reset"
+            }
+            inputs.append({
+                'name': name[:160],
+                'type': field_type[:32],
+                'value': '' if sensitive else str(raw_value or '')[:512],
+                'value_redacted': bool(sensitive and raw_value),
+                'class': ' '.join(element.get('class', []))[:240],
+                'id': str(element.get('id', '') or '')[:160],
+                'in': 'body',
+            })
         norm_url = self._normalize_url(action, base_url)
-        if norm_url: return {'url': norm_url, 'method': method, 'inputs': inputs}
+        if norm_url and self.context.is_in_scope(norm_url):
+            return {
+                'url': norm_url,
+                'source_page': base_url,
+                'method': method,
+                'enctype': str(form_tag.get('enctype') or 'application/x-www-form-urlencoded')[:96],
+                'form_id': str(form_tag.get('id') or '')[:160],
+                'inputs': inputs,
+            }
         return None
 
-    def _extract_apis_from_json(self, data, base_url):
-        """يستخرج مسارات API من استجابات JSON."""
+    def _extract_apis_from_json(self, data, base_url, depth=0, budget=None):
+        """Extract only bounded, same-scope URL candidates from structured JSON."""
+        if budget is None:
+            budget = [MAX_JSON_API_URLS]
+        if depth > 8 or budget[0] <= 0:
+            return
         if isinstance(data, dict):
-            for k, v in data.items():
-                if isinstance(v, str) and (v.startswith('http') or v.startswith('/')):
-                    norm = self._normalize_url(v, base_url)
-                    if norm: self.apis_found.add(norm)
-                else:
-                    self._extract_apis_from_json(v, base_url)
+            for value in list(data.values())[:200]:
+                if budget[0] <= 0:
+                    break
+                if isinstance(value, str) and value.startswith(('http://', 'https://', '/')):
+                    normalized = self._normalize_url(value, base_url)
+                    if normalized and self.context.is_in_scope(normalized) and len(self.apis_found) < MAX_JSON_API_URLS:
+                        self.apis_found.add(normalized)
+                        budget[0] -= 1
+                elif isinstance(value, (dict, list)):
+                    self._extract_apis_from_json(value, base_url, depth + 1, budget)
         elif isinstance(data, list):
-            for item in data: self._extract_apis_from_json(item, base_url)
+            for item in data[:200]:
+                if budget[0] <= 0:
+                    break
+                if isinstance(item, (dict, list)):
+                    self._extract_apis_from_json(item, base_url, depth + 1, budget)
 
     def _parse_sitemap(self, base_url: str):
         """[إصلاح النقص 14] قراءة sitemap.xml."""
         sitemap_url = urljoin(base_url, '/sitemap.xml')
         self.logger.info(f"Checking for sitemap at {sitemap_url}")
-        response = self.context.make_request('get', sitemap_url)
+        response = self.context.make_request('get', sitemap_url, stream=True)
         if response and response.status_code == 200 and 'xml' in response.headers.get('Content-Type', ''):
+            body = self._read_response_text_bounded(response, MAX_SITEMAP_BYTES)
+            if not body:
+                return
             try:
-                soup = BeautifulSoup(response.text, 'xml')
-                for loc in soup.find_all('loc'):
+                soup = BeautifulSoup(body, 'xml')
+                for loc in soup.find_all('loc')[:2000]:
                     norm = self._normalize_url(loc.text, base_url)
-                    if norm and self._is_valid_target(norm):
+                    if norm and self._is_valid_target(norm) and len(self.urls_found) < 5000:
                         self.urls_found.add(norm)
-                self.logger.info(f"Added URLs from sitemap.")
-            except Exception:
-                pass
+                self.logger.info("Added URLs from sitemap.")
+            except Exception as exc:
+                self.logger.debug("Sitemap parsing failed: %s", exc)
 
     def _normalize_url(self, url: str, base_url: str) -> Optional[str]:
         if not isinstance(url, str): return None
@@ -1213,11 +1413,12 @@ class UniversalCrawlerModule(ScannerModule):
             rp = RobotFileParser(robots_url)
             try:
                 # Do not let RobotFileParser.read() open its own unguarded socket.
-                response = self.context.make_request('get', robots_url)
-                if response is not None and response.status_code == 200:
-                    rp.parse(response.text.splitlines())
-                else:
-                    rp.parse([])
+                response = self.context.make_request('get', robots_url, stream=True)
+                body = (
+                    self._read_response_text_bounded(response, 256 * 1024)
+                    if response is not None and response.status_code == 200 else None
+                )
+                rp.parse(body.splitlines() if body else [])
             except Exception as exc:
                 self.logger.debug("robots.txt retrieval failed for %s: %s", domain, exc)
                 rp.parse([])
@@ -1227,11 +1428,24 @@ class UniversalCrawlerModule(ScannerModule):
         return self.robot_parsers[domain].can_fetch(ua, url)
 
     def _extract_js_endpoints(self, text: str, base_url: str) -> Set[str]:
+        """Extract bounded HTTP endpoints, but never publish off-scope JS literals."""
         endpoints = set()
+        if not isinstance(text, str) or not text:
+            return endpoints
         for regex in JS_ENDPOINT_REGEXES:
             for match in regex.finditer(text):
-                url_group = match.groupdict().get('url') or next((g for g in match.groups() if g), None)
-                if url_group:
-                    n = self._normalize_url(url_group, base_url)
-                    if n: endpoints.add(n)
+                url_group = match.groupdict().get('url') or next(
+                    (group for group in match.groups() if group), None
+                )
+                if not url_group:
+                    continue
+                candidate = self._normalize_url(url_group.strip(), base_url)
+                if (
+                    candidate
+                    and urlparse(candidate).scheme in {"http", "https"}
+                    and self.context.is_in_scope(candidate)
+                ):
+                    endpoints.add(candidate)
+                    if len(endpoints) >= 300:
+                        return endpoints
         return endpoints

@@ -2,7 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 import threading
 
 # تأكد من أن PyYAML مثبت: pip install PyYAML
@@ -63,20 +63,117 @@ class APIDiscoveryModule(ScannerModule):
             '/graphql', '/graphiql'
         ]
 
-        self.max_workers = int(self.context.options.get('thread_count', 20))
+        self.max_workers = min(8, max(1, int(self.context.options.get('thread_count', 8))))
+        self.max_spec_candidates = min(
+            80, max(10, int(self.context.options.get("api_discovery_max_specs", 60)))
+        )
         # [مهم] قفل محلي لحماية قوائم البيانات المشتركة أثناء التحديث المتوازي
         self._data_lock = threading.Lock()
 
+    @staticmethod
+    def _looks_like_api_spec_url(url: str) -> bool:
+        parsed = urlparse(str(url or ""))
+        path = parsed.path.casefold()
+        if path.endswith((".yaml", ".yml")):
+            return True
+        if path.endswith(".json") and any(
+            token in path for token in ("openapi", "swagger", "api-doc", "schema", "spec")
+        ):
+            return True
+        return any(
+            token in path for token in (
+                "/openapi", "/swagger", "/api-doc", "/v3/api-docs",
+                "/v2/api-docs", "/schema", "/asyncapi",
+            )
+        )
+
+    def _candidate_spec_urls(self):
+        """Combine standard paths with evidence-derived, same-scope spec references."""
+        candidates = {
+            urljoin(self.context.target_url, path)
+            for path in self.common_api_paths
+        }
+        for store_key in (
+            "api_spec_urls", "openapi_documents", "api_schemas",
+            "api_documentation", "js_endpoints", "apis_found", "urls_found",
+        ):
+            records = self.context.get_shared_data(store_key, []) or []
+            if isinstance(records, str):
+                records = [records]
+            elif isinstance(records, dict):
+                records = [records]
+            elif isinstance(records, (set, tuple)):
+                records = list(records)
+            if not isinstance(records, list):
+                continue
+            for record in records[:500]:
+                if isinstance(record, str):
+                    raw_url = record
+                elif isinstance(record, dict):
+                    raw_url = (
+                        record.get("url") or record.get("endpoint")
+                        or record.get("spec_url") or record.get("path") or ""
+                    )
+                else:
+                    continue
+                if not isinstance(raw_url, str) or not raw_url.strip():
+                    continue
+                candidate = urljoin(self.context.target_url, raw_url.strip())
+                parsed = urlparse(candidate)
+                trusted_spec_source = store_key in {
+                    "api_spec_urls", "openapi_documents", "api_schemas",
+                    "api_documentation",
+                }
+                if (
+                    parsed.scheme in {"http", "https"}
+                    and parsed.hostname
+                    and parsed.username is None
+                    and parsed.password is None
+                    and self.context.is_in_scope(candidate)
+                    and (trusted_spec_source or self._looks_like_api_spec_url(candidate))
+                ):
+                    # Query strings can contain signed or private values and are
+                    # not needed to retrieve the common static specification files.
+                    candidates.add(parsed._replace(query="", fragment="").geturl())
+                if len(candidates) >= self.max_spec_candidates:
+                    break
+            if len(candidates) >= self.max_spec_candidates:
+                break
+
+        ordered = sorted(
+            (url for url in candidates if self.context.is_in_scope(url)),
+            key=lambda url: (
+                0 if url in {urljoin(self.context.target_url, path) for path in self.common_api_paths} else 1,
+                url,
+            ),
+        )
+        return ordered[:self.max_spec_candidates]
+
     def run(self):
-        self.logger.info("Starting concurrent API specification discovery...")
-
-        urls_to_check = [urljoin(self.context.target_url, path) for path in self.common_api_paths]
-
+        self.logger.info("Starting bounded API specification discovery...")
+        urls_to_check = self._candidate_spec_urls()
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            # استخدام map لتطبيق الدالة بشكل متوازٍ
-            executor.map(self._check_api_path, urls_to_check)
+            futures = [executor.submit(self._check_api_path, url) for url in urls_to_check]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception:
+                    self.logger.debug("API specification candidate failed.", exc_info=True)
 
-        self.logger.info("API Discovery module finished.")
+        self.context.set_shared_data("api_discovery_summary", {
+            "candidate_specs": len(urls_to_check),
+            "max_candidate_specs": self.max_spec_candidates,
+            "source_derived_candidates": sum(
+                1 for url in urls_to_check
+                if not url.endswith(tuple(self.common_api_paths))
+            ),
+            "valid_specs": len(self.context.get_shared_data("openapi_contract_inventory", []) or []),
+            "remote_references_fetched": 0,
+        })
+        self.logger.info(
+            "API Discovery completed: %s candidate specification URL(s).",
+            len(urls_to_check),
+        )
 
     def _read_bounded_spec(self, response):
         """Read an API contract under a strict byte limit and always close its response."""

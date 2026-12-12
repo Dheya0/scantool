@@ -113,6 +113,44 @@ class _ScopedSession(requests.Session):
         return target
 
 
+POST_CRAWL_MODULE_ORDER = (
+    "DeepDiscoveryModule",
+    "APIDiscoveryModule",
+    "DirectoryBruteforceModule",
+    "UniversalApplicationSurfaceModule",
+    "ParameterMiningModule",
+)
+
+
+def build_post_crawl_module_schedule(active_modules, module_classes, options=None):
+    """Move discovery consumers behind the crawler and preserve deterministic order.
+
+    Phase numbers are useful for broad parallelism, but modules that consume
+    crawler outputs must never race the crawler that produces those outputs.
+    This helper extracts only requested modules, except the universal contract
+    mapper which is operator-configurable and enabled by default.
+    """
+    options = options if isinstance(options, dict) else {}
+    remaining = list(active_modules or [])
+    selected = set(remaining)
+    post_crawl = []
+
+    for name in POST_CRAWL_MODULE_ORDER:
+        module_class = module_classes.get(name)
+        if module_class is None:
+            continue
+        requested = module_class in selected
+        if name == "UniversalApplicationSurfaceModule":
+            requested = requested or bool(options.get("universal_surface_discovery", True))
+        if not requested:
+            continue
+        post_crawl.append(module_class)
+        selected.discard(module_class)
+
+    remaining = [module_class for module_class in remaining if module_class in selected]
+    return remaining, post_crawl
+
+
 class EthicalSecurityScannerV7:
     """المايسترو: المحرك المطور والمستقر لإدارة عمليات الفحص."""
 
@@ -867,16 +905,18 @@ class EthicalSecurityScannerV7:
                     })
                     self.logger.info("AdaptiveBehaviorModule enabled for bounded response-differential discovery.")
 
-            # Run the unified contract mapper after all crawlers finish phase 3 and
-            # before any phase-4 attack module is allowed to start.
+            # Some discovery engines consume crawler outputs and must not run
+            # in parallel with, or before, the crawler. Execute those consumers
+            # sequentially after Phase 3 and before any Phase-4 detector.
+            active_modules, post_crawl_modules = build_post_crawl_module_schedule(
+                active_modules,
+                all_classes,
+                self.options,
+            )
             surface_cls = all_classes.get("UniversalApplicationSurfaceModule")
-            surface_requested = bool(self.options.get("universal_surface_discovery", True))
-            if surface_cls is not None and surface_cls in active_modules:
-                surface_requested = True
-                active_modules = [cls for cls in active_modules if cls is not surface_cls]
-            post_crawl_modules = [surface_cls] if surface_cls is not None and surface_requested else []
             if (
-                post_crawl_modules
+                surface_cls is not None
+                and surface_cls in post_crawl_modules
                 and surface_cls.__name__ not in self._module_plan["selected_modules"]
             ):
                 self._module_plan["auto_enabled_modules"].append({
@@ -1022,6 +1062,8 @@ class EthicalSecurityScannerV7:
 
                     if phase_number == 3 and not self._check_if_aborted():
                         for post_module in post_crawl_modules:
+                            if self._check_if_aborted():
+                                break
                             self._execute_module(post_module)
 
                         # Produce a planning-time browser map after crawler observations
@@ -1043,6 +1085,7 @@ class EthicalSecurityScannerV7:
                             list(phases.get(1, []))
                             + list(phases.get(2, []))
                             + list(phases.get(3, []))
+                            + list(post_crawl_modules)
                         )
                         discovery_states = [
                             self._module_states.get(cls.__name__, "unstarted")
