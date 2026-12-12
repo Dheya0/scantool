@@ -5,10 +5,11 @@ import os
 from urllib.parse import urlparse
 import io
 
-# [V8] تبعية الذكاء الاصطناعي اختيارية الآن: غياب google-generativeai يعطّل
-# الوحدة بأمانة (تُسجَّل ولا تنفذ) بدل انهيار استيرادها وموت باقي الوحدات.
+# Gemini's legacy google-generativeai package was deprecated in May 2026.
+# Use Google's maintained google-genai SDK; AI Recon remains optional when
+# the SDK or operator-provided API key is unavailable.
 try:
-    import google.generativeai as genai
+    from google import genai
     GENAI_AVAILABLE = True
 except ImportError:
     genai = None
@@ -32,23 +33,38 @@ class AIReconModule(ScannerModule):
 
     def __init__(self, scanner_core):
         super().__init__(scanner_core)
-        self.api_key = os.getenv('GEMINI_API_KEY')
+        self.api_key = (os.getenv('GEMINI_API_KEY') or '').strip()
+        self.model_name = (os.getenv('GEMINI_MODEL') or 'gemini-3.8-flash').strip()
         self.logger = logging.getLogger(__name__)
+        self.client = None
+        self.client_init_error = None
+        if self.api_key and GENAI_AVAILABLE:
+            try:
+                self.client = genai.Client(api_key=self.api_key)
+            except Exception as exc:
+                self.client_init_error = type(exc).__name__
+                self.logger.error("AI Recon: Gemini client initialization failed (%s).", self.client_init_error)
 
     def run(self):
         """Main logic for the AI reconnaissance scan."""
-        if not self.api_key or not GENAI_AVAILABLE:
-            if not GENAI_AVAILABLE:
-                self.logger.info("AI Recon: google-generativeai not installed. Skipping (optional dependency).")
-            else:
-                self.logger.error("GEMINI_API_KEY is not configured. Skipping AI Recon.")
+        if not GENAI_AVAILABLE:
             return {
                 "module_status": "skipped",
-                "reason_code": "optional_ai_service_unavailable",
-                "reason": "AI Recon requires the optional Gemini dependency and an operator-provided API key.",
+                "reason_code": "gemini_sdk_missing",
+                "reason": "The maintained google-genai SDK is not installed on this deployment.",
             }
-
-        genai.configure(api_key=self.api_key)
+        if not self.api_key:
+            return {
+                "module_status": "skipped",
+                "reason_code": "gemini_api_key_missing",
+                "reason": "Set GEMINI_API_KEY in the service environment to enable AI Recon.",
+            }
+        if self.client is None:
+            return {
+                "module_status": "skipped",
+                "reason_code": "gemini_client_unavailable",
+                "reason": "The Gemini client could not be initialized; check the configured API key and provider access.",
+            }
 
         self.logger.info(f"AI Recon: Fetching content for {self.context.target_url}")
         response = self.context.make_request('get', self.context.target_url)
@@ -66,7 +82,6 @@ class AIReconModule(ScannerModule):
 
         try:
             self.logger.info("AI Recon: Sending reconnaissance request to Gemini API...")
-            model = genai.GenerativeModel('gemini-1.5-flash-latest')
             prompt = self._create_recon_prompt()
 
             input_content = [prompt, "--- WEBPAGE TEXT CONTENT ---", page_text]
@@ -74,7 +89,10 @@ class AIReconModule(ScannerModule):
                 input_content.insert(1, screenshot)
                 input_content.insert(1, "--- WEBPAGE SCREENSHOT ---")
 
-            api_response = model.generate_content(input_content, request_options={'timeout': 60})
+            api_response = self.client.models.generate_content(
+                model=self.model_name,
+                contents=input_content,
+            )
             analysis = self._parse_json_response(api_response.text)
             if isinstance(analysis, dict) and analysis.get("error"):
                 return {
@@ -164,7 +182,7 @@ class AIReconModule(ScannerModule):
 
     def generate_custom_payloads(self, recon_analysis: dict) -> dict:
         """Generates custom payloads based on the reconnaissance analysis."""
-        if not self.api_key: return {}
+        if self.client is None: return {}
 
         type_map = {'SQLInjectionModuleV5': 'sqli', 'XSSModuleV5': 'xss', 'LFIModule': 'lfi'}
         vuln_types = {type_map[m] for m in recon_analysis.get('recommended_modules', []) if m in type_map}
@@ -172,12 +190,14 @@ class AIReconModule(ScannerModule):
 
         self.logger.info(f"AI Recon: Generating custom payloads for {vuln_types}...")
         try:
-            model = genai.GenerativeModel('gemini-1.5-flash-latest')
             analysis_str = json.dumps(recon_analysis, ensure_ascii=False)
 
             prompt = self._create_payload_prompt(analysis_str, list(vuln_types))
 
-            response = model.generate_content(prompt, request_options={'timeout': 90})
+            response = self.client.models.generate_content(
+                model=self.model_name,
+                contents=prompt,
+            )
             generated_payloads = self._parse_json_response(response.text)
 
             self.logger.info(f"AI generated {sum(len(v) for v in generated_payloads.values())} custom payloads.")
