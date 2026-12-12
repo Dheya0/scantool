@@ -438,7 +438,7 @@
                     </div>
                     <div class="position-relative mt-5">
                         <div class="bg-primary rounded-4 blur-shadow position-absolute top-50 start-50 translate-middle w-75 h-75 opacity-25"></div>
-                        <img src="{{ url_for('static', filename='images/dashboard_preview.png') }}" class="img-fluid rounded-4 shadow-2xl position-relative border border-secondary border-opacity-25" alt="Ethical Scanner Dashboard">
+                        <img src="{{ url_for('static', filename='images/dashboard.png') }}" class="img-fluid rounded-4 shadow-2xl position-relative border border-secondary border-opacity-25" alt="Ethical Scanner Dashboard">
                     </div>
                 </div>
             </div>
@@ -449,6 +449,6 @@
 
 {% block page_scripts %}
     {% if current_user.is_authenticated %}
-        <script src="{{ url_for('static', filename='js/index.js') }}?v=20261209-2" nonce="{{ g.csp_nonce }}"></script>
+        <script src="{{ url_for('static', filename='js/index.js') }}?v=20261212-csp1" nonce="{{ csp_nonce() }}"></script>
     {% endif %}
 {% endblock %}
