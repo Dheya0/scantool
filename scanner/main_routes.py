@@ -64,6 +64,13 @@ def _active_redis_client():
     return scanner_package.redis_client or redis_client
 
 
+def _service_unavailable_json(message: str):
+    """Return a retryable JSON 503 response when scan queue infrastructure is unavailable."""
+    response = jsonify({"status": "error", "message": message})
+    response.headers["Retry-After"] = "5"
+    return response, 503
+
+
 
 def _render_report_pdf_with_chromium(rendered_html: str) -> bytes:
     """Render the self-contained report HTML to PDF using the Chromium already in the image."""
@@ -201,6 +208,29 @@ def index_route():
             })
         context["recent_scans"] = history
     return render_template('index.html', title="Home", **context)
+
+
+@main_bp.route('/robots.txt')
+def robots_txt_route():
+    """Publish crawler guidance for public pages; this is not an access-control mechanism."""
+    content = """User-agent: *
+Allow: /
+Disallow: /scan
+Disallow: /scan_progress/
+Disallow: /scan_status/
+Disallow: /results/
+Disallow: /download_report/
+Disallow: /export_report/
+Disallow: /site-map/
+Disallow: /api/
+Disallow: /profile
+Disallow: /setup-2fa
+Disallow: /logout
+"""
+    response = make_response(content)
+    response.mimetype = "text/plain"
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
 
 
 @main_bp.route('/contact', methods=['GET', 'POST'])
@@ -631,7 +661,7 @@ def scan_route():
         logger.error("Unable to queue scan %s: %s", scan_id, exc)
         message = "تعذر إرسال الفحص إلى عامل التنفيذ. تحقق من Redis ومفتاح تشفير مهام الفحص."
         if is_async_request:
-            return jsonify({"status": "error", "message": message}), 503
+            return _service_unavailable_json(message)
         flash(message, "danger")
         return redirect(url_for('main.index_route'))
     except Exception as exc:
@@ -981,7 +1011,7 @@ def abort_scan_route(scan_id):
 
     active_redis = _active_redis_client()
     if active_redis is None:
-        return jsonify({'status': 'error', 'message': 'Queue service unavailable.'}), 503
+        return _service_unavailable_json("Queue service unavailable.")
 
     try:
         cancelled_before_start = cancel_queued_scan(scan_id)
@@ -1032,7 +1062,7 @@ def abort_scan_route(scan_id):
         return jsonify({'status': 'success', 'scan_status': 'aborting'})
     except Exception as exc:
         current_app.logger.exception("Unable to abort scan %s: %s", scan_id, exc)
-        return jsonify({'status': 'error', 'message': 'Unable to request scan cancellation.'}), 503
+        return _service_unavailable_json("Unable to request scan cancellation.")
 
 
 @main_bp.route('/results/<scan_id>')
