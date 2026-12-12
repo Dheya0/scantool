@@ -144,7 +144,6 @@
 <form id="scan-form" data-persistence-key="ethical-scanner-options-v1:{{ current_user.id }}" action="{{ url_for('main.scan_route') }}" method="post" novalidate>
 
                             <input type="hidden" name="csrf_token" value="{{ csrf_token_for_form }}">
-                            <input type="hidden" name="scan_verification_token" value="{{ scan_verification_token }}">
 
                             <div class="chat-url-composer mb-3">
                                 <label for="target_url" class="form-label">عنوان الموقع أو التطبيق الذي تريد تقييمه</label>

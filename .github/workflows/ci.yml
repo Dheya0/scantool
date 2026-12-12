@@ -64,7 +64,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Compile Python sources
-        run: python -m compileall -q scanner run.py && python -m py_compile scripts/run_owasp_lab_integration.py
+        run: python -m compileall -q scanner run.py && python -m py_compile scripts/run_owasp_lab_integration.py scripts/run_ui_browser_smoke.py
 
       - name: Build and inspect the distributable wheel
         run: |
@@ -183,6 +183,9 @@ jobs:
           docker compose ps
           docker compose logs --no-color scanner
           exit 1
+
+      - name: Browser-test UI, authentication, 2FA, and forms
+        run: docker compose exec -T scanner python scripts/run_ui_browser_smoke.py
 
       - name: Verify database migrations, RQ worker, and production module registry
         run: |
