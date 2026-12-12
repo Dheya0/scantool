@@ -111,6 +111,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // Keep the numeric output synchronized without inline event attributes,
+    // which are intentionally blocked by the production CSP.
+    const threadCountRange = scanForm.querySelector('[data-thread-count-range]');
+    if (threadCountRange) {
+        const threadCountOutput = threadCountRange.nextElementSibling;
+        const updateThreadCountOutput = () => {
+            if (!threadCountOutput) return;
+            threadCountOutput.value = threadCountRange.value;
+            threadCountOutput.textContent = threadCountRange.value;
+        };
+        threadCountRange.addEventListener('input', updateThreadCountOutput);
+        updateThreadCountOutput();
+    }
+
     restoreOptions();
     scanForm.addEventListener('input', saveOptions);
     scanForm.addEventListener('change', saveOptions);
