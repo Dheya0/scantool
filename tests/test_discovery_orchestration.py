@@ -42,6 +42,7 @@ def test_crawler_dependent_modules_are_extracted_into_a_stable_post_crawl_order(
     )
 
     assert [item.__name__ for item in post_crawl] == list(POST_CRAWL_MODULE_ORDER)
+    assert post_crawl.index(APIDiscoveryModule) < post_crawl.index(DirectoryBruteforceModule)
     assert remaining == [AdaptiveBehaviorModule, SecurityHeadersModule]
     assert len(post_crawl) == len(set(post_crawl))
     assert not set(remaining).intersection(post_crawl)
