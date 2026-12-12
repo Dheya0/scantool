@@ -339,7 +339,7 @@ def abort_scan(user, scan_id):
         return jsonify({'code': 'ALREADY_FINISHED', 'status': scan.status}), 409
     active_redis = _active_redis_client()
     if active_redis is None:
-        return jsonify({'code': 'SERVICE_UNAVAILABLE', 'message': 'Queue service unavailable.'}), 503
+        return _api_service_unavailable("SERVICE_UNAVAILABLE", "Queue service unavailable.")
 
     try:
         if cancel_queued_scan(scan_id):
