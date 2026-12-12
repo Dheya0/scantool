@@ -220,3 +220,23 @@ def test_pdf_runtime_installs_and_verifies_wkhtmltopdf():
     assert "WKHTMLTOPDF_PATH=/usr/bin/wkhtmltopdf" in dockerfile
     assert "wkhtmltopdf --version" in dockerfile
     assert "os.getenv('WKHTMLTOPDF_PATH')" in routes
+
+
+def test_unconfigured_oauth_providers_are_not_rendered_as_working_buttons():
+    routes = read("scanner/main_routes.py")
+    login = read("scanner/templates/login.html")
+
+    assert "oauth_providers = {" in routes
+    assert "oauth_providers=oauth_providers" in routes
+    assert "{% if oauth_providers.google %}" in login
+    assert "{% if oauth_providers.github %}" in login
+
+
+def test_contact_form_explains_and_disables_email_delivery_without_smtp():
+    routes = read("scanner/main_routes.py")
+    contact = read("scanner/templates/contact.html")
+
+    assert "mail_available = all(" in routes
+    assert "mail_available=mail_available" in routes
+    assert "disabled=not mail_available" in contact
+    assert "إعداد MAIL_SERVER" in contact
