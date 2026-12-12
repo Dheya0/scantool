@@ -184,7 +184,7 @@ jobs:
           docker compose logs --no-color scanner
           exit 1
 
-      - name: Browser-test UI, authentication, 2FA, and live progress
+      - name: Browser-test UI, authentication, 2FA, and forms
         run: docker compose exec -T scanner python scripts/run_ui_browser_smoke.py
 
       - name: Verify database migrations, RQ worker, and production module registry
