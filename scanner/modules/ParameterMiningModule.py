@@ -160,7 +160,7 @@ class ParameterMiningModule(ScannerModule):
         for script_url in scripts:
             if self.context.remaining_scan_seconds <= 0:
                 break
-            response = self._safe_get(script_url)
+            response = self._safe_get(script_url, max_body_bytes=self.MAX_JS_BYTES)
             if not got_response(response):
                 continue
             source = str(getattr(response, "text", "") or "")[:self.MAX_JS_BYTES]
@@ -447,12 +447,20 @@ class ParameterMiningModule(ScannerModule):
         if self.context.remaining_scan_seconds <= 0:
             return None
         request_options = dict(kwargs)
+        max_body_bytes = request_options.pop("max_body_bytes", self.MAX_RESPONSE_BYTES)
+        try:
+            max_body_bytes = min(
+                max(1024, int(max_body_bytes)),
+                self.MAX_JS_BYTES if int(max_body_bytes) > self.MAX_RESPONSE_BYTES else self.MAX_RESPONSE_BYTES,
+            )
+        except (TypeError, ValueError):
+            max_body_bytes = self.MAX_RESPONSE_BYTES
         request_options.setdefault("timeout", min(
             8, max(1, int(self.context.options.get("timeout", 8)))
         ))
         request_options["stream"] = True
         response = self.context.make_request("get", url, **request_options)
-        return self._bound_response_body(response, self.MAX_RESPONSE_BYTES)
+        return self._bound_response_body(response, max_body_bytes)
 
     @staticmethod
     def _with_param(base_url: str, param: str, value: str) -> str:
