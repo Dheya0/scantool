@@ -151,27 +151,41 @@ def index_route():
 @limiter.limit("5 per hour")
 def contact_route():
     form = ContactForm()
+    mail_available = all(
+        current_app.config.get(key)
+        for key in ("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")
+    )
     if current_user.is_authenticated and request.method == 'GET':
         form.email.data = current_user.email
         form.name.data = current_user.username
 
     if form.validate_on_submit():
-        try:
-            # [تم الإصلاح] الآن Message تعمل بشكل صحيح وترسل الإيميل
-            msg = Message(
-                subject=f"Support Message: {form.subject.data}",
-                sender=current_app.config['MAIL_USERNAME'],
-                recipients=[current_app.config.get('SUPPORT_EMAIL', current_app.config['MAIL_USERNAME'])],
-                body=f"From: {form.name.data} <{form.email.data}>\n\n{form.message.data}"
+        if not mail_available:
+            flash(
+                'إرسال رسائل الدعم غير متاح حاليًا لأن إعدادات SMTP غير مكتملة على الخادم.',
+                'warning',
             )
-            mail.send(msg)
-            flash('شكرًا لك! تم إرسال رسالتك بنجاح.', 'success')
-            return redirect(url_for('main.contact_route'))
-        except Exception as e:
-            logger.error(f"Failed to send contact email: {e}", exc_info=True)
-            flash('عذرًا، حدث خطأ أثناء إرسال رسالتك.', 'danger')
+        else:
+            try:
+                msg = Message(
+                    subject=f"Support Message: {form.subject.data}",
+                    sender=current_app.config['MAIL_USERNAME'],
+                    recipients=[current_app.config.get('SUPPORT_EMAIL') or current_app.config['MAIL_USERNAME']],
+                    body=f"From: {form.name.data} <{form.email.data}>\\n\\n{form.message.data}"
+                )
+                mail.send(msg)
+                flash('شكرًا لك! تم إرسال رسالتك بنجاح.', 'success')
+                return redirect(url_for('main.contact_route'))
+            except Exception as e:
+                logger.error("Failed to send contact email (%s).", type(e).__name__, exc_info=True)
+                flash('تعذر إرسال الرسالة عبر البريد. تحقق من إعدادات SMTP وحاول مجددًا.', 'danger')
 
-    return render_template('contact.html', title='Contact Us', form=form)
+    return render_template(
+        'contact.html',
+        title='Contact Us',
+        form=form,
+        mail_available=mail_available,
+    )
 
 
 @main_bp.route('/privacy-policy')
@@ -298,8 +312,19 @@ def login_route():
         flash('اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.', 'danger')
         return redirect(url_for('main.login_route'))
 
-    return render_template('login.html', title='تسجيل الدخول', form=form,
-                           show_captcha=show_captcha, captcha_question=captcha_question)
+    oauth_extension = current_app.extensions.get('authlib.integrations.flask_client')
+    oauth_providers = {
+        'google': bool(getattr(oauth_extension, 'google', None)) if oauth_extension else False,
+        'github': bool(getattr(oauth_extension, 'github', None)) if oauth_extension else False,
+    }
+    return render_template(
+        'login.html',
+        title='تسجيل الدخول',
+        form=form,
+        show_captcha=show_captcha,
+        captcha_question=captcha_question,
+        oauth_providers=oauth_providers,
+    )
 
 
 @main_bp.route('/logout', methods=['POST'])
