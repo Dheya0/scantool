@@ -258,3 +258,13 @@ def test_progress_abort_and_critical_route_forms_use_their_matching_backend_fiel
     consumed = set(re.findall(r'request\.form\.get\(["\']([^"\']+)["\']', route))
     assert submitted - {"csrf_token"} == consumed
     assert "critical-route-authorization-form" in site_map_js
+
+def test_2fa_controllers_do_not_call_shadowable_form_submit_method():
+    for path in (
+        "scanner/static/js/setup_2fa.js",
+        "scanner/static/js/verfiy_2fa.js",
+    ):
+        source = read(path)
+        assert "HTMLFormElement.prototype.requestSubmit.call(this.form)" in source
+        assert "this.form.submit()" not in source
+
