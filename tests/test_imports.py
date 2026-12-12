@@ -98,3 +98,38 @@ def test_registry_contains_only_concrete_module_classes():
     for name, cls in modules.MODULES.items():
         assert cls is not modules.ScannerModule
         assert cls.__module__.startswith("scanner.modules.")
+
+
+def test_threat_intel_without_provider_keys_is_reported_as_skipped(monkeypatch):
+    import logging
+    from scanner.modules.ThreatIntelModule import ThreatIntelModule
+
+    monkeypatch.delenv("OTX_API_KEY", raising=False)
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    module = object.__new__(ThreatIntelModule)
+    module.otx_api_key = None
+    module.vt_api_key = None
+    module.logger = logging.getLogger("test.threat-intel")
+
+    outcome = module.run()
+
+    assert outcome["module_status"] == "skipped"
+    assert outcome["reason_code"] == "threat_intel_credentials_missing"
+
+
+def test_threat_intel_without_cve_indicators_reports_a_valid_noop(monkeypatch):
+    import logging
+    from scanner.modules.ThreatIntelModule import ThreatIntelModule
+
+    monkeypatch.setenv("OTX_API_KEY", "test-otx-key")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    module = object.__new__(ThreatIntelModule)
+    module.otx_api_key = "test-otx-key"
+    module.vt_api_key = None
+    module.logger = logging.getLogger("test.threat-intel")
+    module.context = type("Context", (), {"vulnerabilities": []})()
+
+    outcome = module.run()
+
+    assert outcome["module_status"] == "completed"
+    assert outcome["reason_code"] == "no_cve_indicators"
