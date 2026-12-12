@@ -84,9 +84,12 @@ class ModernAttackSurfaceModule(ScannerModule):
     def _discover_script_urls(self):
         """Use crawler results first, with a bounded homepage fallback."""
         discovered = {
-            u for u in self.context.get_shared_data("urls_found", set())
+            u for u in (
+                set(self.context.get_shared_data("urls_found", set()) or set())
+                | set(self.context.get_shared_data("asset_references", set()) or set())
+            )
             if isinstance(u, str)
-            and urlparse(u).path.lower().endswith(".js")
+            and urlparse(u).path.lower().endswith((".js", ".mjs", ".cjs"))
             and self.context.is_in_scope(u)
         }
         if discovered:
