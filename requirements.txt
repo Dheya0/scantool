@@ -42,7 +42,6 @@ google-genai>=3.8.0,<4.0       # Maintained Gemini SDK for AI Recon and custom a
 # --- واجهة المستخدم / 2FA / التقارير ---
 pyotp>=2.9                     # TOTP للتحقق بخطوتين
 qrcode>=7.4                    # عرض سر الـ 2FA كـ QR
-pdfkit>=1.0                    # تصدير PDF (يتطلب wkhtmltopdf على النظام — اختياري)
 
 # --- البيئة والاختبارات ---
 python-dotenv>=1.0
