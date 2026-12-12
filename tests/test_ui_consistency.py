@@ -256,12 +256,12 @@ def test_every_executable_template_script_uses_flask_talisman_nonce():
     for template in templates:
         source = template.read_text(encoding="utf-8")
         assert "g.csp_nonce" not in source, template.name
-        for attributes in re.findall(r"<script\\b([^>]*)>", source, flags=re.IGNORECASE):
-            script_type = re.search(r"""\\btype\\s*=\\s*["']([^"']+)["']""", attributes, flags=re.IGNORECASE)
+        for attributes in re.findall(r"<script\b([^>]*)>", source, flags=re.IGNORECASE):
+            script_type = re.search(r"""\btype\s*=\s*["']([^"']+)["']""", attributes, flags=re.IGNORECASE)
             if script_type and script_type.group(1).casefold() in {"application/json", "application/ld+json", "importmap"}:
                 continue
             assert re.search(
-                r"""\\bnonce\\s*=\\s*["']{{\\s*csp_nonce\\(\\)\\s*}}["']""",
+                r"""\bnonce\s*=\s*["']{{\s*csp_nonce\(\)\s*}}["']""",
                 attributes,
                 flags=re.IGNORECASE,
             ), f"{template.name} contains an executable script without the per-request CSP nonce"
