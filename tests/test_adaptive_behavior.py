@@ -144,7 +144,8 @@ def test_adaptive_behavior_candidates_do_not_persist_raw_probe_values():
         0.05,
         0.34,
         {
-            "probe_value": probe_value,
+            "probe_value": AdaptiveBehaviorModule._safe_probe_label(probe_value),
+            "raw_value": probe_value,
             "probe_kind": "shape_preserving_substitution",
             "probe_status": 500,
             "probe_length": 24,
