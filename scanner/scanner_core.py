@@ -115,8 +115,8 @@ class _ScopedSession(requests.Session):
 
 POST_CRAWL_MODULE_ORDER = (
     "DeepDiscoveryModule",
-    "DirectoryBruteforceModule",
     "APIDiscoveryModule",
+    "DirectoryBruteforceModule",
     "UniversalApplicationSurfaceModule",
     "ParameterMiningModule",
 )
