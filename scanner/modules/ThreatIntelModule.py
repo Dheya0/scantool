@@ -68,7 +68,11 @@ class ThreatIntelModule(ScannerModule):
     def run(self):
         if not self.otx_api_key and not self.vt_api_key:
             self.logger.info("No Threat Intel API keys configured. Skipping module.")
-            return
+            return {
+                "module_status": "skipped",
+                "reason_code": "threat_intel_credentials_missing",
+                "reason": "Threat intelligence enrichment requires an operator-configured OTX_API_KEY or VIRUSTOTAL_API_KEY.",
+            }
 
         self.logger.info("Starting Threat Intelligence enrichment...")
 
@@ -79,7 +83,11 @@ class ThreatIntelModule(ScannerModule):
 
         if not unique_cves:
             self.logger.info("No CVEs found in current results to enrich.")
-            return
+            return {
+                "module_status": "completed",
+                "reason_code": "no_cve_indicators",
+                "reason": "No CVE identifiers were present in the findings; no external enrichment request was necessary.",
+            }
 
         threat_data_map = self._get_from_cache(unique_cves)
         cves_to_fetch = unique_cves - set(threat_data_map.keys())
