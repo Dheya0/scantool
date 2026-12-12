@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   {% block head_extra %}{% endblock %}
   <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=20261210-system1">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=20261211-ui1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=20261212-ui2">
 </head>
 <body {% block body_attrs %}class="app-body {% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-page{% else %}standard-app-page{% endif %}"{% endblock %}>
   <a class="skip-link" href="#main-content">تجاوز إلى المحتوى</a>
