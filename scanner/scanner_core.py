@@ -2842,8 +2842,56 @@ class EthicalSecurityScannerV7:
         module_execution_completeness = (
             "complete" if not module_execution_gaps else "partial"
         )
+
+        # Coverage is reconciled against actual detector-stage HTTP responses,
+        # not merely successful module lifecycle states. Discovery-only requests
+        # and requests blocked before reaching the target do not count as tests.
+        try:
+            from .coverage_intelligence import build_asset_coverage
+
+            application_graph = getattr(self, "_application_graph", None)
+            if not isinstance(application_graph, dict):
+                application_graph = {}
+            asset_coverage = build_asset_coverage(
+                application_graph,
+                self.results.get("request_test_observations", []),
+                {
+                    "module_states": states,
+                    "module_state_details": details,
+                    "module_execution_records": lifecycle,
+                    "scheduled_modules": scheduled,
+                },
+            )
+        except Exception as coverage_error:
+            self.logger.exception("Unable to build asset-level test coverage.")
+            asset_coverage = {
+                "version": 1,
+                "status": "unavailable",
+                "error_type": type(coverage_error).__name__,
+                "counts": {
+                    "graph_assets": 0, "testable_assets": 0,
+                    "tested_assets": 0, "partially_tested_assets": 0,
+                    "untested_assets": 0, "testable_input_fields": 0,
+                    "tested_input_fields": 0, "inventory_only_assets": 0,
+                },
+                "assets": [],
+                "module_gaps": [],
+            }
+        asset_coverage_completeness = str(asset_coverage.get("status") or "unavailable")
+        if asset_coverage_completeness not in {"complete", "not_assessed"}:
+            gaps.append({
+                "category": "asset_test_coverage",
+                "reason": "discovered_assets_not_fully_tested",
+                "reason_code": "asset_test_coverage_incomplete",
+                "detail": "Review scan_coverage.asset_coverage.assets for untested assets, input fields, authentication contexts, and module gaps.",
+                "counts": dict(asset_coverage.get("counts", {})),
+            })
+
         surface_coverage_completeness = (
-            "complete" if not protocol_gaps and not surface_route_gaps else "partial"
+            "complete"
+            if not protocol_gaps and not surface_route_gaps
+            and asset_coverage_completeness in {"complete", "not_assessed"}
+            else "partial"
         )
         overall_coverage_completeness = (
             "complete"
@@ -2882,6 +2930,12 @@ class EthicalSecurityScannerV7:
             "unstarted_modules": unstarted,
             "protocol_coverage_gaps": protocol_gaps,
             "surface_route_gaps": surface_route_gaps,
+            "asset_coverage": asset_coverage,
+            "asset_coverage_completeness": asset_coverage_completeness,
+            "request_test_observations": [
+                item for item in self.results.get("request_test_observations", [])
+                if isinstance(item, dict)
+            ][:5000],
             "coverage_gaps": gaps,
             "module_execution_completeness": module_execution_completeness,
             "surface_coverage_completeness": surface_coverage_completeness,
@@ -4033,7 +4087,13 @@ class EthicalSecurityScannerV7:
     def _initialize_results(self) -> dict:
         return {
             "scan_id": self.scan_id, "target": self.target_url,
-            "scan_time": datetime.now(timezone.utc).isoformat(), "vulnerabilities": [], "risk_score": 0,
+            "scan_time": datetime.now(timezone.utc).isoformat(),
+            "vulnerabilities": [],
+            "discovery_observations": [],
+            "candidate_findings": [],
+            "verified_findings": [],
+            "request_test_observations": [],
+            "risk_score": 0,
             "scan_stats": {
                 "start_time": time.time(),
                 "requests_made": 0,
