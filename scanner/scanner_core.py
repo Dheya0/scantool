@@ -1821,63 +1821,64 @@ class EthicalSecurityScannerV7:
         if not futures:
             return
 
-        phase_timeout = min(900.0, self.remaining_scan_seconds())
-        if phase_timeout <= 0:
-            self._check_resource_time_budget()
-            if self._fatal_error is None:
-                self._fatal_error = FuturesTimeoutError("Scan wall-clock budget exhausted.")
-            self._cancel_event.set()
-        else:
-            pending = set(futures)
-            phase_deadline = time.monotonic() + phase_timeout
-            try:
-                while pending:
-                    if self._check_if_aborted():
-                        self.logger.warning(
-                            "Cancellation or resource limit requested during phase %s.", phase_name
-                        )
-                        break
-
-                    remaining = phase_deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise FuturesTimeoutError("Module phase timeout expired.")
-
-                    completed, pending = wait(
-                        pending,
-                        timeout=min(0.25, remaining),
-                        return_when=FIRST_COMPLETED,
-                    )
-                    for future in completed:
-                        name = futures[future]
-                        try:
-                            future.result()
-                        except Exception as future_error:
-                            safe_error = redact_sensitive_text(future_error, max_length=500)
-                            self._module_failures.append({
-                                "module": name,
-                                "error": safe_error,
-                                "reason_code": "unhandled_future_exception",
-                            })
-                            self._record_runtime_error(f"future:{name}", future_error)
-                            self._record_module_state(
-                                name,
-                                "failed",
-                                f"Module future {name} failed outside its execution boundary.",
-                                reason_code="unhandled_future_exception",
-                            )
-            except FuturesTimeoutError as timeout_error:
-                if self.remaining_scan_seconds() <= 0:
-                    self._check_resource_time_budget()
+        try:
+            phase_timeout = min(900.0, self.remaining_scan_seconds())
+            if phase_timeout <= 0:
+                self._check_resource_time_budget()
                 if self._fatal_error is None:
-                    self._fatal_error = timeout_error
+                    self._fatal_error = FuturesTimeoutError("Scan wall-clock budget exhausted.")
                 self._cancel_event.set()
-                self.logger.error(
-                    "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
-                    phase_name,
-                )
-                for future in pending:
-                    future.cancel()
-                self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+            else:
+                pending = set(futures)
+                phase_deadline = time.monotonic() + phase_timeout
+                try:
+                    while pending:
+                        if self._check_if_aborted():
+                            self.logger.warning(
+                                "Cancellation or resource limit requested during phase %s.", phase_name
+                            )
+                            break
+
+                        remaining = phase_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise FuturesTimeoutError("Module phase timeout expired.")
+
+                        completed, pending = wait(
+                            pending,
+                            timeout=min(0.25, remaining),
+                            return_when=FIRST_COMPLETED,
+                        )
+                        for future in completed:
+                            name = futures[future]
+                            try:
+                                future.result()
+                            except Exception as future_error:
+                                safe_error = redact_sensitive_text(future_error, max_length=500)
+                                self._module_failures.append({
+                                    "module": name,
+                                    "error": safe_error,
+                                    "reason_code": "unhandled_future_exception",
+                                })
+                                self._record_runtime_error(f"future:{name}", future_error)
+                                self._record_module_state(
+                                    name,
+                                    "failed",
+                                    f"Module future {name} failed outside its execution boundary.",
+                                    reason_code="unhandled_future_exception",
+                                )
+                except FuturesTimeoutError as timeout_error:
+                    if self.remaining_scan_seconds() <= 0:
+                        self._check_resource_time_budget()
+                    if self._fatal_error is None:
+                        self._fatal_error = timeout_error
+                    self._cancel_event.set()
+                    self.logger.error(
+                        "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
+                        phase_name,
+                    )
+                    for future in pending:
+                        future.cancel()
+                    self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
 
         finally:
             if self._cancel_event.is_set():
