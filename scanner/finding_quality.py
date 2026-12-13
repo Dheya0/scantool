@@ -172,7 +172,40 @@ def _has_material_difference(evidence: dict) -> bool:
     if isinstance(difference, (int, float)):
         return difference != 0
     comparison = evidence.get("comparison")
-    return isinstance(comparison, dict) and comparison.get("different") is True
+    if isinstance(comparison, dict):
+        if comparison.get("different") is True:
+            return True
+        # The adaptive Boolean SQL verifier records a repeatable, constant-only
+        # true/false predicate split. Treat it as differential only when every
+        # required similarity and repeatability threshold is explicitly met.
+        required = (
+            comparison.get("baseline_to_true_similarity"),
+            comparison.get("baseline_to_false_similarity"),
+            comparison.get("true_to_false_similarity"),
+            comparison.get("true_branch_repeatability"),
+            comparison.get("false_branch_repeatability"),
+        )
+        try:
+            baseline_true, baseline_false, branch, repeat_true, repeat_false = (
+                float(value) for value in required
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if (
+            comparison.get("independent_predicate_pair") is True
+            and 0.0 <= baseline_true <= 1.0
+            and 0.0 <= baseline_false <= 1.0
+            and 0.0 <= branch <= 1.0
+            and 0.0 <= repeat_true <= 1.0
+            and 0.0 <= repeat_false <= 1.0
+            and baseline_true >= 0.90
+            and baseline_false <= 0.82
+            and branch <= 0.82
+            and repeat_true >= 0.94
+            and repeat_false >= 0.94
+        ):
+            return True
+    return False
 
 
 def _classify_one(evidence: dict) -> tuple[str, list[str]]:
