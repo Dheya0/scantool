@@ -705,3 +705,29 @@ def test_scheduler_rechecks_future_that_finishes_at_stop_grace_boundary(monkeypa
     assert engine._force_worker_exit is False
     assert engine._module_failures == []
 
+def test_late_finding_from_timed_out_module_is_discarded(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.vulnerability_lock = threading.Lock()
+    engine._module_states["StuckModule"] = "timed_out"
+
+    result = engine.add_vulnerability(
+        name="Late result",
+        severity="High",
+        description="This result arrived after the module stop deadline.",
+        cwe="CWE-79",
+        remediation="Not applicable to this lifecycle test.",
+        evidence={
+            "url": "https://app.example.test/search",
+            "parameter": "q",
+            "payload_sent": "test-marker",
+            "response_marker": "test-marker",
+            "reflected": True,
+        },
+        source_module="StuckModule",
+        source_stage="detection",
+    )
+
+    assert result is None
+    assert engine.results["vulnerabilities"] == []
+    assert engine.results["risk_score"] == 0
+
