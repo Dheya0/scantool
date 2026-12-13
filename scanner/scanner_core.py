@@ -311,10 +311,20 @@ class EthicalSecurityScannerV7:
         self._finalize_lock = threading.Lock()
         self._finalized = False
 
-    def _context_for_module(self, module_name: str):
-        """Return a module-scoped context while retaining legacy test adapters."""
+    def _context_for_module(self, module_name: str, origin_stage: str = "detection"):
+        """Return a module- and stage-scoped context with legacy adapter support."""
         factory = getattr(getattr(self, "context", None), "for_module", None)
-        return factory(module_name) if callable(factory) else self.context
+        if not callable(factory):
+            return self.context
+        try:
+            return factory(module_name, origin_stage=origin_stage)
+        except TypeError:
+            context = factory(module_name)
+            try:
+                context.origin_stage = origin_stage
+            except Exception:
+                pass
+            return context
 
     def add_browser_replay_form(self, form: dict) -> bool:
         """Store a bounded browser-derived request body in worker memory only."""
@@ -870,7 +880,9 @@ class EthicalSecurityScannerV7:
                     continue
                 if getattr(cls, "IS_PASSIVE", False):
                     if not any(isinstance(item, cls) for item in self.passive_instances):
-                        self.passive_instances.append(cls(self._context_for_module(name)))
+                        self.passive_instances.append(
+                            cls(self._context_for_module(name, origin_stage="discovery"))
+                        )
                     self._module_plan["passive_observers"].append({
                         "name": name, "source": "operator_selected",
                     })
@@ -887,7 +899,7 @@ class EthicalSecurityScannerV7:
                     isinstance(instance, fingerprint_cls) for instance in self.passive_instances
                 ):
                     self.passive_instances.append(
-                        fingerprint_cls(self._context_for_module("FingerprintModule"))
+                        fingerprint_cls(self._context_for_module("FingerprintModule", origin_stage="discovery"))
                     )
                     self._module_plan["passive_observers"].append({
                         "name": "FingerprintModule", "source": "automatic",
@@ -1064,7 +1076,7 @@ class EthicalSecurityScannerV7:
 
                     if phase_number == 3 and not self._check_if_aborted():
                         for post_module in post_crawl_modules:
-                            self._execute_module(post_module)
+                            self._execute_module(post_module, origin_stage="discovery")
 
                         # Produce a planning-time browser map after crawler observations
                         # are complete. This preview preserves replay-form captures for
@@ -1072,7 +1084,9 @@ class EthicalSecurityScannerV7:
                         workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
                         if workflow_cls is not None and "BrowserWorkflowAnalysisModule" in self._module_plan.get("scheduled_modules", []):
                             try:
-                                workflow_cls(self._context_for_module("BrowserWorkflowAnalysisModule")).run_preview()
+                                workflow_cls(self._context_for_module(
+                                    "BrowserWorkflowAnalysisModule", origin_stage="discovery"
+                                )).run_preview()
                                 self.context.set_shared_data("browser_workflow_preview_status", "completed")
                             except Exception as preview_error:
                                 self.context.set_shared_data("browser_workflow_preview_status", "failed")
@@ -1204,7 +1218,7 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to publish module state to Redis.")
 
-    def _execute_module(self, module_class):
+    def _execute_module(self, module_class, origin_stage: str = "detection"):
         name = module_class.__name__
         if self._check_if_aborted():
             self._record_module_state(name, "skipped", f"Module {name} skipped after cancellation.")
@@ -1212,7 +1226,7 @@ class EthicalSecurityScannerV7:
 
         self._record_module_state(name, "running", f"Module {name} started.")
         try:
-            module_context = self._context_for_module(name)
+            module_context = self._context_for_module(name, origin_stage=origin_stage)
             outcome = module_class(module_context).run()
             contract = normalize_module_outcome(outcome)
             marker = contract["module_status"]
@@ -1655,8 +1669,13 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to publish current scan phase.")
 
+        origin_stage = (
+            "discovery"
+            if phase_name in {"Recon", "Discovery", "Crawling"}
+            else "detection"
+        )
         futures = {
-            executor.submit(self._execute_module, cls): cls.__name__
+            executor.submit(self._execute_module, cls, origin_stage): cls.__name__
             for cls in module_classes
         }
 
@@ -2951,7 +2970,7 @@ class EthicalSecurityScannerV7:
 
     def add_vulnerability(
         self, name, severity, description, cwe, remediation, evidence,
-        cve=None, confidence=None, source_module=None,
+        cve=None, confidence=None, source_module=None, source_stage=None,
     ):
         """Publish one stable finding identity and merge independent engine observations.
 
@@ -2980,17 +2999,15 @@ class EthicalSecurityScannerV7:
             normalized_evidence = {"raw_evidence": normalized_evidence}
 
         source_value = str(source_module)[:96] if source_module else None
-        passive_names = {
-            type(module).__name__
-            for module in (getattr(self, "passive_instances", []) or [])
-            if module is not None
-        }
+        stage_value = str(source_stage or "detection").strip().casefold()
+        origin_stage = (
+            stage_value if stage_value in {"discovery", "detection"} else "detection"
+        )
         detection_origin = (
             "passive_discovery_observation"
-            if source_value and source_value in passive_names
+            if origin_stage == "discovery"
             else "detection_engine"
         )
-        origin_stage = "discovery" if detection_origin == "passive_discovery_observation" else "detection"
         identity = build_finding_identity(
             finding_name, cwe_value, normalized_evidence, source_value
         )
