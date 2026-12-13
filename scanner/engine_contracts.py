@@ -97,9 +97,10 @@ def _recompute_pipeline_status(pipeline: dict) -> str:
         str(pipeline.get("stages", {}).get(name, {}).get("status") or "pending")
         for name in PIPELINE_STAGES
     ]
-    if "failed" in statuses:
+    terminal_outcome = str(pipeline.get("terminal_outcome") or "").strip().lower()
+    if "failed" in statuses or terminal_outcome == "failed":
         aggregate = "failed"
-    elif "cancelled" in statuses:
+    elif "cancelled" in statuses or terminal_outcome == "cancelled":
         aggregate = "cancelled"
     elif "running" in statuses:
         aggregate = "running"
