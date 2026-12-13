@@ -275,6 +275,30 @@ def analyse_javascript(source: str, script_url: str, page_url: str, context):
     }
 
 
+def _context_shared_get(context, key: str, default=None):
+    getter = getattr(context, "get_shared_data", None)
+    if callable(getter):
+        return getter(key, default)
+    for attribute in ("shared_data", "shared"):
+        store = getattr(context, attribute, None)
+        if isinstance(store, dict):
+            return store.get(key, default)
+    return default
+
+
+def _context_shared_set(context, key: str, value):
+    setter = getattr(context, "set_shared_data", None)
+    if callable(setter):
+        setter(key, value)
+        return True
+    for attribute in ("shared_data", "shared"):
+        store = getattr(context, attribute, None)
+        if isinstance(store, dict):
+            store[key] = value
+            return True
+    return False
+
+
 def record_javascript_analysis(context, analysis: dict):
     """Merge one sanitized JS analysis into scan-wide shared intelligence."""
     if not isinstance(analysis, dict):
@@ -286,29 +310,21 @@ def record_javascript_analysis(context, analysis: dict):
         script_url = str(analysis.get("script_url") or "")
         page_url = str(analysis.get("page_url") or "")
         if script_url and page_url:
-            records = context.get_shared_data("page_script_relationships", [])
+            records = _context_shared_get(context, "page_script_relationships", [])
             if isinstance(records, list):
                 pair = {"page_url": page_url, "script_url": script_url}
                 if pair not in records:
                     records.append(pair)
-                context.set_shared_data("page_script_relationships", records)
+                _context_shared_set(context, "page_script_relationships", records)
     endpoints = analysis.get("endpoints", [])
     if isinstance(endpoints, list):
-        getter = getattr(context, "get_shared_data", None)
-        setter = getattr(context, "set_shared_data", None)
-        shared = getattr(context, "shared_data", None)
-        target_set = getter("js_endpoints") if callable(getter) else (
-            shared.get("js_endpoints") if isinstance(shared, dict) else None
-        )
+        target_set = _context_shared_get(context, "js_endpoints")
         if target_set is None:
             target_set = set()
         for item in endpoints[:MAX_JS_ENDPOINTS]:
             if isinstance(item, dict) and item.get("url"):
                 target_set.add(item["url"])
-        if callable(setter):
-            setter("js_endpoints", target_set)
-        elif isinstance(shared, dict):
-            shared["js_endpoints"] = target_set
+        _context_shared_set(context, "js_endpoints", target_set)
 
 
 def javascript_analysis_known(context, script_url: str) -> bool:
