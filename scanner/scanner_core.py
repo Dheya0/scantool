@@ -1763,7 +1763,21 @@ class EthicalSecurityScannerV7:
         return added
 
     def _run_parallel_phase(self, executor, module_classes, phase_name, progress):
-        if not module_classes or self._check_if_aborted():
+        """Submit a phase durably and account for every queued, running, or stopped module."""
+        if not module_classes:
+            return
+        if self._check_if_aborted():
+            for module_class in module_classes:
+                name = module_class.__name__
+                if self._module_states.get(name) not in {
+                    "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+                }:
+                    self._record_module_state(
+                        name,
+                        "skipped",
+                        f"Module {name} was not started because the scan had already stopped.",
+                        reason_code="scan_stopped_before_phase",
+                    )
             return
 
         self._update_progress(progress, f"Starting Phase: {phase_name}")
@@ -1778,64 +1792,143 @@ class EthicalSecurityScannerV7:
             if phase_name in {"Recon", "Discovery", "Crawling"}
             else "detection"
         )
-        futures = {
-            executor.submit(self._execute_module, cls, origin_stage): cls.__name__
-            for cls in module_classes
-        }
+        futures = {}
+        for module_class in module_classes:
+            name = module_class.__name__
+            if self._module_states.get(name) not in {"queued", "running"}:
+                self._record_module_state(
+                    name, "queued", f"Module {name} entered phase queue.", reason_code="phase_queued"
+                )
+            try:
+                futures[executor.submit(
+                    self._execute_module, module_class, origin_stage
+                )] = name
+            except Exception as submit_error:
+                safe_error = redact_sensitive_text(submit_error, max_length=500)
+                self._module_failures.append({
+                    "module": name,
+                    "error": safe_error,
+                    "reason_code": "scheduler_submit_failed",
+                })
+                self._record_runtime_error(f"scheduler:{name}", submit_error)
+                self._record_module_state(
+                    name,
+                    "failed",
+                    f"Module {name} could not be submitted to the worker pool: {type(submit_error).__name__}.",
+                    reason_code="scheduler_submit_failed",
+                )
 
-        try:
-            phase_timeout = min(900.0, self.remaining_scan_seconds())
-            if phase_timeout <= 0:
-                self._check_resource_time_budget()
-                raise FuturesTimeoutError("Scan wall-clock budget exhausted.")
+        if not futures:
+            return
+
+        phase_timeout = min(900.0, self.remaining_scan_seconds())
+        if phase_timeout <= 0:
+            self._check_resource_time_budget()
+            if self._fatal_error is None:
+                self._fatal_error = FuturesTimeoutError("Scan wall-clock budget exhausted.")
+            self._cancel_event.set()
+        else:
             pending = set(futures)
             phase_deadline = time.monotonic() + phase_timeout
-            while pending:
-                if self._check_if_aborted():
-                    self.logger.warning("Cancellation or resource limit requested during phase %s.", phase_name)
-                    break
+            try:
+                while pending:
+                    if self._check_if_aborted():
+                        self.logger.warning(
+                            "Cancellation or resource limit requested during phase %s.", phase_name
+                        )
+                        break
 
-                remaining = phase_deadline - time.monotonic()
-                if remaining <= 0:
-                    raise FuturesTimeoutError("Module phase timeout expired.")
+                    remaining = phase_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise FuturesTimeoutError("Module phase timeout expired.")
 
-                # Poll instead of blocking until the next completed future so
-                # user aborts and CPU/RSS watchdog signals are observed promptly.
-                completed, pending = wait(
-                    pending,
-                    timeout=min(0.25, remaining),
-                    return_when=FIRST_COMPLETED,
+                    completed, pending = wait(
+                        pending,
+                        timeout=min(0.25, remaining),
+                        return_when=FIRST_COMPLETED,
+                    )
+                    for future in completed:
+                        name = futures[future]
+                        try:
+                            future.result()
+                        except Exception as future_error:
+                            safe_error = redact_sensitive_text(future_error, max_length=500)
+                            self._module_failures.append({
+                                "module": name,
+                                "error": safe_error,
+                                "reason_code": "unhandled_future_exception",
+                            })
+                            self._record_runtime_error(f"future:{name}", future_error)
+                            self._record_module_state(
+                                name,
+                                "failed",
+                                f"Module future {name} failed outside its execution boundary.",
+                                reason_code="unhandled_future_exception",
+                            )
+            except FuturesTimeoutError as timeout_error:
+                if self.remaining_scan_seconds() <= 0:
+                    self._check_resource_time_budget()
+                if self._fatal_error is None:
+                    self._fatal_error = timeout_error
+                self._cancel_event.set()
+                self.logger.error(
+                    "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
+                    phase_name,
                 )
-                for future in completed:
-                    # _execute_module contains its own exception boundary.
-                    future.result()
-        except FuturesTimeoutError as exc:
-            if self.remaining_scan_seconds() <= 0:
-                self._check_resource_time_budget()
-            if self._fatal_error is None:
-                self._fatal_error = exc
-            self._cancel_event.set()
-            self.logger.error(
-                "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
-                phase_name,
-            )
-            for future in futures:
-                if not future.done():
+                for future in pending:
                     future.cancel()
-            self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+                self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+
         finally:
             if self._cancel_event.is_set():
                 for future in futures:
                     if not future.done():
                         future.cancel()
-            # Do not let the next phase begin until all running modules have stopped.
-            for future in futures:
+
+            # Do not let the next phase begin until every submitted task has settled.
+            for future, name in futures.items():
                 if future.cancelled():
+                    if self._module_states.get(name) not in {
+                        "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+                    }:
+                        self._record_module_state(
+                            name,
+                            "skipped",
+                            f"Module {name} was cancelled before a worker started it.",
+                            reason_code="scheduler_cancelled_before_start",
+                        )
                     continue
                 try:
                     future.result()
-                except Exception as exc:
-                    self.logger.error("Module future finalization failed: %s", exc)
+                except Exception as future_error:
+                    if self._module_states.get(name) not in {
+                        "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+                    }:
+                        safe_error = redact_sensitive_text(future_error, max_length=500)
+                        self._module_failures.append({
+                            "module": name,
+                            "error": safe_error,
+                            "reason_code": "future_finalization_failed",
+                        })
+                        self._record_runtime_error(f"future_finalization:{name}", future_error)
+                        self._record_module_state(
+                            name,
+                            "failed",
+                            f"Module {name} failed while the scheduler was joining its worker.",
+                            reason_code="future_finalization_failed",
+                        )
+                if self._module_states.get(name) in {"queued", "running"}:
+                    self._module_failures.append({
+                        "module": name,
+                        "error": "Worker completed without recording a terminal module state.",
+                        "reason_code": "missing_terminal_module_state",
+                    })
+                    self._record_module_state(
+                        name,
+                        "failed",
+                        f"Module {name} worker exited without a terminal state.",
+                        reason_code="missing_terminal_module_state",
+                    )
 
     def _is_in_scope(self, url: str) -> bool:
         """Return True only when host, scheme, port and resolved IP are approved."""
