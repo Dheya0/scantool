@@ -68,3 +68,52 @@ def test_evidence_verification_does_not_claim_an_active_retest():
     assert result["verification_mode"] == "offline_evidence_integrity"
     assert result["active_verification_performed"] is False
     assert result["cross_engine_corroborated"] is False
+
+
+
+def test_distinct_engine_names_without_independent_evidence_are_not_corroboration():
+    finding = {
+        "name": "Possible injection",
+        "severity": "High",
+        "evidence": {
+            "url": "https://app.example.test/search",
+            "parameter": "q",
+            "payload_sent": "probe",
+            "status_code": 200,
+        },
+        "source_modules": ["EngineA", "EngineB"],
+    }
+
+    result = verify_finding_evidence(finding)
+    assert result["source_engine_count"] == 2
+    assert result["independent_observation_count"] == 1
+    assert result["cross_engine_corroborated"] is False
+    assert result["corroboration_status"] == "unverified_multi_source_claim"
+
+
+def test_cross_engine_corroboration_requires_distinct_supported_observations():
+    finding = {
+        "name": "Reflected input",
+        "severity": "High",
+        "evidence": {
+            "url": "https://app.example.test/search",
+            "parameter": "q",
+            "payload_sent": "probe-one",
+            "response_marker": "marker-one",
+            "reflected": True,
+            "corroborating_observations": [{
+                "url": "https://app.example.test/search",
+                "parameter": "q",
+                "payload_sent": "probe-two",
+                "response_marker": "marker-two",
+                "reflected": True,
+            }],
+        },
+        "source_modules": ["EngineA", "EngineB"],
+    }
+
+    result = verify_finding_evidence(finding)
+    assert result["evidence_strength"] == "strong"
+    assert result["independent_observation_count"] == 2
+    assert result["cross_engine_corroborated"] is True
+    assert result["corroboration_status"] == "independent_multi_engine"
