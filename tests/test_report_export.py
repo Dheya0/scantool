@@ -131,6 +131,50 @@ def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
             },
             "module_states": {"SQLInjectionModule": "completed", "XSSModule": "failed"},
             "counts": {"scheduled": 2, "completed": 1, "failed": 1},
+            "asset_coverage_completeness": "partial",
+            "asset_coverage": {
+                "status": "partial",
+                "coverage_percent": 50.0,
+                "counts": {
+                    "graph_assets": 6, "testable_assets": 4, "tested_assets": 2,
+                    "partially_tested_assets": 0, "untested_assets": 2,
+                    "testable_input_fields": 3, "tested_input_fields": 1,
+                    "inventory_only_assets": 2,
+                },
+                "authentication_contexts_observed": [
+                    "attacker:unauthenticated",
+                    "victim:authentication_configured_unverified",
+                    "private-cookie-value",
+                ],
+                "by_asset_type": {
+                    "route": {"discovered": 2, "tested": 1, "untested": 1, "not_applicable": 0},
+                },
+                "module_gaps": [{
+                    "module": "XSSModule", "state": "failed",
+                    "reason_code": "module_import_failed",
+                    "reason": "https://example.test/private/path?token=never-export",
+                }],
+                "assets": [{
+                    "asset_key": "a" * 64,
+                    "asset_type": "route",
+                    "label": "/private/sensitive-route",
+                    "locator": "https://example.test/private/sensitive-route?token=never-export",
+                    "coverage_state": "not_tested",
+                    "testable": True,
+                    "test_count": 0,
+                    "reason_code": "no_matching_detection_request",
+                    "reason": "Contains private route path and session material.",
+                    "tested_methods": [],
+                    "tested_parameters": [],
+                    "authentication_contexts": ["attacker:unauthenticated"],
+                    "discovery_sources": ["crawler"],
+                    "relevant_module_gaps": [{
+                        "module": "XSSModule", "reason_code": "module_import_failed",
+                        "reason": "private details",
+                    }],
+                }],
+                "assets_omitted": 3,
+            },
             "coverage_gaps": [{
                 "category": "module_execution",
                 "reason": "module_failed",
@@ -138,11 +182,25 @@ def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
                 "detail": "https://example.test/private/path?token=not-exported",
             }],
         },
+        "finding_intelligence_summary": {
+            "discovery_observations": 1,
+            "candidate_findings": 2,
+            "verified_findings": 3,
+            "total_canonical_findings": 6,
+            "verified_semantics": "do-not-export-this-free-form-value",
+        },
         "vulnerabilities": [{
             "name": "Input Validation",
             "severity": "Medium",
             "cwe": "CWE-20",
             "source_modules": ["SQLInjectionModule", "XSSModule"],
+            "finding_state": "verified",
+            "verification_status": "evidence_supported",
+            "corroboration_confidence_adjustment": {
+                "base_confidence": 0.70, "bonus": 0.04,
+                "independent_source_count": 2, "applied": True,
+                "reason": "independent_engine_evidence",
+            },
             "correlation": {
                 "status": "linked",
                 "endpoint_type": "api_endpoint",
@@ -177,16 +235,32 @@ def test_safe_exports_include_engine_lineage_pipeline_and_sanitized_relations():
         "FingerprintModule", "SQLInjectionModule", "XSSModule"
     ]
     assert exported["scan_coverage"]["auto_enabled_modules"] == ["FingerprintModule"]
+    assert exported["scan_coverage"]["asset_coverage"]["status"] == "partial"
+    assert exported["scan_coverage"]["asset_coverage"]["counts"]["tested_input_fields"] == 1
+    assert exported["scan_coverage"]["asset_coverage"]["assets"][0]["coverage_state"] == "not_tested"
+    assert exported["scan_coverage"]["asset_coverage"]["assets"][0]["authentication_contexts"] == [
+        "attacker:unauthenticated"
+    ]
+    assert exported["finding_intelligence_summary"] == {
+        "discovery_observations": 1, "candidate_findings": 2,
+        "verified_findings": 3, "total_canonical_findings": 6,
+    }
     assert exported["scan_coverage"]["passive_observers"] == ["FingerprintModule"]
     assert exported["scan_coverage"]["module_registry"]["import_failures"] == [{
         "module": "BrokenEngine", "reason": "import_failed", "error_type": "ModuleNotFoundError"
     }]
     assert finding["source_modules"] == ["SQLInjectionModule", "XSSModule"]
+    assert finding["finding_state"] == "verified"
+    assert finding["corroboration_confidence_adjustment"]["bonus"] == 0.04
     assert finding["correlation"]["status"] == "linked"
     assert finding["correlation"]["relationship_types"] == ["accepts_input", "contains_input"]
     assert "endpoint_locator" not in finding["correlation"]
     assert finding["verification"]["active_verification_performed"] is False
-    for secret in ("private/path", "secret-private-asset-key", "token=not-exported", "?secret=private", "private/secret", "never-export"):
+    for secret in (
+        "private/path", "secret-private-asset-key", "token=not-exported",
+        "?secret=private", "private/secret", "never-export",
+        "sensitive-route", "private-cookie-value", "do-not-export-this-free-form-value",
+    ):
         assert secret not in encoded
 
 
