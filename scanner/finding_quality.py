@@ -256,6 +256,10 @@ def assess_evidence(evidence: dict) -> dict:
     )
     best_class, signals = classified[best_index]
     metadata = _EVIDENCE_CLASSES[best_class]
+    supporting_observation_count = sum(
+        1 for evidence_class, _signals in classified
+        if _EVIDENCE_CLASSES[evidence_class]["strength"] in {"strong", "moderate"}
+    )
     location_present = any(_present(item, _LOCATION_KEYS) for item in observations)
     payload_present = any(_present(item, _PAYLOAD_KEYS) for item in observations)
     response_present = any(
@@ -290,7 +294,8 @@ def assess_evidence(evidence: dict) -> dict:
         "signals": signals[:12],
         "missing": missing,
         "observation_count": len(observations),
-        "corroborated": len(observations) > 1,
+        "supporting_observation_count": supporting_observation_count,
+        "corroborated": supporting_observation_count > 1,
     }
 
 
