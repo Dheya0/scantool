@@ -326,7 +326,7 @@ def reconcile_scan_state(scan) -> bool:
                             stats.get("end_time") or __import__("time").time()
                         ),
                     }
-                    if reported_status == "completed":
+                    if reported_status in {"completed", "partial", "error", "aborted"}:
                         update["progress"] = 100
                     connection.hset(f"scan:{scan.id}", mapping=update)
                     connection.rpush(
@@ -366,6 +366,21 @@ def reconcile_scan_state(scan) -> bool:
     stats = results.get("scan_stats")
     if not isinstance(stats, dict):
         stats = {}
+    try:
+        from .engine_contracts import finalize_pipeline
+        pipeline = finalize_pipeline(
+            results,
+            "failed",
+            reason_code=recovery_reason_code,
+            reason=recovery_reason,
+        )
+        # A dead worker can leave every stage pending; the scan-level failure is
+        # still authoritative even when no individual stage reached "failed".
+        pipeline["status"] = "failed"
+    except Exception:
+        # The report remains recoverable even if old/malformed pipeline metadata exists.
+        pass
+
     stats["status"] = "error"
     stats["terminal_outcome"] = "failed"
     stats["recovery_reason_code"] = recovery_reason_code
