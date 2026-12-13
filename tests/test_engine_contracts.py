@@ -110,11 +110,16 @@ def test_cross_engine_corroboration_requires_distinct_supported_observations():
             }],
         },
         "source_modules": ["EngineA", "EngineB"],
+        "evidence_refs": [
+            {"source_module": "EngineA", "fingerprint": "a" * 64},
+            {"source_module": "EngineB", "fingerprint": "b" * 64},
+        ],
     }
 
     result = verify_finding_evidence(finding)
     assert result["evidence_strength"] == "strong"
     assert result["independent_observation_count"] == 2
+    assert result["independent_engine_proof_count"] == 2
     assert result["cross_engine_corroborated"] is True
     assert result["corroboration_status"] == "independent_multi_engine"
 
@@ -133,6 +138,10 @@ def test_empty_secondary_observation_does_not_count_as_independent_proof():
             "corroborating_observations": [{}],
         },
         "source_modules": ["EngineA", "EngineB"],
+        "evidence_refs": [
+            {"source_module": "EngineA", "fingerprint": "a" * 64},
+            {"source_module": "EngineB", "fingerprint": "b" * 64},
+        ],
     }
 
     result = verify_finding_evidence(finding)
