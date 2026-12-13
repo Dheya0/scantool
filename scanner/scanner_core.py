@@ -9,7 +9,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin, urlparse, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlparse, urlsplit
 
 import requests
 import urllib3
@@ -171,6 +171,25 @@ class EthicalSecurityScannerV7:
             self.logger.warning("Unsupported assessment mode '%s'; using adaptive.", requested_mode)
             requested_mode = "adaptive"
         self.options["assessment_mode"] = requested_mode or "adaptive"
+        explicit_auth_state = str(
+            self.options.get("authentication_context") or ""
+        ).strip().casefold()
+        allowed_auth_states = {
+            "authenticated", "unauthenticated", "unknown",
+            "authentication_configured_unverified",
+            "authentication_attempted_unverified",
+        }
+        if explicit_auth_state in allowed_auth_states:
+            self._authentication_context_state = explicit_auth_state
+        elif self.options.get("authenticated") is True:
+            self._authentication_context_state = "authenticated"
+        elif any(self.options.get(key) for key in (
+            "username_value", "username_value_2", "cookies",
+            "victim_cookies", "authentication_headers",
+        )):
+            self._authentication_context_state = "authentication_configured_unverified"
+        else:
+            self._authentication_context_state = "unauthenticated"
         self.options['project_root'] = os.path.dirname(SCANNER_DIR)
 
         # Per-scan resource budget. Requested values may lower these limits,
@@ -277,6 +296,12 @@ class EthicalSecurityScannerV7:
 
         # سياق الفحص والمراقبين
         self.context = ScanContext(self)
+        self.context.set_shared_data("authentication_contexts", [{
+            "name": "primary",
+            "state": self._authentication_context_state,
+            "source": "scan_configuration",
+            "explicitly_confirmed": self._authentication_context_state == "authenticated",
+        }])
         if self.options.get("critical_route_test"):
             critical_inputs = self.options.get("critical_route_inputs", [])
             if isinstance(critical_inputs, list):
@@ -2405,9 +2430,134 @@ class EthicalSecurityScannerV7:
 
         return None
 
+    @staticmethod
+    def _request_input_names(url: str, kwargs: dict) -> list[dict]:
+        """Extract parameter names only; never retain submitted values or bodies."""
+        sensitive = re.compile(
+            r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|"
+            r"api[_-]?key|private[_-]?key|csrf|xsrf|otp|totp|email|phone|address|ssn|signature)"
+        )
+        found = {}
+        try:
+            for name, _value in parse_qsl(urlsplit(str(url or "")).query, keep_blank_values=True, max_num_fields=120):
+                name = str(name or "").strip()[:100]
+                if name and not sensitive.search(name):
+                    found[(name.casefold(), "query")] = {"name": name, "location": "query"}
+        except (TypeError, ValueError):
+            pass
+
+        for key, location in (("params", "query"), ("data", "body"), ("json", "body")):
+            value = kwargs.get(key)
+            if not isinstance(value, dict):
+                if key == "params" and isinstance(value, (list, tuple)):
+                    pairs = value[:120]
+                else:
+                    continue
+            else:
+                pairs = [(name, child) for name, child in list(value.items())[:120]]
+            for name, child in pairs:
+                name = str(name or "").strip()[:100]
+                if not name or sensitive.search(name):
+                    continue
+                found[(name.casefold(), location)] = {"name": name, "location": location}
+                if key == "json" and isinstance(child, dict):
+                    for nested_name in list(child.keys())[:40]:
+                        nested_name = str(nested_name or "").strip()[:100]
+                        if nested_name and not sensitive.search(nested_name):
+                            qualified = f"{name}.{nested_name}"[:100]
+                            found[(qualified.casefold(), "body")] = {
+                                "name": qualified, "location": "body"
+                            }
+        return [found[key] for key in sorted(found)][:80]
+
+    def _record_asset_request_observation(
+        self,
+        method: str,
+        url: str,
+        module_name: str,
+        origin_stage: str,
+        input_names: list[dict],
+        outcome: str,
+        response=None,
+        probe_kind=None,
+    ) -> None:
+        """Persist a bounded, value-free request observation for asset coverage."""
+        try:
+            from .site_intelligence import sanitise_url
+
+            safe = sanitise_url(
+                str(url or ""),
+                self.target_url,
+                getattr(self, "allowed_hosts", set()) or set(),
+                set(getattr(getattr(self, "network_policy", None), "allowed_http_ports", (80, 443)) or (80, 443)),
+            )
+            locator = str((safe or {}).get("locator") or "")
+            if not locator:
+                return
+            stage = str(origin_stage or "detection").strip().casefold()
+            if stage not in {"discovery", "detection"}:
+                stage = "detection"
+            status_code = getattr(response, "status_code", None) if response is not None else None
+            if isinstance(status_code, bool) or not isinstance(status_code, int) or not 100 <= status_code <= 599:
+                status_code = None
+            record = {
+                "asset_locator": locator[:2048],
+                "method": str(method or "GET").upper()[:12],
+                "module": str(module_name or "orchestration")[:96],
+                "stage": stage,
+                "authentication_context": str(
+                    getattr(self, "_authentication_context_state", "unknown")
+                )[:48],
+                "input_names": [
+                    {"name": str(item.get("name", ""))[:100], "location": str(item.get("location", "unknown"))[:24]}
+                    for item in (input_names or [])[:80]
+                    if isinstance(item, dict) and item.get("name")
+                ],
+                "outcome": str(outcome or "unknown")[:40],
+                "status_code": status_code,
+                "probe_kind": str(probe_kind)[:48] if probe_kind else None,
+                "observed_at": datetime.now(timezone.utc).isoformat(),
+                "attempt_count": 1,
+            }
+            if stage == "detection" and not record["module"]:
+                return
+            material = {
+                key: record.get(key) for key in (
+                    "asset_locator", "method", "module", "stage",
+                    "authentication_context", "input_names", "probe_kind",
+                )
+            }
+            fingerprint = hashlib.sha256(
+                json.dumps(material, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+            record["observation_id"] = fingerprint[:24]
+            with self.vulnerability_lock:
+                observations = self.results.setdefault("request_test_observations", [])
+                if not isinstance(observations, list):
+                    observations = []
+                    self.results["request_test_observations"] = observations
+                existing = next((
+                    item for item in observations
+                    if isinstance(item, dict) and item.get("observation_id") == record["observation_id"]
+                ), None)
+                if existing is not None:
+                    existing["attempt_count"] = min(10000, int(existing.get("attempt_count", 1) or 1) + 1)
+                    existing["last_observed_at"] = record["observed_at"]
+                    existing["outcome"] = record["outcome"]
+                    existing["status_code"] = status_code
+                else:
+                    observations.append(record)
+                if len(observations) > 5000:
+                    del observations[:-5000]
+        except Exception:
+            self.logger.debug("Unable to record a sanitized asset request observation.", exc_info=True)
+
     def make_scoped_session_request(self, session: requests.Session, method: str,
                                     url: str, **kwargs) -> Optional[requests.Response]:
         """Run an isolated-auth request through scan accounting and the pinned adapter."""
+        module_name = str(kwargs.pop("_scanner_module_name", "") or "scoped-session")[:96]
+        origin_stage = str(kwargs.pop("_scanner_origin_stage", "detection") or "detection")[:24]
+        input_names = self._request_input_names(url, kwargs)
         assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
         assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
         assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
@@ -2421,8 +2571,10 @@ class EthicalSecurityScannerV7:
             assessment_oast_host=assessment_oast_host,
             assessment_read_only_explicit=assessment_read_only_explicit,
         ):
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "policy_blocked", probe_kind=assessment_probe_kind)
             return None
         if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "aborted_or_budget", probe_kind=assessment_probe_kind)
             return None
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
@@ -2442,8 +2594,14 @@ class EthicalSecurityScannerV7:
             )
             if response is not None:
                 self._observe_response(response)
+            self._record_asset_request_observation(
+                method, url, module_name, origin_stage, input_names,
+                "response_received" if response is not None else "request_failed",
+                response=response, probe_kind=assessment_probe_kind,
+            )
             return response
         except ScopeViolation as exc:
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "scope_blocked", probe_kind=assessment_probe_kind)
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
             if redis_client:
@@ -2454,6 +2612,7 @@ class EthicalSecurityScannerV7:
             self.logger.warning("Blocked scoped-session request: %s", exc)
             return None
         except requests.RequestException as exc:
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "request_failed", probe_kind=assessment_probe_kind)
             self._record_runtime_error("scoped_http_request", exc)
             self.logger.debug("Scoped-session request failed: %s", exc)
             return None
@@ -2470,6 +2629,9 @@ class EthicalSecurityScannerV7:
 
     def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """Central target request path with DNS-pinned transport and scan accounting."""
+        module_name = str(kwargs.pop("_scanner_module_name", "") or "orchestration")[:96]
+        origin_stage = str(kwargs.pop("_scanner_origin_stage", "detection") or "detection")[:24]
+        input_names = self._request_input_names(url, kwargs)
         observe_passive = bool(kwargs.pop("observe_passive", True))
         assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
         assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
@@ -2484,8 +2646,10 @@ class EthicalSecurityScannerV7:
             assessment_oast_host=assessment_oast_host,
             assessment_read_only_explicit=assessment_read_only_explicit,
         ):
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "policy_blocked", probe_kind=assessment_probe_kind)
             return None
         if self._check_if_aborted() or not self.consume_network_operation("http"):
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "aborted_or_budget", probe_kind=assessment_probe_kind)
             return None
 
         with self.vulnerability_lock:
@@ -2508,8 +2672,14 @@ class EthicalSecurityScannerV7:
             )
             if observe_passive and response is not None:
                 self._observe_response(response)
+            self._record_asset_request_observation(
+                method, url, module_name, origin_stage, input_names,
+                "response_received" if response is not None else "request_failed",
+                response=response, probe_kind=assessment_probe_kind,
+            )
             return response
         except ScopeViolation as exc:
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "scope_blocked", probe_kind=assessment_probe_kind)
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
             if redis_client:
@@ -2522,6 +2692,7 @@ class EthicalSecurityScannerV7:
             self.logger.warning("Blocked out-of-scope request to %s: %s", safe_location, exc)
             return None
         except requests.RequestException as exc:
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "request_failed", probe_kind=assessment_probe_kind)
             self._record_runtime_error("http_request", exc)
             parsed = urlparse(str(url or ""))
             self.logger.debug(
@@ -3822,6 +3993,14 @@ class EthicalSecurityScannerV7:
             cookies = self._execute_selenium_login(u1, p1)
             if cookies:
                 self.options['cookies'] = cookies
+                if self._authentication_context_state != "authenticated":
+                    self._authentication_context_state = "authentication_attempted_unverified"
+                    self.context.set_shared_data("authentication_contexts", [{
+                        "name": "primary",
+                        "state": self._authentication_context_state,
+                        "source": "automated_login",
+                        "explicitly_confirmed": False,
+                    }])
                 for c in cookies: self.session.cookies.set(c['name'], c['value'], domain=c.get('domain'))
 
         u2, p2 = self.options.get('username_value_2'), self.options.get('password_value_2')
