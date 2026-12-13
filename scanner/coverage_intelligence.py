@@ -35,6 +35,15 @@ def _safe_text(value: Any, limit: int = 160) -> str:
     return str(value).strip()[:limit]
 
 
+def _bounded_count(value: Any, default: int = 0) -> int:
+    try:
+        if isinstance(value, bool):
+            return default
+        return max(0, min(10000, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _normalise_names(values: Any) -> list[dict]:
     result = []
     seen = set()
@@ -128,6 +137,9 @@ def build_asset_coverage(
             "input_names": _normalise_names(record.get("input_names", [])),
             "probe_kind": _safe_text(record.get("probe_kind"), 48) or None,
             "observed_at": _safe_text(record.get("observed_at"), 40) or None,
+            "attempt_count": _bounded_count(record.get("attempt_count"), 1),
+            "successful_attempt_count": _bounded_count(record.get("successful_attempt_count"), 0),
+            "failed_attempt_count": _bounded_count(record.get("failed_attempt_count"), 0),
         }
         if safe_record["stage"] == "detection":
             if safe_record["module"].casefold() in {
@@ -138,12 +150,7 @@ def build_asset_coverage(
             # A response, including a controlled 4xx/5xx response, proves that
             # the target received the test request. A local block or transport
             # failure is recorded as an attempt, never as completed coverage.
-            try:
-                successful_attempts = max(
-                    0, min(10000, int(record.get("successful_attempt_count", 0) or 0))
-                )
-            except (TypeError, ValueError, OverflowError):
-                successful_attempts = 0
+            successful_attempts = safe_record["successful_attempt_count"]
             if (
                 successful_attempts > 0
                 or (
@@ -359,18 +366,8 @@ def build_asset_coverage(
             "test_observations": unique_tests[:_MAX_TESTS_PER_ASSET],
             "discovery_request_count": len(discovery_observations),
             "failed_or_blocked_attempt_count": sum(
-                max(
-                    0,
-                    min(
-                        10000,
-                        int(item.get("failed_attempt_count", 0) or (
-                            item.get("attempt_count", 1) or 1
-                        )),
-                    ),
-                )
+                item["failed_attempt_count"]
                 for item in attempted_observations
-                if item["outcome"] != "response_received"
-                or int(item.get("failed_attempt_count", 0) or 0) > 0
             ),
             "relevant_module_gaps": module_gaps[:_MAX_MODULE_GAPS] if state != "tested" else [],
         })
