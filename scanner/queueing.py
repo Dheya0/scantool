@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -286,7 +287,7 @@ def reconcile_scan_state(scan) -> bool:
             str(job_result.get("status", "")).strip().lower()
             if isinstance(job_result, dict) else ""
         )
-        if reported_status in {"completed", "error", "aborted"}:
+        if reported_status in {"completed", "partial", "error", "aborted"}:
             try:
                 results = json.loads(scan.results or "{}")
                 if not isinstance(results, dict):
@@ -301,6 +302,12 @@ def reconcile_scan_state(scan) -> bool:
             if has_persisted_report:
                 stats = results["scan_stats"]
                 stats["status"] = reported_status
+                stats["terminal_outcome"] = {
+                    "completed": "completed",
+                    "partial": "partial",
+                    "error": "failed",
+                    "aborted": "cancelled",
+                }[reported_status]
                 stats.pop("recovery_reason", None)
                 scan.status = reported_status
                 scan.results = json.dumps(results, ensure_ascii=False)
@@ -366,7 +373,7 @@ def reconcile_scan_state(scan) -> bool:
     stats["termination"] = {
         "reason_code": recovery_reason_code,
         "reason": recovery_reason,
-        "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     results["scan_stats"] = stats
     scan.results = json.dumps(results, ensure_ascii=False)
