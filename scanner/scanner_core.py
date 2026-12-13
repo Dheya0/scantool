@@ -2937,6 +2937,16 @@ class EthicalSecurityScannerV7:
             normalized_evidence = {"raw_evidence": normalized_evidence}
 
         source_value = str(source_module)[:96] if source_module else None
+        passive_names = {
+            type(module).__name__
+            for module in (getattr(self, "passive_instances", []) or [])
+            if module is not None
+        }
+        detection_origin = (
+            "passive_discovery_observation"
+            if source_value and source_value in passive_names
+            else "detection_engine"
+        )
         identity = build_finding_identity(
             finding_name, cwe_value, normalized_evidence, source_value
         )
@@ -3090,6 +3100,22 @@ class EthicalSecurityScannerV7:
                 ):
                     evidence_refs.append(evidence_ref)
                 existing["evidence_refs"] = evidence_refs[-20:]
+                origins = existing.get("observation_origins", [])
+                if not isinstance(origins, list):
+                    origins = []
+                origin_record = {
+                    "module": source_value or "unknown-engine",
+                    "origin": detection_origin,
+                }
+                if origin_record not in origins:
+                    origins.append(origin_record)
+                existing["observation_origins"] = origins[-20:]
+                existing["detection_origin"] = (
+                    "mixed_observation_and_detection"
+                    if {item.get("origin") for item in origins if isinstance(item, dict)}
+                    == {"passive_discovery_observation", "detection_engine"}
+                    else detection_origin
+                )
                 existing["last_observed_at"] = observed_at
                 return
 
@@ -3139,6 +3165,11 @@ class EthicalSecurityScannerV7:
                 "last_observed_at": detected_at,
                 "source_module": source_value,
                 "source_modules": [source_value] if source_value else [],
+                "detection_origin": detection_origin,
+                "observation_origins": ([{
+                    "module": source_value,
+                    "origin": detection_origin,
+                }] if source_value else []),
             })
             self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
 
