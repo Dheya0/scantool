@@ -87,7 +87,9 @@ class AdaptiveBehaviorModule(ScannerModule):
         summary["adaptive_tasks_supported"] = len(task_ledger)
         summary["adaptive_tasks_matched"] = sum(1 for item in task_ledger.values() if item["matched_points"] > 0)
         summary["adaptive_tasks_queued"] = sum(1 for item in task_ledger.values() if item["selected_points"] > 0)
-        summary["adaptive_tasks_deferred"] = int((plan.get("summary", {}) or {}).get("deferred_known_clean", 0)) if isinstance(plan, dict) else 0
+        summary["adaptive_tasks_deferred"] = int(
+            plan_metrics.get("adaptive_plan_deferred_tasks", 0) or 0
+        )
         summary["deferred_points_skipped"] = int(plan_metrics.get("deferred_points_skipped", 0))
         request_count = 0
         reasoning_traces = []
