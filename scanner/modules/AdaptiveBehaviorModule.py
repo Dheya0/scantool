@@ -675,12 +675,20 @@ class AdaptiveBehaviorModule(ScannerModule):
             ))
             memory = task.get("memory", {})
             memory = memory if isinstance(memory, dict) else {}
+            reuse_prior_history = (
+                memory.get("same_target_fingerprint") is True
+                and memory.get("same_evidence_fingerprint") is True
+                and not (
+                    memory.get("previous_state") == "assessed_no_anomaly"
+                    and memory.get("due", True) is True
+                )
+            )
             previous_tested = memory.get("tested_point_fingerprints", [])
             previous_tested = sorted(set(
                 str(value)[:64]
                 for value in previous_tested
                 if isinstance(value, str) and len(value) == 64
-            ))[:max_tracked_points]
+            ))[:max_tracked_points] if isinstance(previous_tested, list) and reuse_prior_history else []
             initial_state = (
                 "queued" if selected_fingerprints
                 else "matched_not_selected" if matching
