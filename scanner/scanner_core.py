@@ -297,12 +297,22 @@ class EthicalSecurityScannerV7:
 
         # سياق الفحص والمراقبين
         self.context = ScanContext(self)
-        self.context.set_shared_data("authentication_contexts", [{
+        authentication_contexts = [{
             "name": "primary",
             "state": self._authentication_context_state,
             "source": "scan_configuration",
             "explicitly_confirmed": self._authentication_context_state == "authenticated",
-        }])
+        }]
+        if any(self.options.get(key) for key in (
+            "username_value_2", "password_value_2", "victim_cookies",
+        )):
+            authentication_contexts.append({
+                "name": "secondary",
+                "state": "authentication_configured_unverified",
+                "source": "secondary_identity_configuration",
+                "explicitly_confirmed": False,
+            })
+        self.context.set_shared_data("authentication_contexts", authentication_contexts)
         if self.options.get("critical_route_test"):
             critical_inputs = self.options.get("critical_route_inputs", [])
             if isinstance(critical_inputs, list):
@@ -4121,6 +4131,27 @@ class EthicalSecurityScannerV7:
                     self.logger.exception("Unable to stop the scoped browser proxy cleanly.")
                 self._browser_proxy = None
 
+    def _set_authentication_context_record(
+        self, name: str, state: str, source: str, explicitly_confirmed: bool = False,
+    ) -> None:
+        """Update safe authentication metadata without retaining session material."""
+        allowed_states = {
+            "authenticated", "unauthenticated", "unknown",
+            "authentication_configured_unverified",
+            "authentication_attempted_unverified",
+        }
+        safe_state = state if state in allowed_states else "unknown"
+        records = self.context.get_shared_data("authentication_contexts", [])
+        records = [item for item in records if isinstance(item, dict)] if isinstance(records, list) else []
+        records = [item for item in records if item.get("name") != name]
+        records.append({
+            "name": name if name in {"primary", "secondary"} else "primary",
+            "state": safe_state,
+            "source": str(source or "scan_configuration")[:48],
+            "explicitly_confirmed": bool(explicitly_confirmed and safe_state == "authenticated"),
+        })
+        self.context.set_shared_data("authentication_contexts", records[:12])
+
     def _perform_automated_logins(self):
         """تسجيل الدخول للمستخدم والضحية لتفعيل فحص IDOR."""
         u1, p1 = self.options.get('username_value'), self.options.get('password_value')
@@ -4130,17 +4161,21 @@ class EthicalSecurityScannerV7:
                 self.options['cookies'] = cookies
                 if self._authentication_context_state != "authenticated":
                     self._authentication_context_state = "authentication_attempted_unverified"
-                    self.context.set_shared_data("authentication_contexts", [{
-                        "name": "primary",
-                        "state": self._authentication_context_state,
-                        "source": "automated_login",
-                        "explicitly_confirmed": False,
-                    }])
+                    self._set_authentication_context_record(
+                        "primary", self._authentication_context_state,
+                        "automated_login",
+                    )
                 for c in cookies: self.session.cookies.set(c['name'], c['value'], domain=c.get('domain'))
 
         u2, p2 = self.options.get('username_value_2'), self.options.get('password_value_2')
         if u2 and p2:
-            self.options['victim_cookies'] = self._execute_selenium_login(u2, p2)
+            victim_cookies = self._execute_selenium_login(u2, p2)
+            self.options['victim_cookies'] = victim_cookies
+            self._set_authentication_context_record(
+                "secondary",
+                "authentication_attempted_unverified",
+                "secondary_automated_login",
+            )
 
     def _execute_selenium_login(self, username, password) -> List[Dict]:
         """دالة تسجيل دخول احترافية عبر Selenium."""
