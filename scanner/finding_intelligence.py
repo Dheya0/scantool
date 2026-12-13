@@ -253,11 +253,76 @@ def same_finding_identity(left: dict, right: dict) -> bool:
     return bool(left_key and right_key and left_key == right_key)
 
 
+def build_response_reference(evidence: object) -> dict | None:
+    """Create a response pointer from safe metadata and hashes, never response bodies."""
+    if not isinstance(evidence, dict):
+        return None
+
+    material = {}
+    status_value = next((
+        evidence.get(key) for key in ("response_status", "status_code", "http_status")
+        if evidence.get(key) is not None
+    ), None)
+    try:
+        status_code = int(status_value) if status_value is not None else None
+    except (TypeError, ValueError, OverflowError):
+        status_code = None
+    if status_code is not None and 100 <= status_code <= 599:
+        material["status_code"] = status_code
+    else:
+        status_code = None
+
+    content_type = str(
+        evidence.get("response_content_type")
+        or evidence.get("content_type")
+        or ""
+    ).strip().casefold()[:128]
+    if content_type:
+        material["content_type"] = content_type
+
+    for key in ("response_hash", "body_hash", "response_fingerprint"):
+        value = evidence.get(key)
+        if isinstance(value, str) and value.strip():
+            material[key] = value.strip()[:128]
+            break
+
+    header_name = str(evidence.get("header_name") or "").strip().casefold()[:128]
+    if header_name:
+        material["header_name"] = header_name
+        # Header values can contain secrets; retain only their digest.
+        header_value = evidence.get("header_value")
+        if isinstance(header_value, (str, int, float, bool)):
+            material["header_value_digest"] = _digest(header_value)
+
+    marker_type = str(
+        evidence.get("response_marker_type") or evidence.get("error_signature_type") or ""
+    ).strip().casefold()[:96]
+    if marker_type:
+        material["marker_type"] = marker_type
+
+    if not material:
+        return None
+
+    fingerprint = _digest(material)
+    return {
+        "id": "RSP-" + fingerprint[:24],
+        "fingerprint": fingerprint,
+        "status_code": status_code,
+        "content_type": content_type or None,
+    }
+
+
 def build_evidence_reference(
     finding_id: str,
     source_module: object,
     evidence_fingerprint: str,
     observed_at: str,
+    *,
+    source_stage: object = None,
+    request_reference: object = None,
+    response_reference: object = None,
+    asset_locator: object = None,
+    location: object = None,
 ) -> dict:
     """Return a stable pointer to one observation without embedding its content."""
     source = str(source_module or "unknown-engine")[:96]
@@ -268,9 +333,27 @@ def build_evidence_reference(
         "evidence_fingerprint": fingerprint,
         "observed_at": str(observed_at or "")[:40],
     })[:24]
+    response_id = (
+        str(response_reference.get("id") or "")[:40]
+        if isinstance(response_reference, dict) else ""
+    )
+    safe_location = location if isinstance(location, dict) else {}
     return {
         "id": reference_id,
         "source_module": source,
+        "source_stage": str(source_stage or "")[:32] or None,
         "fingerprint": fingerprint,
         "observed_at": str(observed_at or "")[:40],
+        "request_reference": str(request_reference or "")[:40] or None,
+        "response_reference": response_id or None,
+        "asset_locator": canonicalize_locator(asset_locator) if asset_locator else "",
+        "location": {
+            key: value
+            for key, value in safe_location.items()
+            if key in {
+                "endpoint_locator", "source_locator", "method",
+                "parameter", "input_location", "code_reference",
+                "line", "dom_path",
+            }
+        },
     }
