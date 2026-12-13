@@ -187,13 +187,25 @@ def _evidence_fingerprint(evidence: dict) -> str:
             continue
         value = evidence.get(key)
         if isinstance(value, (str, int, float, bool)) and value is not None:
-            # Marker/secret values are represented only by their length and type.
-            if key in {"source", "sink", "code_reference", "header_name", "key_type"}:
-                shape[key] = str(value)[:120]
-            elif key in {"response_hash", "body_hash"}:
+            if key in {"response_hash", "body_hash"}:
                 shape[key] = str(value)[:128]
+            elif key in {
+                "source", "sink", "code_reference", "header_name", "key_type"
+            }:
+                shape[key] = str(value)[:120]
             else:
-                shape[key] = type(value).__name__
+                shape[key] = _digest(value)
+    # Fingerprints must distinguish actual independent proof samples without
+    # retaining payloads, response markers, or potentially sensitive snippets.
+    for key in (
+        "payload_sent", "injected_value", "probe_value", "test_payload",
+        "response_marker", "reflection_marker", "error_signature",
+        "returned_content", "exposed_reference", "execution_marker",
+        "command_output_marker", "snippet",
+    ):
+        value = evidence.get(key)
+        if isinstance(value, (str, int, float, bool)) and value not in (None, ""):
+            shape[f"{key}_digest"] = _digest(value)
     return _digest(shape)
 
 
