@@ -507,6 +507,26 @@ class AdaptiveBehaviorModule(ScannerModule):
         eligible.extend(revalidated_deferred)
         deferred = still_deferred
 
+        # The runtime scheduler and its execution ledger must consume the same
+        # revalidated decisions. Otherwise an item can be selected for execution
+        # while the ledger still sees its stale deferred state and drops memory.
+        if revalidated_deferred and isinstance(plan, dict):
+            reopened_by_id = {
+                str(task.get("id") or ""): task
+                for task in revalidated_deferred
+                if isinstance(task, dict) and task.get("id")
+            }
+            plan["tasks"] = [
+                reopened_by_id.get(str(task.get("id") or ""), task)
+                if isinstance(task, dict) else task
+                for task in tasks
+            ]
+            plan_summary = plan.get("summary", {})
+            plan_summary = dict(plan_summary) if isinstance(plan_summary, dict) else {}
+            plan_summary["deferred_known_clean"] = len(deferred)
+            plan_summary["read_only_candidates"] = len(eligible)
+            plan["summary"] = plan_summary
+
         decorated = []
         matched_count = 0
         deferred_points = 0
