@@ -319,6 +319,17 @@ def _set_scan_error(app, scan_id: str, message: str):
                 }
                 stats["worker_error"] = safe_message
                 results["scan_stats"] = stats
+                try:
+                    from .engine_contracts import finalize_pipeline
+                    pipeline = finalize_pipeline(
+                        results,
+                        "failed",
+                        reason_code="worker_execution_error",
+                        reason=safe_message,
+                    )
+                    pipeline["status"] = "failed"
+                except Exception:
+                    logger.exception("Unable to close the pipeline ledger after worker failure.")
 
                 scan.status = "error"
                 scan.results = json.dumps(results, ensure_ascii=False)
@@ -406,6 +417,22 @@ def run_scan_job(scan_id: str):
                             "critical_route_parent_scan_id": consent_metadata.get("parent_scan_id"),
                             "critical_route_asset_key": consent_metadata.get("route_asset_key"),
                         }
+                    aborted_results["scan_stats"]["terminal_outcome"] = "cancelled"
+                    aborted_results["scan_stats"]["termination"] = {
+                        "reason_code": "cancelled_before_worker_start",
+                        "reason": "The scan was cancelled before a worker began execution.",
+                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    try:
+                        from .engine_contracts import finalize_pipeline
+                        pipeline = finalize_pipeline(
+                            aborted_results,
+                            "cancelled",
+                            reason_code="cancelled_before_worker_start",
+                            reason="The scan was cancelled before a worker began execution.",
+                        )
+                    except Exception:
+                        logger.exception("Unable to close the pipeline ledger for a queued cancellation.")
                     scan.results = json.dumps(aborted_results, ensure_ascii=False)
                     scanner.db.session.commit()
             _update_critical_route_audit(app, scan_id, options, "aborted")
