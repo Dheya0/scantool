@@ -148,3 +148,35 @@ def test_empty_secondary_observation_does_not_count_as_independent_proof():
     assert result["evidence_strength"] == "strong"
     assert result["independent_observation_count"] == 1
     assert result["cross_engine_corroborated"] is False
+
+
+def test_same_proof_fingerprint_from_two_engines_is_not_independent_corroboration():
+    finding = {
+        "name": "Reflected input",
+        "severity": "High",
+        "evidence": {
+            "url": "https://app.example.test/search",
+            "parameter": "q",
+            "payload_sent": "probe-one",
+            "response_marker": "marker-one",
+            "reflected": True,
+            "corroborating_observations": [{
+                "url": "https://app.example.test/search",
+                "parameter": "q",
+                "payload_sent": "probe-two",
+                "response_marker": "marker-two",
+                "reflected": True,
+            }],
+        },
+        "source_modules": ["EngineA", "EngineB"],
+        "evidence_refs": [
+            {"source_module": "EngineA", "fingerprint": "a" * 64},
+            {"source_module": "EngineB", "fingerprint": "a" * 64},
+        ],
+    }
+
+    result = verify_finding_evidence(finding)
+    assert result["independent_observation_count"] == 2
+    assert result["independent_engine_proof_count"] == 2
+    assert result["distinct_evidence_fingerprint_count"] == 1
+    assert result["cross_engine_corroborated"] is False
