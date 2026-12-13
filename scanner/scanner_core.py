@@ -2933,6 +2933,16 @@ class EthicalSecurityScannerV7:
                 "assets": [],
                 "module_gaps": [],
             }
+        pipeline_stages = self.results.get("pipeline", {}).get("stages", {})
+        pipeline_stages = pipeline_stages if isinstance(pipeline_stages, dict) else {}
+        graph_stage = pipeline_stages.get("application_graph", {})
+        graph_stage = graph_stage if isinstance(graph_stage, dict) else {}
+        graph_stage_status = str(graph_stage.get("status") or "")
+        asset_coverage["application_graph_stage_status"] = graph_stage_status or "not_recorded"
+        if graph_stage_status in {"failed", "skipped", "pending", "running"}:
+            asset_coverage["status"] = "unavailable"
+        elif graph_stage_status == "partial" and asset_coverage.get("status") == "complete":
+            asset_coverage["status"] = "partial"
         asset_coverage_completeness = str(asset_coverage.get("status") or "unavailable")
         if asset_coverage_completeness not in {"complete", "not_assessed"}:
             gaps.append({
@@ -2941,6 +2951,7 @@ class EthicalSecurityScannerV7:
                 "reason_code": "asset_test_coverage_incomplete",
                 "detail": "Review scan_coverage.asset_coverage.assets for untested assets, input fields, authentication contexts, and module gaps.",
                 "counts": dict(asset_coverage.get("counts", {})),
+                "application_graph_stage_status": graph_stage_status or "not_recorded",
             })
 
         surface_coverage_completeness = (
