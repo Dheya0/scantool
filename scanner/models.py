@@ -7,6 +7,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from typing import List, Optional
 
 from . import db
+from .crypto_fields import EncryptedText
 
 
 # [تحسين] استخدام SQLAlchemy 2.0 Modern Declarative Mapped Style
@@ -59,7 +60,7 @@ class Scan(db.Model):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     target_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default='queued', index=True)
-    results: Mapped[Optional[str]] = mapped_column(Text)  # Stored as a JSON string
+    results: Mapped[Optional[str]] = mapped_column(EncryptedText())  # Encrypted JSON string at rest
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
                                                  index=True)
 
@@ -99,7 +100,7 @@ class Vulnerability(db.Model):
     cwe: Mapped[Optional[str]] = mapped_column(String(20))
     description: Mapped[str] = mapped_column(Text, nullable=False)
     remediation: Mapped[str] = mapped_column(Text, nullable=False)
-    evidence: Mapped[Optional[str]] = mapped_column(Text)  # Stored as a JSON string
+    evidence: Mapped[Optional[str]] = mapped_column(EncryptedText())  # Encrypted JSON string at rest
 
     # --- Quantification (V8) ---
     cvss_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
