@@ -18,7 +18,7 @@ from . import db
 from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
 
 
-_GRAPH_VERSION = 5
+_GRAPH_VERSION = 6
 _MAX_NODES = 1800
 _MAX_EDGES = 3600
 _SENSITIVE_NAME = re.compile(
@@ -2122,6 +2122,16 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
             "result_state": str(item.result_state or ""),
             "target_fingerprint": str(item.target_fingerprint or ""),
             "evidence_fingerprint": str(item.evidence_fingerprint or ""),
+            "finding_id": str(metadata.get("finding_id") or "")[:40],
+            "identity_key": str(metadata.get("identity_key") or "")[:64],
+            "request_reference": str(metadata.get("request_reference") or "")[:40],
+            "evidence_refs": [
+                value for value in (
+                    metadata.get("evidence_refs", [])
+                    if isinstance(metadata.get("evidence_refs", []), list)
+                    else []
+                ) if isinstance(value, dict)
+            ][:20],
             "name": str(metadata.get("name") or "")[:120],
             "cwe": str(metadata.get("cwe") or "")[:20],
             "severity": str(metadata.get("severity") or "Info")[:20],
