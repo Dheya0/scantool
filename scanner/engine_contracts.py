@@ -189,11 +189,11 @@ def verify_finding_evidence(finding: dict) -> dict:
     # Distinct engine names alone are not independent proof. Require multiple
     # retained observations and machine-checkable supporting evidence as well.
     independent_observations = max(
-        0, int(assessment.get("observation_count", 0) or 0)
+        0, int(assessment.get("supporting_observation_count", 0) or 0)
     )
     cross_engine_corroborated = (
         len(source_modules) >= 2
-        and int(assessment.get("observation_count", 0) or 0) >= 2
+        and independent_observations >= 2
         and evidence_supported
     )
     verification_status = (
