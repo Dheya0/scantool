@@ -466,3 +466,95 @@ def test_cors_probe_matrix_requires_credentialed_origin_reflection():
     })
     assert assessment["level"] == "structured_observation"
     assert assessment["strength"] == "moderate"
+
+
+def test_asset_behavior_change_invalidates_clean_adaptive_memory():
+    from scanner.adaptive_test_planner import build_adaptive_test_plan
+
+    route = {
+        "key": "route-1",
+        "type": "route",
+        "locator": "https://target.example.test/search",
+        "fingerprint": "a" * 64,
+        "attributes": {"method": "GET", "route_risk": "standard"},
+    }
+    form = {
+        "key": "form-1",
+        "type": "form",
+        "locator": "https://target.example.test/search",
+        "fingerprint": "b" * 64,
+        "attributes": {},
+    }
+    field = {
+        "key": "field-1",
+        "type": "input_field",
+        "locator": "https://target.example.test/search",
+        "fingerprint": "c" * 64,
+        "label": "q",
+        "attributes": {"name": "q", "field_type": "text"},
+    }
+    base_graph = {
+        "completeness": {"complete": True},
+        "nodes": [route, form, field],
+        "edges": [
+            {"source_key": "route-1", "target_key": "form-1", "type": "accepts_input"},
+            {"source_key": "form-1", "target_key": "field-1", "type": "contains_input"},
+        ],
+    }
+    first_plan = build_adaptive_test_plan(base_graph, baseline={
+        "asset_fingerprints": {"route-1": "a" * 64},
+    })
+    first_task = next(
+        item for item in first_plan["tasks"]
+        if item["family"] == "api_input_contract_review"
+    )
+    memory = {
+        first_task["id"]: {
+            "result_state": "assessed_no_anomaly",
+            "target_fingerprint": first_task["target_fingerprint"],
+            "evidence_fingerprint": first_task["evidence_fingerprint"],
+            "behavior_fingerprint": first_task["behavior_fingerprint"],
+            "due": False,
+            "input_fingerprint": "d" * 64,
+            "tested_point_fingerprints": ["e" * 64],
+        }
+    }
+
+    changed_graph = {
+        **base_graph,
+        "nodes": [
+            *base_graph["nodes"],
+            {
+                "key": "variation-1",
+                "type": "response_variation",
+                "locator": "https://target.example.test/search",
+                "fingerprint": "f" * 64,
+                "attributes": {
+                    "statuses": [200, 500],
+                    "observations": 3,
+                    "confirmed_vulnerability": False,
+                },
+            },
+        ],
+        "edges": [
+            *base_graph["edges"],
+            {
+                "source_key": "route-1",
+                "target_key": "variation-1",
+                "type": "has_response_variation",
+            },
+        ],
+    }
+    second_plan = build_adaptive_test_plan(changed_graph, baseline={
+        "asset_fingerprints": {"route-1": "a" * 64},
+        "adaptive_task_memories": memory,
+    })
+    second_task = next(
+        item for item in second_plan["tasks"]
+        if item["id"] == first_task["id"]
+    )
+
+    assert second_task["behavior_fingerprint"] != first_task["behavior_fingerprint"]
+    assert second_task["memory"]["same_behavior_fingerprint"] is False
+    assert second_task["memory"]["same_evidence_fingerprint"] is False
+    assert second_task["decision"] == "read_only_candidate"
