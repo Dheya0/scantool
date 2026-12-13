@@ -2621,13 +2621,37 @@ class EthicalSecurityScannerV7:
                     # إعادة حفظ نظيفة (idempotent): نحذف صفوف هذا الفحص أولاً إن وُجدت
                     Vulnerability.query.filter_by(scan_id=self.scan_id).delete()
                     for f in findings:
+                        evidence_record = f.get("evidence", {})
+                        evidence_record = dict(evidence_record) if isinstance(evidence_record, dict) else {
+                            "legacy_evidence": clean_for_json(evidence_record)
+                        }
+                        # Keep original proof intact while adding safe, structured
+                        # references for cross-engine and asset-level traceability.
+                        evidence_record["_finding_intelligence"] = {
+                            "identity_version": f.get("identity_version"),
+                            "finding_id": f.get("finding_id"),
+                            "identity_key": f.get("identity_key"),
+                            "asset_locator": f.get("asset_locator"),
+                            "asset_linkage": f.get("asset_linkage", {}),
+                            "request_reference": f.get("request_reference"),
+                            "request_linkage": f.get("request_linkage", {}),
+                            "evidence_fingerprint": f.get("evidence_fingerprint"),
+                            "evidence_refs": f.get("evidence_refs", []),
+                            "evidence_provenance": f.get("evidence_provenance", {}),
+                            "verification": f.get("verification", {}),
+                            "correlation": f.get("correlation", {}),
+                            "source_modules": f.get("source_modules", []),
+                            "aliases": f.get("aliases", []),
+                            "priority_score": f.get("priority_score"),
+                            "priority_band": f.get("priority_band"),
+                        }
                         db.session.add(Vulnerability(
                             name=str(f.get('name', 'Finding'))[:200],
                             severity=str(f.get('severity', 'Info')),
                             cwe=f.get('cwe'),
                             description=str(f.get('description', '')),
                             remediation=str(f.get('remediation', '')),
-                            evidence=json.dumps(clean_for_json(f.get('evidence', {})), ensure_ascii=False),
+                            evidence=json.dumps(clean_for_json(evidence_record), ensure_ascii=False),
                             cvss_score=f.get('cvss_score'),
                             confidence=f.get('confidence'),
                             scan_id=self.scan_id,
@@ -2670,7 +2694,7 @@ class EthicalSecurityScannerV7:
 
 
     def _correlate_findings_with_application_graph(self) -> dict:
-        """Link each finding to the closest in-scope route and typed graph evidence."""
+        """Attach findings to tested endpoints, source assets, input fields, and requests."""
         from .site_intelligence import sanitise_url
 
         graph = getattr(self, "_application_graph", None)
@@ -2678,92 +2702,178 @@ class EthicalSecurityScannerV7:
             graph = {}
         nodes = [item for item in graph.get("nodes", []) if isinstance(item, dict)]
         edges = [item for item in graph.get("edges", []) if isinstance(item, dict)]
+        graph_fingerprint = str(graph.get("fingerprint") or "")[:64]
         endpoint_types = {"route", "api_endpoint", "rpc_endpoint", "websocket_endpoint", "event_stream"}
-        endpoints = {
-            str(node.get("key")): node
-            for node in nodes
-            if node.get("type") in endpoint_types and node.get("key") and node.get("locator")
-        }
-        by_locator = {}
-        for key, node in endpoints.items():
-            by_locator.setdefault(str(node.get("locator")), []).append((key, node))
+        source_types = {"javascript_asset", "static_resource", "stylesheet", "script_asset"}
+        endpoints_by_locator, sources_by_locator, nodes_by_key = {}, {}, {}
+        for node in nodes:
+            key, locator = str(node.get("key") or ""), str(node.get("locator") or "")
+            if not key:
+                continue
+            nodes_by_key[key] = node
+            if not locator:
+                continue
+            if node.get("type") in endpoint_types:
+                endpoints_by_locator.setdefault(locator, []).append(node)
+            elif node.get("type") in source_types:
+                sources_by_locator.setdefault(locator, []).append(node)
 
         outgoing = {}
         for edge in edges:
-            source = str(edge.get("source_key") or "")
-            outgoing.setdefault(source, []).append(edge)
+            outgoing.setdefault(str(edge.get("source_key") or ""), []).append(edge)
+
+        allowed_hosts = getattr(self, "allowed_hosts", set()) or set()
+        policy = getattr(self, "network_policy", None)
+        allowed_ports = set(getattr(policy, "allowed_http_ports", (80, 443)) or (80, 443))
+
+        def safe_locator(raw):
+            if not isinstance(raw, str) or not raw:
+                return None
+            try:
+                return sanitise_url(raw, self.target_url, allowed_hosts, allowed_ports)
+            except Exception:
+                return None
 
         findings = self.results.get("vulnerabilities", [])
-        if not isinstance(findings, list):
-            findings = []
-        linked = 0
-        unmapped = 0
-        multi_engine = 0
+        findings = findings if isinstance(findings, list) else []
+        linked = source_linked = unmapped = multi_engine = request_linked = 0
 
         for finding in findings:
             if not isinstance(finding, dict):
                 continue
             evidence = finding.get("evidence", {})
             evidence = evidence if isinstance(evidence, dict) else {}
-            raw_url = str(
-                evidence.get("url")
-                or evidence.get("vulnerable_url")
-                or evidence.get("source_url")
-                or evidence.get("checked_url")
-                or ""
-            )
-            safe = sanitise_url(
-                raw_url,
-                self.target_url,
-                self.allowed_hosts,
-                set(self.network_policy.allowed_http_ports),
-            ) if raw_url else None
-            candidates = by_locator.get(str((safe or {}).get("locator") or ""), [])
-            endpoint_key, endpoint = candidates[0] if candidates else (None, None)
 
-            relation_types = []
-            input_field_keys = set()
-            form_keys = set()
+            raw_request = next((
+                evidence.get(key) for key in (
+                    "url", "vulnerable_url", "endpoint_url", "request_url",
+                    "checked_url", "original_url",
+                )
+                if isinstance(evidence.get(key), str) and evidence.get(key).strip()
+            ), "")
+            safe_request = safe_locator(raw_request)
+            request_locator = str((safe_request or {}).get("locator") or "")
+            endpoint_candidates = endpoints_by_locator.get(request_locator, [])
+            endpoint = endpoint_candidates[0] if endpoint_candidates else None
+            endpoint_key = str(endpoint.get("key") or "") if endpoint else None
+
+            # Source-code location is a separate asset relationship, not an endpoint fallback.
+            raw_source = evidence.get("source_url") or evidence.get("script_url") or ""
+            safe_source = safe_locator(raw_source)
+            source_locator = str((safe_source or {}).get("locator") or "")
+            source_candidates = sources_by_locator.get(source_locator, [])
+            source_asset = source_candidates[0] if source_candidates else None
+
+            relationship_types, field_keys, form_keys = [], set(), set()
+            field_names = {}
             if endpoint_key:
                 for edge in outgoing.get(endpoint_key, []):
                     relation = str(edge.get("type") or "")
                     if relation in {"accepts_input", "receives_browser_form"}:
-                        relation_types.append(relation)
+                        relationship_types.append(relation)
                         form_key = str(edge.get("target_key") or "")
                         if form_key:
                             form_keys.add(form_key)
                 for form_key in form_keys:
                     for edge in outgoing.get(form_key, []):
-                        if edge.get("type") == "contains_input":
-                            field_key = str(edge.get("target_key") or "")
-                            if field_key:
-                                input_field_keys.add(field_key)
-                                relation_types.append("contains_input")
+                        if edge.get("type") != "contains_input":
+                            continue
+                        field_key = str(edge.get("target_key") or "")
+                        field_node = nodes_by_key.get(field_key, {})
+                        if not field_key or not field_node:
+                            continue
+                        field_keys.add(field_key)
+                        relationship_types.append("contains_input")
+                        attributes = field_node.get("attributes", {})
+                        attributes = attributes if isinstance(attributes, dict) else {}
+                        name = str(
+                            attributes.get("name") or attributes.get("parameter")
+                            or attributes.get("field_name") or field_node.get("label") or ""
+                        ).casefold()
+                        if name:
+                            field_names[field_key] = name
 
-            correlation = {
+            parameter = str(
+                finding.get("parameter") or evidence.get("parameter")
+                or evidence.get("param") or evidence.get("input_name") or ""
+            ).casefold()
+            matched_fields = sorted(
+                key for key, value in field_names.items() if parameter and value == parameter
+            )
+            method = str(
+                finding.get("request_method") or evidence.get("method")
+                or evidence.get("http_method") or evidence.get("request_method") or "ANY"
+            ).upper()[:12]
+
+            finding["asset_linkage"] = {
                 "status": "linked" if endpoint_key else "unmapped",
-                "application_graph_fingerprint": str(graph.get("fingerprint") or "")[:64],
+                "asset_key": endpoint_key,
+                "asset_type": str(endpoint.get("type") or "")[:48] if endpoint else None,
+                "locator": request_locator[:2048] if endpoint else "",
+                "asset_fingerprint": str(endpoint.get("fingerprint") or "")[:64] if endpoint else "",
+                "graph_fingerprint": graph_fingerprint,
+            }
+            finding["request_linkage"] = {
+                "reference": str(finding.get("request_reference") or "")[:40],
+                "locator": request_locator[:2048],
+                "method": method,
+                "parameter": str(finding.get("parameter") or parameter)[:200],
+                "input_location": str(finding.get("input_location") or evidence.get("input_location") or "")[:24],
+                "related_input_field_keys": matched_fields[:20],
+                "request_body_retained": False,
+                "query_values_retained": False,
+            }
+            finding["evidence_provenance"] = {
+                "evidence_refs": [
+                    item for item in (finding.get("evidence_refs", []) or [])
+                    if isinstance(item, dict)
+                ][:20],
+                "source_asset_key": str(source_asset.get("key") or "") if source_asset else None,
+                "source_asset_type": str(source_asset.get("type") or "")[:48] if source_asset else None,
+                "source_locator": source_locator[:2048] if source_asset else "",
+                "source_asset_fingerprint": str(source_asset.get("fingerprint") or "")[:64] if source_asset else "",
+                "source_reference_status": "linked" if source_asset else (
+                    "observed_unmapped" if safe_source else "not_provided"
+                ),
+            }
+            finding["correlation"] = {
+                "status": "linked" if endpoint_key else "unmapped",
+                "application_graph_fingerprint": graph_fingerprint,
                 "application_asset_key": endpoint_key,
                 "endpoint_type": str(endpoint.get("type") or "")[:48] if endpoint else None,
                 "endpoint_locator": str(endpoint.get("locator") or "")[:2048] if endpoint else None,
-                "relationship_types": sorted(set(relation_types))[:8],
-                "related_input_field_keys": sorted(input_field_keys)[:20],
+                "relationship_types": sorted(set(relationship_types))[:8],
+                "related_input_field_keys": sorted(field_keys)[:20],
+                "matched_input_field_keys": matched_fields[:20],
             }
-            finding["correlation"] = correlation
+
             sources = finding.get("source_modules", [])
-            if isinstance(sources, list) and len(set(str(item) for item in sources if item)) > 1:
+            source_count = len(set(
+                str(item) for item in sources if isinstance(item, str) and item
+            )) if isinstance(sources, list) else 0
+            verification = finding.get("verification", {})
+            verification = verification if isinstance(verification, dict) else {}
+            if verification.get("cross_engine_corroborated") is True:
                 multi_engine += 1
+            elif source_count >= 2:
+                finding["multi_source_unverified"] = True
             if endpoint_key:
                 linked += 1
-            else:
+            elif not source_asset:
                 unmapped += 1
+            if source_asset:
+                source_linked += 1
+            if request_locator:
+                request_linked += 1
 
         return {
             "findings_considered": len([item for item in findings if isinstance(item, dict)]),
             "linked_to_application_assets": linked,
+            "linked_to_source_assets": source_linked,
+            "linked_to_original_requests": request_linked,
             "unmapped_findings": unmapped,
             "corroborated_by_multiple_engines": multi_engine,
-            "graph_fingerprint": str(graph.get("fingerprint") or "")[:64],
+            "graph_fingerprint": graph_fingerprint,
         }
 
     def _verify_findings(self) -> dict:
