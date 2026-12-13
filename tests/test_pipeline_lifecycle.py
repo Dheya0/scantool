@@ -47,9 +47,19 @@ def test_finding_is_linked_to_route_then_evidence_is_validated_without_active_re
                 "header_name": "content-type",
                 "header_value": "application/json",
                 "response_status": 200,
+                "corroborating_observations": [{
+                    "url": "https://app.example.test/accounts/12345678",
+                    "header_name": "content-type",
+                    "header_value": "application/json",
+                    "response_status": 200,
+                }],
             },
             "source_module": "SecurityHeadersModule",
             "source_modules": ["SecurityHeadersModule", "InformationDisclosureModule"],
+            "evidence_refs": [
+                {"id": "EVD-1", "source_module": "SecurityHeadersModule", "fingerprint": "a" * 64},
+                {"id": "EVD-2", "source_module": "InformationDisclosureModule", "fingerprint": "b" * 64},
+            ],
         }],
     }
 

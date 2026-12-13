@@ -186,6 +186,38 @@ def verify_finding_evidence(finding: dict) -> dict:
 
     record_valid = bool(name and severity and isinstance(finding.get("evidence", {}), dict))
     evidence_supported = assessment.get("strength") in {"strong", "moderate"}
+    # Distinct engine names alone are not independent proof. Require multiple
+    # retained observations and machine-checkable supporting evidence as well.
+    independent_observations = max(
+        0, int(assessment.get("supporting_observation_count", 0) or 0)
+    )
+    evidence_refs = finding.get("evidence_refs", [])
+    if not isinstance(evidence_refs, list):
+        evidence_refs = []
+    proof_sources = {
+        str(item.get("source_module") or "")[:96]
+        for item in evidence_refs
+        if isinstance(item, dict)
+        and item.get("source_module")
+        and item.get("fingerprint")
+    }
+    proof_fingerprints = {
+        str(item.get("fingerprint") or "")[:64]
+        for item in evidence_refs
+        if isinstance(item, dict)
+        and item.get("source_module")
+        and item.get("fingerprint")
+    }
+    independent_engine_proofs = (
+        len(proof_sources.intersection(source_modules)) >= 2
+        and len(proof_fingerprints) >= 2
+    )
+    cross_engine_corroborated = (
+        len(source_modules) >= 2
+        and independent_observations >= 2
+        and independent_engine_proofs
+        and evidence_supported
+    )
     verification_status = (
         "invalid_record" if not record_valid
         else "evidence_supported" if evidence_supported
@@ -201,5 +233,16 @@ def verify_finding_evidence(finding: dict) -> dict:
         "missing_signals": list(assessment.get("missing") or [])[:8],
         "observation_count": max(0, int(assessment.get("observation_count", 0) or 0)),
         "source_modules": source_modules,
-        "cross_engine_corroborated": len(source_modules) >= 2,
+        "source_engine_count": len(source_modules),
+        "independent_observation_count": independent_observations,
+        "independent_engine_proof_count": len(proof_sources),
+        "distinct_evidence_fingerprint_count": len(proof_fingerprints),
+        "cross_engine_corroborated": cross_engine_corroborated,
+        "corroboration_status": (
+            "independent_multi_engine"
+            if cross_engine_corroborated
+            else "unverified_multi_source_claim"
+            if len(source_modules) >= 2
+            else "single_engine"
+        ),
     }

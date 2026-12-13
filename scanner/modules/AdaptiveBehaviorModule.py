@@ -87,7 +87,9 @@ class AdaptiveBehaviorModule(ScannerModule):
         summary["adaptive_tasks_supported"] = len(task_ledger)
         summary["adaptive_tasks_matched"] = sum(1 for item in task_ledger.values() if item["matched_points"] > 0)
         summary["adaptive_tasks_queued"] = sum(1 for item in task_ledger.values() if item["selected_points"] > 0)
-        summary["adaptive_tasks_deferred"] = int((plan.get("summary", {}) or {}).get("deferred_known_clean", 0)) if isinstance(plan, dict) else 0
+        summary["adaptive_tasks_deferred"] = int(
+            plan_metrics.get("adaptive_plan_deferred_tasks", 0) or 0
+        )
         summary["deferred_points_skipped"] = int(plan_metrics.get("deferred_points_skipped", 0))
         request_count = 0
         reasoning_traces = []
@@ -104,7 +106,8 @@ class AdaptiveBehaviorModule(ScannerModule):
                 self._record_task_execution(
                     task_ledger, point_task_ids, state,
                     requests_sent=request_count - point_requests_before,
-                    tested=point_tested, point_fingerprint=point_fingerprint,
+                    tested=point_tested,
+                    point_fingerprint=point_fingerprint,
                 )
 
             if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
@@ -420,11 +423,12 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _prioritize_points_with_plan(cls, points, plan, options=None):
-        """Order real input points and suppress recently-clean tasks until review is due.
+        """Route fresh input points and skip only inputs with a matching clean history.
 
-        Suppression applies only when every matching AdaptiveBehavior task for a
-        point is deferred. Another eligible task on the same point keeps it in
-        the queue. All ordinary safe-assessment gates remain authoritative.
+        A task's stored fingerprint covers the whole current input set. Changes in
+        route, method, parameter, location, body shape, or JSON path invalidate the
+        previous clean decision. Partially assessed tasks carry forward only hashes
+        of points proven clean; those points are not sent again.
         """
         plan = plan if isinstance(plan, dict) else {}
         tasks = plan.get("tasks", [])
@@ -439,9 +443,6 @@ class AdaptiveBehaviorModule(ScannerModule):
                 and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
                 and str(task.get("method") or "").lower() in cls._SAFE_METHODS
             )
-
-        eligible = [task for task in tasks if task_is_routable(task, "read_only_candidate")]
-        deferred = [task for task in tasks if task_is_routable(task, "deferred_known_clean")]
 
         def matching_tasks(point, candidates):
             point_method = str(point.get("method") or "GET").upper()
@@ -469,37 +470,132 @@ class AdaptiveBehaviorModule(ScannerModule):
                 ),
             )
 
+        eligible = [task for task in tasks if task_is_routable(task, "read_only_candidate")]
+        deferred = [task for task in tasks if task_is_routable(task, "deferred_known_clean")]
+
+        # Verify the exact input-point set before trusting a previously clean task.
+        # Missing legacy fingerprints deliberately fail open to re-assessment.
+        revalidated_deferred = []
+        still_deferred = []
+        for task in deferred:
+            current_fingerprints = set()
+            for point in points or []:
+                if isinstance(point, dict) and matching_tasks(point, [task]):
+                    current_fingerprints.add(cls._adaptive_point_fingerprint(point))
+            current_input_fingerprint = hashlib.sha256(
+                "|".join(sorted(current_fingerprints)).encode("utf-8", "replace")
+            ).hexdigest()
+            memory = task.get("memory", {})
+            memory = memory if isinstance(memory, dict) else {}
+            previous_input_fingerprint = str(memory.get("input_fingerprint") or "")
+            if (
+                not previous_input_fingerprint
+                or previous_input_fingerprint != current_input_fingerprint
+                or not current_fingerprints
+            ):
+                resumed = dict(task)
+                resumed["decision"] = "read_only_candidate"
+                resumed["revalidation_reason"] = "input_shape_changed_or_unverifiable"
+                resumed_memory = dict(memory)
+                # Structural identity is still valid; retain only prior clean
+                # point hashes so unchanged inputs are not needlessly replayed.
+                resumed_memory["input_fingerprint"] = current_input_fingerprint
+                resumed["memory"] = resumed_memory
+                revalidated_deferred.append(resumed)
+            else:
+                still_deferred.append(task)
+        eligible.extend(revalidated_deferred)
+        deferred = still_deferred
+
+        # The runtime scheduler and its execution ledger must consume the same
+        # revalidated decisions. Otherwise an item can be selected for execution
+        # while the ledger still sees its stale deferred state and drops memory.
+        if revalidated_deferred and isinstance(plan, dict):
+            reopened_by_id = {
+                str(task.get("id") or ""): task
+                for task in revalidated_deferred
+                if isinstance(task, dict) and task.get("id")
+            }
+            plan["tasks"] = [
+                reopened_by_id.get(str(task.get("id") or ""), task)
+                if isinstance(task, dict) else task
+                for task in tasks
+            ]
+            plan_summary = plan.get("summary", {})
+            plan_summary = dict(plan_summary) if isinstance(plan_summary, dict) else {}
+            plan_summary["deferred_known_clean"] = len(deferred)
+            plan_summary["read_only_candidates"] = len(eligible)
+            plan["summary"] = plan_summary
+
         decorated = []
         matched_count = 0
         deferred_points = 0
+        previously_tested_points = 0
         for raw_point in points or []:
             if not isinstance(raw_point, dict):
                 continue
             point = dict(raw_point)
+            fingerprint = cls._adaptive_point_fingerprint(point)
             matches = matching_tasks(point, eligible)
             if matches:
-                winner = matches[0]
+                fresh_matches = []
+                for task in matches:
+                    memory = task.get("memory", {})
+                    memory = memory if isinstance(memory, dict) else {}
+                    tested_before = memory.get("tested_point_fingerprints", [])
+                    reusable_history = (
+                        memory.get("same_target_fingerprint") is True
+                        and memory.get("same_evidence_fingerprint") is True
+                        and not (
+                            memory.get("previous_state") == "assessed_no_anomaly"
+                            and memory.get("due", True) is True
+                        )
+                    )
+                    tested_before = set(
+                        str(value) for value in tested_before
+                        if isinstance(value, str) and len(value) == 64
+                    ) if isinstance(tested_before, list) and reusable_history else set()
+                    if fingerprint not in tested_before:
+                        fresh_matches.append(task)
+
+                all_task_ids = [str(item.get("id") or "")[:32] for item in matches[:10]]
+                fresh_task_ids = [str(item.get("id") or "")[:32] for item in fresh_matches[:10]]
                 point["_adaptive_test_plan"] = {
-                    "task_ids": [str(item.get("id") or "")[:32] for item in matches[:10]],
+                    "task_ids": fresh_task_ids,
+                    "observed_task_ids": all_task_ids,
                     "families": list(dict.fromkeys(
                         str(item.get("family") or "")[:64] for item in matches[:10]
                     )),
-                    "priority_score": max(0, min(100, int(winner.get("priority_score", 0) or 0))),
+                    "priority_score": max(
+                        0, min(100, int(matches[0].get("priority_score", 0) or 0))
+                    ),
                 }
                 matched_count += 1
+                if not fresh_matches:
+                    point["_adaptive_test_deferred"] = {
+                        "task_ids": all_task_ids,
+                        "reason": "input_point_previously_assessed_clean",
+                    }
+                    previously_tested_points += 1
             else:
                 deferred_matches = matching_tasks(point, deferred)
                 if deferred_matches:
                     point["_adaptive_test_deferred"] = {
                         "task_ids": [str(item.get("id") or "")[:32] for item in deferred_matches[:10]],
-                        "priority_score": max(0, min(100, int(deferred_matches[0].get("priority_score", 0) or 0))),
+                        "priority_score": max(
+                            0, min(100, int(deferred_matches[0].get("priority_score", 0) or 0))
+                        ),
+                        "reason": "same_input_fingerprint_recently_assessed_clean",
                     }
                     deferred_points += 1
             decorated.append(point)
 
         decorated.sort(
             key=lambda point: (
-                0 if point.get("_adaptive_test_plan") else 2 if point.get("_adaptive_test_deferred") else 1,
+                0 if (
+                    point.get("_adaptive_test_plan")
+                    and not point.get("_adaptive_test_deferred")
+                ) else 2 if point.get("_adaptive_test_deferred") else 1,
                 -int(
                     point.get("_adaptive_test_plan", {}).get(
                         "priority_score",
@@ -512,18 +608,22 @@ class AdaptiveBehaviorModule(ScannerModule):
                 str(point.get("input_location", "")),
             )
         )
-        executable_points = [point for point in decorated if not point.get("_adaptive_test_deferred")]
+        executable_points = [
+            point for point in decorated if not point.get("_adaptive_test_deferred")
+        ]
         selected = executable_points[:cls.MAX_POINTS]
         return decorated, {
             "adaptive_plan_status": str(plan.get("status") or "unavailable")[:32],
             "adaptive_plan_read_only_tasks": len(eligible),
             "adaptive_plan_deferred_tasks": len(deferred),
+            "adaptive_plan_revalidated_tasks": len(revalidated_deferred),
             "planned_points_matched": matched_count,
             "planned_points_selected": sum(
                 1 for point in selected if point.get("_adaptive_test_plan")
             ),
             "planned_points_tested": 0,
             "deferred_points_skipped": deferred_points,
+            "previously_tested_points_skipped": previously_tested_points,
             "plan_driven_point_ordering": bool(matched_count),
         }
 
@@ -553,7 +653,7 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _build_task_execution_ledger(cls, plan, ordered_points, selected_points):
-        """Create one bounded execution record per eligible task and matched input asset."""
+        """Track full task coverage while retaining only bounded, irreversible hashes."""
         plan = plan if isinstance(plan, dict) else {}
         tasks = plan.get("tasks", [])
         if not isinstance(tasks, list):
@@ -565,29 +665,60 @@ class AdaptiveBehaviorModule(ScannerModule):
             and task.get("execution_performed") is False
             and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
         ]
-        selected_fingerprints = {
-            cls._adaptive_point_fingerprint(point)
-            for point in (selected_points or [])
-            if isinstance(point, dict) and point.get("_adaptive_test_plan")
-        }
         ledger = {}
+        max_tracked_points = 500
         for task in eligible[:300]:
             task_id = str(task.get("id") or "")[:32]
             if not task_id:
                 continue
+
             matching = [
                 point for point in (ordered_points or [])
                 if isinstance(point, dict)
                 and task_id in (
-                    (point.get("_adaptive_test_plan") or {}).get("task_ids", [])
+                    (
+                        (point.get("_adaptive_test_plan") or {}).get("observed_task_ids", [])
+                        + (point.get("_adaptive_test_plan") or {}).get("task_ids", [])
+                    )
                     if isinstance(point.get("_adaptive_test_plan"), dict) else []
                 )
             ]
-            fingerprints = list(dict.fromkeys(
+            all_fingerprints = sorted(set(
                 cls._adaptive_point_fingerprint(point) for point in matching
-            ))[:20]
-            selected = [value for value in fingerprints if value in selected_fingerprints]
-            initial_state = "queued" if selected else "matched_not_selected" if matching else "no_matching_input"
+            ))
+            retained_fingerprints = all_fingerprints[:max_tracked_points]
+
+            selected_fingerprints = sorted(set(
+                cls._adaptive_point_fingerprint(point)
+                for point in (selected_points or [])
+                if isinstance(point, dict)
+                and isinstance(point.get("_adaptive_test_plan"), dict)
+                and task_id in point["_adaptive_test_plan"].get("task_ids", [])
+            ))
+            memory = task.get("memory", {})
+            memory = memory if isinstance(memory, dict) else {}
+            reuse_prior_history = (
+                memory.get("same_target_fingerprint") is True
+                and memory.get("same_evidence_fingerprint") is True
+                and not (
+                    memory.get("previous_state") == "assessed_no_anomaly"
+                    and memory.get("due", True) is True
+                )
+            )
+            previous_tested = memory.get("tested_point_fingerprints", [])
+            previous_tested = sorted(set(
+                str(value)[:64]
+                for value in previous_tested
+                if isinstance(value, str) and len(value) == 64
+            ))[:max_tracked_points] if isinstance(previous_tested, list) and reuse_prior_history else []
+            initial_state = (
+                "queued" if selected_fingerprints
+                else "matched_not_selected" if matching
+                else "no_matching_input"
+            )
+            input_fingerprint = hashlib.sha256(
+                "|".join(all_fingerprints).encode("utf-8", "replace")
+            ).hexdigest()
             ledger[task_id] = {
                 "task_id": task_id,
                 "family": str(task.get("family") or "")[:64],
@@ -595,13 +726,17 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "target_locator": str(task.get("target_locator") or "")[:2048],
                 "target_fingerprint": str(task.get("target_fingerprint") or "")[:64],
                 "evidence_fingerprint": str(task.get("evidence_fingerprint") or "")[:64],
+                "behavior_fingerprint": str(task.get("behavior_fingerprint") or "")[:64],
+                "input_fingerprint": input_fingerprint,
                 "priority_score": max(0, min(100, int(task.get("priority_score", 0) or 0))),
-                "matched_points": len(fingerprints),
-                "selected_points": len(selected),
+                "matched_points": len(all_fingerprints),
+                "selected_points": len(selected_fingerprints),
                 "tested_points": 0,
                 "requests_sent": 0,
-                "point_fingerprints": fingerprints,
+                "point_fingerprints": retained_fingerprints,
+                "prior_tested_point_fingerprints": previous_tested,
                 "tested_point_fingerprints": [],
+                "tracking_truncated": len(all_fingerprints) > max_tracked_points,
                 "outcomes": [],
                 "initial_state": initial_state,
                 "result_state": initial_state,
@@ -622,18 +757,22 @@ class AdaptiveBehaviorModule(ScannerModule):
                 )
             except (TypeError, ValueError):
                 entry["requests_sent"] = 0
-            if tested and point_fingerprint:
-                seen = entry.setdefault("tested_point_fingerprints", [])
-                if point_fingerprint not in seen:
-                    seen.append(point_fingerprint)
-                    entry["tested_points"] = min(1000, int(entry.get("tested_points", 0)) + 1)
+            if tested:
+                entry["tested_points"] = min(
+                    1000, int(entry.get("tested_points", 0)) + 1
+                )
+                # Only a clean, completed point is reusable on the next scan.
+                if outcome == "assessed_no_anomaly" and point_fingerprint:
+                    seen = entry.setdefault("tested_point_fingerprints", [])
+                    if point_fingerprint not in seen:
+                        seen.append(point_fingerprint)
             outcomes = entry.setdefault("outcomes", [])
             if outcome and outcome not in outcomes and len(outcomes) < 12:
                 outcomes.append(str(outcome)[:32])
 
     @classmethod
     def _finalize_task_execution_ledger(cls, ledger):
-        """Resolve task state from observed outcomes, not from queue membership."""
+        """Mark a task clean only after every currently matched input was assessed."""
         output = []
         inconclusive_states = {
             "baseline_unstable", "baseline_failed", "confirmation_failed",
@@ -648,32 +787,59 @@ class AdaptiveBehaviorModule(ScannerModule):
             matched = max(0, int(entry.get("matched_points", 0) or 0))
             selected = max(0, int(entry.get("selected_points", 0) or 0))
             tested = max(0, int(entry.get("tested_points", 0) or 0))
+            point_fingerprints = list(dict.fromkeys(
+                str(value)[:64] for value in entry.get("point_fingerprints", []) if value
+            ))[:500]
+            prior_tested = set(
+                str(value)[:64] for value in entry.get("prior_tested_point_fingerprints", [])
+                if isinstance(value, str) and len(value) == 64
+            )
+            current_tested = set(
+                str(value)[:64] for value in entry.get("tested_point_fingerprints", [])
+                if isinstance(value, str) and len(value) == 64
+            )
+            completed_fingerprints = sorted(prior_tested | current_tested)
+            tracking_truncated = bool(entry.get("tracking_truncated")) or len(point_fingerprints) < matched
+            coverage_complete = (
+                matched > 0
+                and not tracking_truncated
+                and all(value in set(completed_fingerprints) for value in point_fingerprints)
+            )
+
             if "behavioral_anomaly" in outcomes:
                 state = "behavioral_anomaly"
             elif outcomes.intersection(inconclusive_states):
                 state = "inconclusive" if tested == 0 else "partially_assessed"
-            elif selected > 0 and tested >= selected:
+            elif coverage_complete:
                 state = "assessed_no_anomaly"
-            elif tested > 0:
+            elif tested > 0 or prior_tested:
                 state = "partially_assessed"
             elif matched > 0 and selected == 0:
                 state = "matched_not_selected"
             else:
                 state = str(entry.get("initial_state") or "no_matching_input")
-            point_fingerprints = list(dict.fromkeys(
-                str(value)[:64] for value in entry.get("point_fingerprints", []) if value
-            ))[:20]
+
             entry["result_state"] = state
-            entry["input_fingerprint"] = hashlib.sha256(
+            entry["coverage_complete"] = coverage_complete
+            entry["tracking_truncated"] = tracking_truncated
+            entry["tested_point_fingerprints"] = completed_fingerprints[:500]
+            entry["input_fingerprint"] = str(entry.get("input_fingerprint") or hashlib.sha256(
                 "|".join(sorted(point_fingerprints)).encode("utf-8", "replace")
-            ).hexdigest()
-            entry["evidence_fingerprint"] = str(entry.get("evidence_fingerprint") or entry["input_fingerprint"])[:64]
+            ).hexdigest())[:64]
+            entry["evidence_fingerprint"] = str(
+                entry.get("evidence_fingerprint") or entry.get("input_fingerprint") or ""
+            )[:64]
             entry["last_tested_at"] = datetime.now(timezone.utc).isoformat() if tested > 0 else None
-            entry.pop("tested_point_fingerprints", None)
+            entry.pop("point_fingerprints", None)
+            entry.pop("prior_tested_point_fingerprints", None)
             entry.pop("outcomes", None)
             entry.pop("initial_state", None)
             output.append(entry)
-        output.sort(key=lambda item: (-item["priority_score"], item["target_locator"], item["task_id"]))
+        output.sort(key=lambda item: (
+            -int(item.get("priority_score", 0) or 0),
+            str(item.get("target_locator") or ""),
+            str(item.get("task_id") or ""),
+        ))
         return output[:300]
 
     @staticmethod

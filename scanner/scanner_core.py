@@ -21,6 +21,9 @@ from .utils import clean_for_json, redact_sensitive_text
 from .finding_quality import (
     DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
 )
+from .finding_intelligence import (
+    build_finding_identity, build_evidence_reference,
+)
 from .scan_context import ScanContext
 from .engine_contracts import (
     initialize_pipeline,
@@ -308,10 +311,20 @@ class EthicalSecurityScannerV7:
         self._finalize_lock = threading.Lock()
         self._finalized = False
 
-    def _context_for_module(self, module_name: str):
-        """Return a module-scoped context while retaining legacy test adapters."""
+    def _context_for_module(self, module_name: str, origin_stage: str = "detection"):
+        """Return a module- and stage-scoped context with legacy adapter support."""
         factory = getattr(getattr(self, "context", None), "for_module", None)
-        return factory(module_name) if callable(factory) else self.context
+        if not callable(factory):
+            return self.context
+        try:
+            return factory(module_name, origin_stage=origin_stage)
+        except TypeError:
+            context = factory(module_name)
+            try:
+                context.origin_stage = origin_stage
+            except Exception:
+                pass
+            return context
 
     def add_browser_replay_form(self, form: dict) -> bool:
         """Store a bounded browser-derived request body in worker memory only."""
@@ -867,7 +880,9 @@ class EthicalSecurityScannerV7:
                     continue
                 if getattr(cls, "IS_PASSIVE", False):
                     if not any(isinstance(item, cls) for item in self.passive_instances):
-                        self.passive_instances.append(cls(self._context_for_module(name)))
+                        self.passive_instances.append(
+                            cls(self._context_for_module(name, origin_stage="discovery"))
+                        )
                     self._module_plan["passive_observers"].append({
                         "name": name, "source": "operator_selected",
                     })
@@ -884,7 +899,7 @@ class EthicalSecurityScannerV7:
                     isinstance(instance, fingerprint_cls) for instance in self.passive_instances
                 ):
                     self.passive_instances.append(
-                        fingerprint_cls(self._context_for_module("FingerprintModule"))
+                        fingerprint_cls(self._context_for_module("FingerprintModule", origin_stage="discovery"))
                     )
                     self._module_plan["passive_observers"].append({
                         "name": "FingerprintModule", "source": "automatic",
@@ -1061,7 +1076,7 @@ class EthicalSecurityScannerV7:
 
                     if phase_number == 3 and not self._check_if_aborted():
                         for post_module in post_crawl_modules:
-                            self._execute_module(post_module)
+                            self._execute_module(post_module, origin_stage="discovery")
 
                         # Produce a planning-time browser map after crawler observations
                         # are complete. This preview preserves replay-form captures for
@@ -1069,7 +1084,9 @@ class EthicalSecurityScannerV7:
                         workflow_cls = all_classes.get("BrowserWorkflowAnalysisModule")
                         if workflow_cls is not None and "BrowserWorkflowAnalysisModule" in self._module_plan.get("scheduled_modules", []):
                             try:
-                                workflow_cls(self._context_for_module("BrowserWorkflowAnalysisModule")).run_preview()
+                                workflow_cls(self._context_for_module(
+                                    "BrowserWorkflowAnalysisModule", origin_stage="discovery"
+                                )).run_preview()
                                 self.context.set_shared_data("browser_workflow_preview_status", "completed")
                             except Exception as preview_error:
                                 self.context.set_shared_data("browser_workflow_preview_status", "failed")
@@ -1201,7 +1218,7 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to publish module state to Redis.")
 
-    def _execute_module(self, module_class):
+    def _execute_module(self, module_class, origin_stage: str = "detection"):
         name = module_class.__name__
         if self._check_if_aborted():
             self._record_module_state(name, "skipped", f"Module {name} skipped after cancellation.")
@@ -1209,7 +1226,7 @@ class EthicalSecurityScannerV7:
 
         self._record_module_state(name, "running", f"Module {name} started.")
         try:
-            module_context = self._context_for_module(name)
+            module_context = self._context_for_module(name, origin_stage=origin_stage)
             outcome = module_class(module_context).run()
             contract = normalize_module_outcome(outcome)
             marker = contract["module_status"]
@@ -1652,8 +1669,13 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to publish current scan phase.")
 
+        origin_stage = (
+            "discovery"
+            if phase_name in {"Recon", "Discovery", "Crawling"}
+            else "detection"
+        )
         futures = {
-            executor.submit(self._execute_module, cls): cls.__name__
+            executor.submit(self._execute_module, cls, origin_stage): cls.__name__
             for cls in module_classes
         }
 
@@ -2618,13 +2640,40 @@ class EthicalSecurityScannerV7:
                     # إعادة حفظ نظيفة (idempotent): نحذف صفوف هذا الفحص أولاً إن وُجدت
                     Vulnerability.query.filter_by(scan_id=self.scan_id).delete()
                     for f in findings:
+                        evidence_record = f.get("evidence", {})
+                        evidence_record = dict(evidence_record) if isinstance(evidence_record, dict) else {
+                            "legacy_evidence": clean_for_json(evidence_record)
+                        }
+                        # Keep original proof intact while adding safe, structured
+                        # references for cross-engine and asset-level traceability.
+                        evidence_record["_finding_intelligence"] = {
+                            "identity_version": f.get("identity_version"),
+                            "finding_id": f.get("finding_id"),
+                            "identity_key": f.get("identity_key"),
+                            "asset_locator": f.get("asset_locator"),
+                            "asset_linkage": f.get("asset_linkage", {}),
+                            "request_reference": f.get("request_reference"),
+                            "request_linkage": f.get("request_linkage", {}),
+                            "evidence_fingerprint": f.get("evidence_fingerprint"),
+                            "evidence_refs": f.get("evidence_refs", []),
+                            "evidence_provenance": f.get("evidence_provenance", {}),
+                            "verification": f.get("verification", {}),
+                            "correlation": f.get("correlation", {}),
+                            "source_modules": f.get("source_modules", []),
+                            "detection_origin": f.get("detection_origin"),
+                            "origin_stage": f.get("origin_stage"),
+                            "observation_origins": f.get("observation_origins", []),
+                            "aliases": f.get("aliases", []),
+                            "priority_score": f.get("priority_score"),
+                            "priority_band": f.get("priority_band"),
+                        }
                         db.session.add(Vulnerability(
                             name=str(f.get('name', 'Finding'))[:200],
                             severity=str(f.get('severity', 'Info')),
                             cwe=f.get('cwe'),
                             description=str(f.get('description', '')),
                             remediation=str(f.get('remediation', '')),
-                            evidence=json.dumps(clean_for_json(f.get('evidence', {})), ensure_ascii=False),
+                            evidence=json.dumps(clean_for_json(evidence_record), ensure_ascii=False),
                             cvss_score=f.get('cvss_score'),
                             confidence=f.get('confidence'),
                             scan_id=self.scan_id,
@@ -2667,7 +2716,7 @@ class EthicalSecurityScannerV7:
 
 
     def _correlate_findings_with_application_graph(self) -> dict:
-        """Link each finding to the closest in-scope route and typed graph evidence."""
+        """Attach findings to tested endpoints, source assets, input fields, and requests."""
         from .site_intelligence import sanitise_url
 
         graph = getattr(self, "_application_graph", None)
@@ -2675,92 +2724,180 @@ class EthicalSecurityScannerV7:
             graph = {}
         nodes = [item for item in graph.get("nodes", []) if isinstance(item, dict)]
         edges = [item for item in graph.get("edges", []) if isinstance(item, dict)]
+        graph_fingerprint = str(graph.get("fingerprint") or "")[:64]
         endpoint_types = {"route", "api_endpoint", "rpc_endpoint", "websocket_endpoint", "event_stream"}
-        endpoints = {
-            str(node.get("key")): node
-            for node in nodes
-            if node.get("type") in endpoint_types and node.get("key") and node.get("locator")
-        }
-        by_locator = {}
-        for key, node in endpoints.items():
-            by_locator.setdefault(str(node.get("locator")), []).append((key, node))
+        source_types = {"javascript_asset", "static_resource", "stylesheet", "script_asset"}
+        endpoints_by_locator, sources_by_locator, nodes_by_key = {}, {}, {}
+        for node in nodes:
+            key, locator = str(node.get("key") or ""), str(node.get("locator") or "")
+            if not key:
+                continue
+            nodes_by_key[key] = node
+            if not locator:
+                continue
+            if node.get("type") in endpoint_types:
+                endpoints_by_locator.setdefault(locator, []).append(node)
+            elif node.get("type") in source_types:
+                sources_by_locator.setdefault(locator, []).append(node)
 
         outgoing = {}
         for edge in edges:
-            source = str(edge.get("source_key") or "")
-            outgoing.setdefault(source, []).append(edge)
+            outgoing.setdefault(str(edge.get("source_key") or ""), []).append(edge)
+
+        allowed_hosts = getattr(self, "allowed_hosts", set()) or set()
+        policy = getattr(self, "network_policy", None)
+        allowed_ports = set(getattr(policy, "allowed_http_ports", (80, 443)) or (80, 443))
+
+        def safe_locator(raw):
+            if not isinstance(raw, str) or not raw:
+                return None
+            try:
+                return sanitise_url(raw, self.target_url, allowed_hosts, allowed_ports)
+            except Exception:
+                return None
 
         findings = self.results.get("vulnerabilities", [])
-        if not isinstance(findings, list):
-            findings = []
-        linked = 0
-        unmapped = 0
-        multi_engine = 0
+        findings = findings if isinstance(findings, list) else []
+        linked = source_linked = unmapped = multi_engine = request_linked = 0
 
         for finding in findings:
             if not isinstance(finding, dict):
                 continue
             evidence = finding.get("evidence", {})
             evidence = evidence if isinstance(evidence, dict) else {}
-            raw_url = str(
-                evidence.get("url")
-                or evidence.get("vulnerable_url")
-                or evidence.get("source_url")
-                or evidence.get("checked_url")
-                or ""
-            )
-            safe = sanitise_url(
-                raw_url,
-                self.target_url,
-                self.allowed_hosts,
-                set(self.network_policy.allowed_http_ports),
-            ) if raw_url else None
-            candidates = by_locator.get(str((safe or {}).get("locator") or ""), [])
-            endpoint_key, endpoint = candidates[0] if candidates else (None, None)
 
-            relation_types = []
-            input_field_keys = set()
-            form_keys = set()
+            raw_request = next((
+                evidence.get(key) for key in (
+                    "url", "vulnerable_url", "endpoint_url", "request_url",
+                    "checked_url", "original_url",
+                )
+                if isinstance(evidence.get(key), str) and evidence.get(key).strip()
+            ), "")
+            if not raw_request and finding.get("request_reference"):
+                raw_request = str(finding.get("request_locator") or "")
+            safe_request = safe_locator(raw_request)
+            request_locator = str((safe_request or {}).get("locator") or "")
+            endpoint_candidates = endpoints_by_locator.get(request_locator, [])
+            endpoint = endpoint_candidates[0] if endpoint_candidates else None
+            endpoint_key = str(endpoint.get("key") or "") if endpoint else None
+
+            # Source-code location is a separate asset relationship, not an endpoint fallback.
+            raw_source = evidence.get("source_url") or evidence.get("script_url") or ""
+            safe_source = safe_locator(raw_source)
+            source_locator = str((safe_source or {}).get("locator") or "")
+            source_candidates = sources_by_locator.get(source_locator, [])
+            source_asset = source_candidates[0] if source_candidates else None
+
+            relationship_types, field_keys, form_keys = [], set(), set()
+            field_names = {}
             if endpoint_key:
                 for edge in outgoing.get(endpoint_key, []):
                     relation = str(edge.get("type") or "")
                     if relation in {"accepts_input", "receives_browser_form"}:
-                        relation_types.append(relation)
+                        relationship_types.append(relation)
                         form_key = str(edge.get("target_key") or "")
                         if form_key:
                             form_keys.add(form_key)
                 for form_key in form_keys:
                     for edge in outgoing.get(form_key, []):
-                        if edge.get("type") == "contains_input":
-                            field_key = str(edge.get("target_key") or "")
-                            if field_key:
-                                input_field_keys.add(field_key)
-                                relation_types.append("contains_input")
+                        if edge.get("type") != "contains_input":
+                            continue
+                        field_key = str(edge.get("target_key") or "")
+                        field_node = nodes_by_key.get(field_key, {})
+                        if not field_key or not field_node:
+                            continue
+                        field_keys.add(field_key)
+                        relationship_types.append("contains_input")
+                        attributes = field_node.get("attributes", {})
+                        attributes = attributes if isinstance(attributes, dict) else {}
+                        name = str(
+                            attributes.get("name") or attributes.get("parameter")
+                            or attributes.get("field_name") or field_node.get("label") or ""
+                        ).casefold()
+                        if name:
+                            field_names[field_key] = name
 
-            correlation = {
+            parameter = str(
+                finding.get("parameter") or evidence.get("parameter")
+                or evidence.get("param") or evidence.get("input_name") or ""
+            ).casefold()
+            matched_fields = sorted(
+                key for key, value in field_names.items() if parameter and value == parameter
+            )
+            method = str(
+                finding.get("request_method") or evidence.get("method")
+                or evidence.get("http_method") or evidence.get("request_method") or "ANY"
+            ).upper()[:12]
+
+            finding["asset_linkage"] = {
                 "status": "linked" if endpoint_key else "unmapped",
-                "application_graph_fingerprint": str(graph.get("fingerprint") or "")[:64],
+                "asset_key": endpoint_key,
+                "asset_type": str(endpoint.get("type") or "")[:48] if endpoint else None,
+                "locator": request_locator[:2048] if endpoint else "",
+                "asset_fingerprint": str(endpoint.get("fingerprint") or "")[:64] if endpoint else "",
+                "graph_fingerprint": graph_fingerprint,
+            }
+            finding["request_linkage"] = {
+                "reference": str(finding.get("request_reference") or "")[:40],
+                "locator": request_locator[:2048],
+                "method": method,
+                "parameter": str(finding.get("parameter") or parameter)[:200],
+                "input_location": str(finding.get("input_location") or evidence.get("input_location") or "")[:24],
+                "related_input_field_keys": matched_fields[:20],
+                "request_body_retained": False,
+                "query_values_retained": False,
+            }
+            finding["evidence_provenance"] = {
+                "evidence_refs": [
+                    item for item in (finding.get("evidence_refs", []) or [])
+                    if isinstance(item, dict)
+                ][:20],
+                "source_asset_key": str(source_asset.get("key") or "") if source_asset else None,
+                "source_asset_type": str(source_asset.get("type") or "")[:48] if source_asset else None,
+                "source_locator": source_locator[:2048] if source_asset else "",
+                "source_asset_fingerprint": str(source_asset.get("fingerprint") or "")[:64] if source_asset else "",
+                "source_reference_status": "linked" if source_asset else (
+                    "observed_unmapped" if safe_source else "not_provided"
+                ),
+            }
+            finding["correlation"] = {
+                "status": "linked" if endpoint_key else "unmapped",
+                "application_graph_fingerprint": graph_fingerprint,
                 "application_asset_key": endpoint_key,
                 "endpoint_type": str(endpoint.get("type") or "")[:48] if endpoint else None,
                 "endpoint_locator": str(endpoint.get("locator") or "")[:2048] if endpoint else None,
-                "relationship_types": sorted(set(relation_types))[:8],
-                "related_input_field_keys": sorted(input_field_keys)[:20],
+                "relationship_types": sorted(set(relationship_types))[:8],
+                "related_input_field_keys": sorted(field_keys)[:20],
+                "matched_input_field_keys": matched_fields[:20],
             }
-            finding["correlation"] = correlation
+
             sources = finding.get("source_modules", [])
-            if isinstance(sources, list) and len(set(str(item) for item in sources if item)) > 1:
+            source_count = len(set(
+                str(item) for item in sources if isinstance(item, str) and item
+            )) if isinstance(sources, list) else 0
+            if source_count >= 2:
                 multi_engine += 1
+                finding["multi_source_corroboration_status"] = "pending_evidence_verification"
+            else:
+                finding["multi_source_corroboration_status"] = "single_engine"
             if endpoint_key:
                 linked += 1
-            else:
+            elif not source_asset:
                 unmapped += 1
+            if source_asset:
+                source_linked += 1
+            if request_locator:
+                request_linked += 1
 
         return {
             "findings_considered": len([item for item in findings if isinstance(item, dict)]),
             "linked_to_application_assets": linked,
+            "linked_to_source_assets": source_linked,
+            "linked_to_original_requests": request_linked,
             "unmapped_findings": unmapped,
-            "corroborated_by_multiple_engines": multi_engine,
-            "graph_fingerprint": str(graph.get("fingerprint") or "")[:64],
+            "multi_engine_source_candidates": multi_engine,
+            "corroborated_by_multiple_engines": 0,
+            "graph_fingerprint": graph_fingerprint,
         }
 
     def _verify_findings(self) -> dict:
@@ -2781,27 +2918,65 @@ class EthicalSecurityScannerV7:
             finding["verification"] = verification
             state = verification.get("verification_status", "invalid_record")
             counts[state] = counts.get(state, 0) + 1
-            if verification.get("cross_engine_corroborated"):
+            corroborated = verification.get("cross_engine_corroborated") is True
+            if corroborated:
                 counts["cross_engine_corroborated"] += 1
+            sources = finding.get("source_modules", [])
+            source_count = len(set(
+                str(item) for item in sources if isinstance(item, str) and item
+            )) if isinstance(sources, list) else 0
+            finding["multi_source_corroboration_status"] = (
+                "independent_multi_engine" if corroborated
+                else "unverified_multi_source_claim" if source_count >= 2
+                else "single_engine"
+            )
+            correlation = finding.get("correlation", {})
+            if isinstance(correlation, dict):
+                correlation["cross_engine_corroborated"] = corroborated
+                correlation["corroboration_status"] = finding[
+                    "multi_source_corroboration_status"
+                ]
+
+        # Correlation is executed immediately before verification. Update its
+        # summary only after the evidence gate has decided what is corroborated.
+        pipeline = self.results.get("pipeline", {})
+        stages = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
+        correlation_stage = stages.get("correlation", {}) if isinstance(stages, dict) else {}
+        correlation_summary = correlation_stage.get("summary", {}) if isinstance(correlation_stage, dict) else {}
+        if isinstance(correlation_summary, dict):
+            source_candidates = max(
+                0, int(correlation_summary.get("multi_engine_source_candidates", 0) or 0)
+            )
+            correlation_summary["corroborated_by_multiple_engines"] = counts[
+                "cross_engine_corroborated"
+            ]
+            correlation_summary["multi_source_without_independent_proof"] = max(
+                0, source_candidates - counts["cross_engine_corroborated"]
+            )
 
         return {
             "findings_considered": sum(
                 1 for item in findings if isinstance(item, dict)
             ),
             **counts,
+            "multi_source_without_independent_proof": sum(
+                1 for item in findings
+                if isinstance(item, dict)
+                and item.get("multi_source_corroboration_status") == "unverified_multi_source_claim"
+            ),
             "verification_mode": "offline_evidence_integrity",
             "active_verification_performed": False,
         }
 
     def add_vulnerability(
         self, name, severity, description, cwe, remediation, evidence,
-        cve=None, confidence=None, source_module=None,
+        cve=None, confidence=None, source_module=None, source_stage=None,
     ):
-        """Add a normalized finding with evidence-aware confidence and deduplication.
+        """Publish one stable finding identity and merge independent engine observations.
 
-        A module's confidence is treated as a claim, not ground truth: the
-        evidence assessment applies a transparent upper bound. Weakly evidenced
-        Critical/High findings remain visible but are explicitly flagged for review.
+        Display titles are not identities: two engines describing the same CWE,
+        endpoint, method, and input are consolidated into one finding. Different
+        methods, parameters, or CWE classes remain distinct.
         """
         finding_name = str(name or "Unclassified finding").strip()[:200]
         if not finding_name:
@@ -2823,109 +2998,204 @@ class EthicalSecurityScannerV7:
         if not isinstance(normalized_evidence, dict):
             normalized_evidence = {"raw_evidence": normalized_evidence}
 
-        url_key = str(
-            normalized_evidence.get("url")
-            or normalized_evidence.get("vulnerable_url")
-            or normalized_evidence.get("source_url")
-            or normalized_evidence.get("checked_url")
-            or ""
-        ).strip()
-        param_key = str(normalized_evidence.get("parameter") or "").strip()
+        source_value = str(source_module)[:96] if source_module else None
+        stage_value = str(source_stage or "detection").strip().casefold()
+        origin_stage = (
+            stage_value if stage_value in {"discovery", "detection"} else "detection"
+        )
+        detection_origin = (
+            "passive_discovery_observation"
+            if origin_stage == "discovery"
+            else "detection_engine"
+        )
+        identity = build_finding_identity(
+            finding_name, cwe_value, normalized_evidence, source_value
+        )
         confidence_claim, confidence_source = normalize_confidence(confidence)
         evidence_assessment = assess_evidence(normalized_evidence)
         effective_confidence = round(
             min(confidence_claim, evidence_assessment["confidence_cap"]), 2
         )
+        review_thresholds = {
+            "Critical": 0.70, "High": 0.65, "Medium": 0.55,
+            "Low": 0.45, "Info": 0.30,
+        }
         needs_review = (
-            normalized_severity in {"Critical", "High"}
-            and (
-                evidence_assessment["strength"] in {"limited", "insufficient"}
-                or effective_confidence < 0.65
-            )
+            evidence_assessment["strength"] in {"limited", "insufficient"}
+            or effective_confidence < review_thresholds[normalized_severity]
         )
+        severity_rank = {"Info": 0, "Low": 1, "Medium": 2, "High": 3, "Critical": 4}
+        priority_weight = {"Info": 10, "Low": 30, "Medium": 55, "High": 80, "Critical": 100}
 
         with self.vulnerability_lock:
             vulnerabilities = self.results.setdefault("vulnerabilities", [])
             self.results.setdefault("risk_score", 0)
 
-            # A malformed legacy entry must not abort the scan. CWE is part of
-            # identity: one endpoint/parameter can contain distinct weakness classes.
             for existing in vulnerabilities:
                 if not isinstance(existing, dict):
                     continue
+                existing_identity = existing.get("identity_key")
+                if not existing_identity:
+                    legacy_identity = build_finding_identity(
+                        existing.get("name"),
+                        existing.get("cwe"),
+                        existing.get("evidence", {}),
+                        existing.get("source_module"),
+                    )
+                    existing_identity = legacy_identity["identity_key"]
+                    existing.update({
+                        "identity_version": legacy_identity["identity_version"],
+                        "identity_key": existing_identity,
+                        "finding_id": legacy_identity["finding_id"],
+                        "identity_components": legacy_identity["identity_components"],
+                        "asset_locator": legacy_identity["asset_locator"],
+                        "request_locator": legacy_identity["request_locator"],
+                        "source_locator": legacy_identity["source_locator"],
+                        "request_reference": legacy_identity["request_reference"],
+                        "request_method": legacy_identity["request_method"],
+                        "parameter": legacy_identity["parameter"],
+                        "input_location": legacy_identity["input_location"],
+                    })
+
+                if existing_identity != identity["identity_key"]:
+                    continue
+
                 existing_evidence = existing.get("evidence")
                 if not isinstance(existing_evidence, dict):
                     existing_evidence = {}
-                existing_url = str(
-                    existing_evidence.get("url")
-                    or existing_evidence.get("vulnerable_url")
-                    or existing_evidence.get("source_url")
-                    or existing_evidence.get("checked_url")
-                    or ""
-                ).strip()
-                existing_param = str(existing_evidence.get("parameter") or "").strip()
-                existing_cwe = existing.get("cwe")
-                if (
-                    existing.get("name") == finding_name
-                    and existing_url == url_key
-                    and existing_param == param_key
-                    and str(existing_cwe or "").casefold() == str(cwe_value or "").casefold()
+                merged_evidence = merge_observation(
+                    existing_evidence, normalized_evidence
+                )
+                merged_assessment = assess_evidence(merged_evidence)
+
+                prior_claim = existing.get(
+                    "confidence_before_evidence_cap",
+                    existing.get("confidence", DEFAULT_CONFIDENCE),
+                )
+                try:
+                    prior_claim = float(prior_claim)
+                except (TypeError, ValueError, OverflowError):
+                    prior_claim = DEFAULT_CONFIDENCE
+                if not math.isfinite(prior_claim) or not 0.0 <= prior_claim <= 1.0:
+                    prior_claim = DEFAULT_CONFIDENCE
+                if confidence_claim > prior_claim:
+                    best_claim = confidence_claim
+                    best_source = confidence_source
+                else:
+                    best_claim = prior_claim
+                    best_source = existing.get("confidence_source", confidence_source)
+
+                merged_confidence = round(
+                    min(best_claim, merged_assessment["confidence_cap"]), 2
+                )
+                existing["evidence"] = merged_evidence
+                existing["evidence_assessment"] = merged_assessment
+                existing["confidence_before_evidence_cap"] = round(best_claim, 2)
+                existing["confidence_source"] = best_source
+                existing["confidence"] = merged_confidence
+                existing["corroboration_count"] = merged_assessment["observation_count"]
+
+                old_severity = self._normalize_severity(existing.get("severity"))
+                if severity_rank[normalized_severity] > severity_rank[old_severity]:
+                    existing["severity"] = normalized_severity
+                    self.results["risk_score"] = max(
+                        0,
+                        int(self.results.get("risk_score", 0))
+                        + SEVERITY_SCORES[normalized_severity]
+                        - SEVERITY_SCORES[old_severity],
+                    )
+                effective_severity = self._normalize_severity(existing.get("severity"))
+                existing["cvss_score"] = APPROX_CVSS_SCORES[effective_severity]
+                existing["cvss_is_estimate"] = True
+                existing["cvss_estimate_method"] = "severity_bucket_not_official_cvss"
+                existing["evidence_review_required"] = (
+                    merged_assessment["strength"] in {"limited", "insufficient"}
+                    or merged_confidence < review_thresholds[effective_severity]
+                )
+                existing["priority_score"] = round(
+                    priority_weight[effective_severity] * (0.5 + 0.5 * merged_confidence)
+                )
+                existing["priority_band"] = (
+                    "critical" if existing["priority_score"] >= 85
+                    else "high" if existing["priority_score"] >= 65
+                    else "medium" if existing["priority_score"] >= 40
+                    else "low"
+                )
+
+                aliases = existing.get("aliases", [])
+                if not isinstance(aliases, list):
+                    aliases = []
+                if finding_name != existing.get("name") and finding_name not in aliases:
+                    aliases.append(finding_name)
+                existing["aliases"] = list(dict.fromkeys(
+                    str(item)[:200] for item in aliases if item
+                ))[:12]
+
+                prior_sources = existing.get("source_modules", [])
+                if not isinstance(prior_sources, list):
+                    prior_sources = []
+                if existing.get("source_module"):
+                    prior_sources.append(existing["source_module"])
+                if source_value:
+                    prior_sources.append(source_value)
+                sources = sorted({
+                    str(item).strip()[:96]
+                    for item in prior_sources
+                    if isinstance(item, str) and item.strip()
+                })[:12]
+                if sources:
+                    existing["source_modules"] = sources
+                    existing.setdefault("source_module", sources[0])
+
+                observed_at = datetime.now(timezone.utc).isoformat()
+                evidence_ref = build_evidence_reference(
+                    existing.get("finding_id") or identity["finding_id"],
+                    source_value,
+                    identity["evidence_fingerprint"],
+                    observed_at,
+                )
+                evidence_refs = existing.get("evidence_refs", [])
+                if not isinstance(evidence_refs, list):
+                    evidence_refs = []
+                if not any(
+                    isinstance(item, dict) and item.get("id") == evidence_ref["id"]
+                    for item in evidence_refs
                 ):
-                    merged_evidence = merge_observation(
-                        existing_evidence, normalized_evidence
-                    )
-                    merged_assessment = assess_evidence(merged_evidence)
-                    prior_claim = existing.get(
-                        "confidence_before_evidence_cap",
-                        existing.get("confidence", DEFAULT_CONFIDENCE),
-                    )
-                    try:
-                        prior_claim = float(prior_claim)
-                    except (TypeError, ValueError, OverflowError):
-                        prior_claim = DEFAULT_CONFIDENCE
-                    if not math.isfinite(prior_claim) or not 0.0 <= prior_claim <= 1.0:
-                        prior_claim = DEFAULT_CONFIDENCE
+                    evidence_refs.append(evidence_ref)
+                existing["evidence_refs"] = evidence_refs[-20:]
+                origins = existing.get("observation_origins", [])
+                if not isinstance(origins, list):
+                    origins = []
+                origin_record = {
+                    "module": source_value or "unknown-engine",
+                    "origin": detection_origin,
+                }
+                if origin_record not in origins:
+                    origins.append(origin_record)
+                existing["observation_origins"] = origins[-20:]
+                origin_kinds = {
+                    item.get("origin") for item in origins if isinstance(item, dict)
+                }
+                existing["detection_origin"] = (
+                    "mixed_observation_and_detection"
+                    if origin_kinds == {
+                        "passive_discovery_observation", "detection_engine"
+                    }
+                    else detection_origin
+                )
+                existing["origin_stage"] = (
+                    "discovery_and_detection"
+                    if len(origin_kinds) > 1
+                    else origin_stage
+                )
+                existing["last_observed_at"] = observed_at
+                return
 
-                    if confidence_claim > prior_claim:
-                        best_claim = confidence_claim
-                        best_source = confidence_source
-                    else:
-                        best_claim = prior_claim
-                        best_source = existing.get("confidence_source", confidence_source)
-
-                    merged_confidence = round(
-                        min(best_claim, merged_assessment["confidence_cap"]), 2
-                    )
-                    existing["evidence"] = merged_evidence
-                    existing["evidence_assessment"] = merged_assessment
-                    existing["confidence_before_evidence_cap"] = round(best_claim, 2)
-                    existing["confidence_source"] = best_source
-                    existing["confidence"] = merged_confidence
-                    existing["corroboration_count"] = merged_assessment["observation_count"]
-                    existing["evidence_review_required"] = (
-                        existing.get("severity") in {"Critical", "High"}
-                        and (
-                            merged_assessment["strength"] in {"limited", "insufficient"}
-                            or merged_confidence < 0.65
-                        )
-                    )
-                    prior_sources = existing.get("source_modules", [])
-                    if not isinstance(prior_sources, list):
-                        prior_sources = []
-                    if existing.get("source_module"):
-                        prior_sources.append(existing["source_module"])
-                    if source_module:
-                        prior_sources.append(str(source_module)[:96])
-                    sources = sorted({
-                        str(item).strip()[:96]
-                        for item in prior_sources
-                        if isinstance(item, str) and item.strip()
-                    })[:12]
-                    if sources:
-                        existing["source_modules"] = sources
-                        existing.setdefault("source_module", sources[0])
-                    return
-
+            detected_at = datetime.now(timezone.utc).isoformat()
+            finding_id = identity["finding_id"]
+            evidence_ref = build_evidence_reference(
+                finding_id, source_value, identity["evidence_fingerprint"], detected_at
+            )
             self.results["vulnerabilities"].append({
                 "name": finding_name,
                 "severity": normalized_severity,
@@ -2934,18 +3204,47 @@ class EthicalSecurityScannerV7:
                 "remediation": str(remediation or ""),
                 "evidence": normalized_evidence,
                 "cve": str(cve)[:64] if cve is not None else None,
+                "identity_version": identity["identity_version"],
+                "identity_key": identity["identity_key"],
+                "finding_id": finding_id,
+                "identity_components": identity["identity_components"],
+                "asset_locator": identity["asset_locator"],
+                "request_locator": identity["request_locator"],
+                "source_locator": identity["source_locator"],
+                "request_reference": identity["request_reference"],
+                "request_method": identity["request_method"],
+                "parameter": identity["parameter"],
+                "input_location": identity["input_location"],
+                "evidence_fingerprint": identity["evidence_fingerprint"],
+                "evidence_refs": [evidence_ref],
                 "confidence": effective_confidence,
                 "confidence_before_evidence_cap": round(confidence_claim, 2),
                 "confidence_source": confidence_source,
                 "evidence_assessment": evidence_assessment,
                 "corroboration_count": 1,
                 "evidence_review_required": needs_review,
+                "priority_score": round(
+                    priority_weight[normalized_severity] * (0.5 + 0.5 * effective_confidence)
+                ),
+                "priority_band": (
+                    "critical" if round(priority_weight[normalized_severity] * (0.5 + 0.5 * effective_confidence)) >= 85
+                    else "high" if round(priority_weight[normalized_severity] * (0.5 + 0.5 * effective_confidence)) >= 65
+                    else "medium" if round(priority_weight[normalized_severity] * (0.5 + 0.5 * effective_confidence)) >= 40
+                    else "low"
+                ),
                 "cvss_score": APPROX_CVSS_SCORES[normalized_severity],
                 "cvss_is_estimate": True,
                 "cvss_estimate_method": "severity_bucket_not_official_cvss",
-                "detected_at": datetime.now(timezone.utc).isoformat(),
-                "source_module": str(source_module)[:96] if source_module else None,
-                "source_modules": [str(source_module)[:96]] if source_module else [],
+                "detected_at": detected_at,
+                "last_observed_at": detected_at,
+                "source_module": source_value,
+                "source_modules": [source_value] if source_value else [],
+                "detection_origin": detection_origin,
+                "origin_stage": origin_stage,
+                "observation_origins": ([{
+                    "module": source_value,
+                    "origin": detection_origin,
+                }] if source_value else []),
             })
             self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
 

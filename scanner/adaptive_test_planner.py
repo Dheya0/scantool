@@ -107,6 +107,35 @@ def build_adaptive_test_plan(
     tasks_by_id = {}
     module_scores = defaultdict(int)
 
+    def asset_behavior_fingerprint(asset_key: str) -> str:
+        """Fingerprint only observations causally/structurally attached to this asset."""
+        signals = set()
+        for edge in outgoing.get(asset_key, []):
+            target_key = str(edge.get("target_key") or "")
+            target = by_key.get(target_key, {})
+            if target.get("type") in {"response_variation", "dom_transition"}:
+                signals.add(
+                    f"{target_key}|{target.get('fingerprint') or ''}|{target.get('attributes') or {}}"
+                )
+
+        for edge in incoming.get(asset_key, []):
+            source_key = str(edge.get("source_key") or "")
+            source = by_key.get(source_key, {})
+            if source.get("type") not in {"browser_flow_step", "page"}:
+                continue
+            signals.add(
+                f"{source_key}|{source.get('fingerprint') or ''}|{edge.get('type') or ''}"
+            )
+            for related_edge in outgoing.get(source_key, []):
+                related_key = str(related_edge.get("target_key") or "")
+                related = by_key.get(related_key, {})
+                if related.get("type") in {"response_variation", "dom_transition"}:
+                    signals.add(
+                        f"{related_key}|{related.get('fingerprint') or ''}|{related.get('attributes') or {}}"
+                    )
+
+        return _digest("|".join(sorted(signals)) if signals else "no_observed_behavior")
+
     def add_task(
         asset: dict,
         family: str,
@@ -198,12 +227,18 @@ def build_adaptive_test_plan(
             str(item)[:200] for item in (evidence or []) if item
         ))
         operation_identity = str(operation.get("key") or "") if operation else ""
+        behavior_fingerprint = asset_behavior_fingerprint(asset_key)
         task_evidence_fingerprint = _digest(
-            f"{asset.get('fingerprint') or ''}|{evidence_identity}|{operation_identity}"
+            f"{asset.get('fingerprint') or ''}|{evidence_identity}|"
+            f"{operation_identity}|{behavior_fingerprint}"
         )
         same_evidence = bool(
             task_memory.get("evidence_fingerprint")
             and str(task_memory.get("evidence_fingerprint")) == task_evidence_fingerprint
+        )
+        same_behavior = bool(
+            task_memory.get("behavior_fingerprint")
+            and str(task_memory.get("behavior_fingerprint")) == behavior_fingerprint
         )
         defer_known_clean = (
             mode == "read_only_candidate"
@@ -229,6 +264,7 @@ def build_adaptive_test_plan(
             "target_asset_key": asset_key,
             "target_fingerprint": str(asset.get("fingerprint") or "")[:64],
             "evidence_fingerprint": task_evidence_fingerprint,
+            "behavior_fingerprint": behavior_fingerprint,
             "target_type": str(asset.get("type") or "")[:48],
             "target_locator": locator[:2048],
             "target_label": str(asset.get("label") or asset.get("type") or "Asset")[:120],
@@ -250,9 +286,17 @@ def build_adaptive_test_plan(
                 "previous_state": prior_state[:32],
                 "same_target_fingerprint": same_target,
                 "same_evidence_fingerprint": same_evidence,
+                "same_behavior_fingerprint": same_behavior,
+                "behavior_fingerprint": behavior_fingerprint,
                 "due": prior_due,
                 "observation_count": max(0, min(1000000, int(task_memory.get("observation_count", 0) or 0))),
                 "last_tested_at": str(task_memory.get("last_tested_at") or "")[:40] or None,
+                "input_fingerprint": str(task_memory.get("input_fingerprint") or "")[:64],
+                "tested_point_fingerprints": [
+                    str(value)[:64]
+                    for value in (task_memory.get("tested_point_fingerprints", []) or [])[:500]
+                    if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                ],
             },
             "deferred_reason": "recent_clean_assessment_same_fingerprint" if defer_known_clean else None,
             "reasons": list(dict.fromkeys(str(item)[:180] for item in reasons if item))[:_MAX_REASONS],

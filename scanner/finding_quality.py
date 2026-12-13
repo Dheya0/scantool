@@ -65,9 +65,9 @@ _PAYLOAD_KEYS = (
     "request_payload",
 )
 _RESPONSE_KEYS = (
-    "status_code", "response_status", "response_excerpt", "response_marker",
-    "response_hash", "response_time_ms", "measured_latency", "location_header",
-    "error_signature", "reflected", "returned_content", "exposed_reference",
+    "response_marker", "error_signature", "reflected", "returned_content",
+    "exposed_reference", "reflection_marker", "execution_marker",
+    "payload_observed", "injection_confirmed", "command_output_marker",
 )
 _BASELINE_KEYS = (
     "baseline", "baseline_status", "baseline_status_code", "baseline_length",
@@ -87,7 +87,7 @@ _CONFIGURATION_KEYS = (
 _STRUCTURED_KEYS = (
     "surfaces", "surface_counts", "issuer", "source_count",
     "embedded_source_count", "git_metadata", "api_documentation",
-    "identity_metadata",
+    "identity_metadata", "probes",
 )
 
 
@@ -114,10 +114,98 @@ def normalize_confidence(value: Any) -> tuple[float, str]:
 
 
 def _present(evidence: dict, keys: tuple[str, ...]) -> list[str]:
-    return [
-        key for key in keys
-        if key in evidence and evidence[key] is not None and evidence[key] != ""
-    ]
+    def meaningful(value):
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return bool(value.strip())
+        if isinstance(value, bool):
+            return value is True
+        if isinstance(value, (dict, list, tuple, set)):
+            return bool(value)
+        return True
+
+    return [key for key in keys if key in evidence and meaningful(evidence[key])]
+
+
+def _has_actual_response_signal(evidence: dict) -> bool:
+    """A status code or response time alone is not proof that a probe worked."""
+    if any(_present(evidence, _RESPONSE_KEYS)):
+        return True
+    return any(
+        evidence.get(key) is True
+        for key in ("reflected", "payload_observed", "injection_confirmed", "command_executed")
+    )
+
+
+def _has_material_difference(evidence: dict) -> bool:
+    """Require an observed comparison delta rather than the mere presence of baselines."""
+    pairs = (
+        ("baseline_status", "probe_status"),
+        ("baseline_status_code", "probe_status_code"),
+        ("baseline_length", "probe_length"),
+        ("baseline_len", "probe_len"),
+        ("baseline_response_hash", "probe_response_hash"),
+        ("baseline_hash", "probe_hash"),
+        ("baseline_response", "probe_response"),
+        ("normal_response", "test_response"),
+    )
+    for before_key, after_key in pairs:
+        if before_key in evidence and after_key in evidence:
+            before, after = evidence[before_key], evidence[after_key]
+            if before is not None and after is not None and before != after:
+                return True
+
+    baseline = evidence.get("baseline")
+    probe = evidence.get("probe")
+    if isinstance(baseline, dict) and isinstance(probe, dict):
+        for key in ("status", "status_code", "length", "body_hash", "response_hash", "content_type"):
+            if key in baseline and key in probe and baseline[key] != probe[key]:
+                return True
+    elif isinstance(baseline, (str, int, float)) and isinstance(probe, type(baseline)):
+        if baseline != probe:
+            return True
+
+    difference = evidence.get("difference")
+    if isinstance(difference, bool):
+        return difference
+    if isinstance(difference, (int, float)):
+        return difference != 0
+    comparison = evidence.get("comparison")
+    if isinstance(comparison, dict):
+        if comparison.get("different") is True:
+            return True
+        # The adaptive Boolean SQL verifier records a repeatable, constant-only
+        # true/false predicate split. Treat it as differential only when every
+        # required similarity and repeatability threshold is explicitly met.
+        required = (
+            comparison.get("baseline_to_true_similarity"),
+            comparison.get("baseline_to_false_similarity"),
+            comparison.get("true_to_false_similarity"),
+            comparison.get("true_branch_repeatability"),
+            comparison.get("false_branch_repeatability"),
+        )
+        try:
+            baseline_true, baseline_false, branch, repeat_true, repeat_false = (
+                float(value) for value in required
+            )
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if (
+            comparison.get("independent_predicate_pair") is True
+            and 0.0 <= baseline_true <= 1.0
+            and 0.0 <= baseline_false <= 1.0
+            and 0.0 <= branch <= 1.0
+            and 0.0 <= repeat_true <= 1.0
+            and 0.0 <= repeat_false <= 1.0
+            and baseline_true >= 0.90
+            and baseline_false <= 0.82
+            and branch <= 0.82
+            and repeat_true >= 0.94
+            and repeat_false >= 0.94
+        ):
+            return True
+    return False
 
 
 def _classify_one(evidence: dict) -> tuple[str, list[str]]:
@@ -126,16 +214,20 @@ def _classify_one(evidence: dict) -> tuple[str, list[str]]:
 
     probes = evidence.get("probes")
     if isinstance(probes, list) and len(probes) >= 2:
-        valid_origins = [
-            item for item in probes
-            if isinstance(item, dict)
-            and item.get("origin")
-            and "allow_origin" in item
-            and "allow_credentials" in item
-        ]
-        if len(valid_origins) >= 2:
-            return "cross_origin_matrix", ["probes.origin", "probes.allow_origin",
-                                           "probes.allow_credentials"]
+        reflected_origins = set()
+        for item in probes:
+            if not isinstance(item, dict):
+                continue
+            origin = str(item.get("origin") or "").strip().rstrip("/").casefold()
+            allow_origin = str(item.get("allow_origin") or "").strip().rstrip("/").casefold()
+            credentials = str(item.get("allow_credentials") or "").strip().casefold()
+            credentials_allowed = credentials in {"true", "1", "yes"}
+            if origin and allow_origin == origin and credentials_allowed:
+                reflected_origins.add(origin)
+        if len(reflected_origins) >= 2:
+            return "cross_origin_matrix", [
+                "probes.origin", "probes.allow_origin", "probes.allow_credentials"
+            ]
 
     interaction_id = evidence.get("interaction_id") or evidence.get("oob_interaction_id")
     interaction_confirmed = any(
@@ -147,12 +239,12 @@ def _classify_one(evidence: dict) -> tuple[str, list[str]]:
 
     baseline = _present(evidence, _BASELINE_KEYS)
     probe_result = _present(evidence, _PROBE_RESULT_KEYS)
-    if baseline and probe_result:
+    if baseline and probe_result and _has_material_difference(evidence):
         return "differential_response", baseline + probe_result
 
     payload = _present(evidence, _PAYLOAD_KEYS)
     response = _present(evidence, _RESPONSE_KEYS)
-    if payload and response:
+    if payload and _has_actual_response_signal(evidence):
         return "response_verified", payload + response
 
     has_source = bool(evidence.get("source"))
@@ -201,11 +293,20 @@ def assess_evidence(evidence: dict) -> dict:
     )
     best_class, signals = classified[best_index]
     metadata = _EVIDENCE_CLASSES[best_class]
+    supporting_observation_count = sum(
+        1 for evidence_class, _signals in classified
+        if _EVIDENCE_CLASSES[evidence_class]["strength"] in {"strong", "moderate"}
+    )
     location_present = any(_present(item, _LOCATION_KEYS) for item in observations)
     payload_present = any(_present(item, _PAYLOAD_KEYS) for item in observations)
-    response_present = any(_present(item, _RESPONSE_KEYS) for item in observations)
+    response_present = any(
+        _has_actual_response_signal(item) or _has_material_difference(item)
+        for item in observations
+    )
     baseline_present = any(
-        _present(item, _BASELINE_KEYS) and _present(item, _PROBE_RESULT_KEYS)
+        _present(item, _BASELINE_KEYS)
+        and _present(item, _PROBE_RESULT_KEYS)
+        and _has_material_difference(item)
         for item in observations
     )
 
@@ -230,7 +331,8 @@ def assess_evidence(evidence: dict) -> dict:
         "signals": signals[:12],
         "missing": missing,
         "observation_count": len(observations),
-        "corroborated": len(observations) > 1,
+        "supporting_observation_count": supporting_observation_count,
+        "corroborated": supporting_observation_count > 1,
     }
 
 
