@@ -1894,6 +1894,12 @@ def _safe_export_pipeline(pipeline):
         "version": 1,
         "status": pipeline.get("status") if isinstance(pipeline.get("status"), str) and pipeline.get("status") in allowed_statuses else "unknown",
         "terminal_outcome": pipeline.get("terminal_outcome") if pipeline.get("terminal_outcome") in {"completed", "partial", "failed", "cancelled"} else "unknown",
+        "termination_reason_code": (
+            pipeline.get("termination_reason_code")
+            if isinstance(pipeline.get("termination_reason_code"), str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", pipeline.get("termination_reason_code"))
+            else None
+        ),
         "flow": [name for name in pipeline.get("flow", []) if name in stage_names]
         if isinstance(pipeline.get("flow", []), list) else list(stage_names),
         "stages": {},
@@ -1905,7 +1911,7 @@ def _safe_export_pipeline(pipeline):
         "corroborated_by_multiple_engines", "evidence_supported",
         "manual_review_required", "invalid_record", "cross_engine_corroborated",
         "active_verification_performed", "verification_mode", "graph_fingerprint",
-        "reason_code", "reason",
+        "reason_code", "reason", "prerequisites",
     }
     stages = pipeline.get("stages", {})
     if isinstance(stages, dict):
@@ -2020,6 +2026,41 @@ def _safe_export_coverage(coverage):
                 safe_states[name] = state
         if safe_states:
             safe["module_states"] = safe_states
+
+    lifecycle = coverage.get("module_execution_records", {})
+    if isinstance(lifecycle, dict):
+        safe_lifecycle = {}
+        for name, record in list(lifecycle.items())[:300]:
+            if (
+                not isinstance(name, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name)
+                or not isinstance(record, dict)
+            ):
+                continue
+            state = record.get("status")
+            if not isinstance(state, str) or state not in {
+                "queued", "running", "completed", "partial", "cached",
+                "failed", "skipped", "timed_out", "cancelled",
+            }:
+                continue
+            item = {"status": state}
+            for field in ("queued_at", "started_at", "finished_at"):
+                stamp = record.get(field)
+                if isinstance(stamp, str):
+                    item[field] = stamp[:48]
+            duration = record.get("duration_seconds")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 <= duration <= 86400:
+                item["duration_seconds"] = round(float(duration), 3)
+            reason_code = record.get("reason_code")
+            if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+                item["reason_code"] = reason_code
+            reason = record.get("reason")
+            if isinstance(reason, str) and reason:
+                item["reason"] = redact_sensitive_text(reason, max_length=180)
+            safe_lifecycle[name] = item
+        if safe_lifecycle:
+            safe["module_execution_records"] = safe_lifecycle
+
     raw_counts = coverage.get("counts", {})
     count_fields = {
         "scheduled", "completed", "partial", "cached", "skipped", "failed",
