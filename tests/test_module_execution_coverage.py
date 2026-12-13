@@ -6,6 +6,7 @@ import threading
 import pytest
 
 import scanner.scanner_core as core
+from scanner.engine_contracts import initialize_pipeline, record_pipeline_stage
 from scanner.scanner_core import EthicalSecurityScannerV7
 
 
@@ -30,6 +31,12 @@ def _engine(monkeypatch):
     engine._module_total = 1
     engine._check_if_aborted = lambda: False
     engine._record_runtime_error = lambda *_args: None
+    # Unit tests call graph planning directly; model the production prerequisite
+    # that discovery has already reached a usable terminal state.
+    initialize_pipeline(engine.results)
+    record_pipeline_stage(
+        engine.results, "discovery", "completed", {"test_fixture": True}
+    )
     return engine
 
 
