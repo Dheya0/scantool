@@ -69,9 +69,6 @@ class EncryptedText(TypeDecorator):
         if value is None:
             return None
         plaintext = value if isinstance(value, str) else str(value)
-        if plaintext.startswith(_ENCRYPTED_PREFIX):
-            # Avoid double-encrypting values supplied by a migration or bulk copy.
-            return plaintext
         key_ring = _fernet_key_ring()
         token = key_ring[0].encrypt(plaintext.encode("utf-8")).decode("ascii")
         return _ENCRYPTED_PREFIX + token
