@@ -277,6 +277,75 @@
           <div class="col-md-4">تغطية السطح: <strong>{{ coverage.get('surface_coverage_completeness','غير متاح') }}</strong></div>
           <div class="col-md-4">التغطية الإجمالية: <strong>{{ coverage.get('overall_coverage_completeness','غير متاح') }}</strong></div>
         </div>
+
+        {% set asset_coverage_raw = coverage.get('asset_coverage', {}) %}
+        {% set asset_coverage = asset_coverage_raw if asset_coverage_raw is mapping else {} %}
+        {% set asset_counts_raw = asset_coverage.get('counts', {}) %}
+        {% set asset_counts = asset_counts_raw if asset_counts_raw is mapping else {} %}
+        <div class="card recon-card mb-3">
+          <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <strong><i class="bi bi-bullseye me-2 text-primary"></i>تغطية الأصول والمدخلات الفعلية</strong>
+            <span class="badge {{ 'bg-success' if asset_coverage.get('status') == 'complete' else 'bg-warning text-dark' if asset_coverage.get('status') == 'partial' else 'bg-secondary' }}">{{ asset_coverage.get('status', 'غير متاح')|upper }}</span>
+          </div>
+          <div class="card-body">
+            <p class="small text-secondary">تُحسب التغطية من طلبات محركات الكشف التي وصل عنها رد من الهدف، ولا تُحتسب زيارات الاستكشاف أو الطلبات المحجوبة أو التي فشلت قبل وصولها.</p>
+            <div class="row g-2 mb-3">
+              <div class="col-6 col-lg-2"><div class="report-coverage-item"><small>أصول الرسم</small><strong>{{ asset_counts.get('graph_assets',0) }}</strong></div></div>
+              <div class="col-6 col-lg-2"><div class="report-coverage-item"><small>قابلة للاختبار</small><strong>{{ asset_counts.get('testable_assets',0) }}</strong></div></div>
+              <div class="col-6 col-lg-2"><div class="report-coverage-item"><small>اختُبرت</small><strong>{{ asset_counts.get('tested_assets',0) }}</strong></div></div>
+              <div class="col-6 col-lg-2"><div class="report-coverage-item"><small>لم تُختبر</small><strong>{{ asset_counts.get('untested_assets',0) }}</strong></div></div>
+              <div class="col-6 col-lg-2"><div class="report-coverage-item"><small>حقول اختُبرت</small><strong>{{ asset_counts.get('tested_input_fields',0) }}/{{ asset_counts.get('testable_input_fields',0) }}</strong></div></div>
+              <div class="col-6 col-lg-2"><div class="report-coverage-item"><small>نسبة الاختبار</small><strong>{{ asset_coverage.get('coverage_percent','—') }}{% if asset_coverage.get('coverage_percent') is not none %}%{% endif %}</strong></div></div>
+            </div>
+            {% set asset_entries = asset_coverage.get('assets', []) %}
+            {% if asset_entries %}
+            <details class="report-coverage-details mb-2">
+              <summary>سجل كل أصل ومدخل مكتشف · {{ asset_entries|length }} عنصر</summary>
+              <div class="report-coverage-detail-body table-responsive">
+                <table class="table table-sm engine-state-table mb-0">
+                  <thead><tr><th>الأصل / المدخل</th><th>الحالة</th><th>طريقة الاختبار / المعاملات</th><th>سياق المصادقة</th><th>سبب الفجوة / المصدر</th></tr></thead>
+                  <tbody>
+                  {% for asset in asset_entries[:250] %}
+                    <tr>
+                      <td><strong>{{ asset.get('asset_type','asset') }}</strong><br><code dir="ltr">{{ asset.get('locator') or asset.get('label','') }}</code></td>
+                      <td><span class="badge {{ 'bg-success' if asset.get('coverage_state') == 'tested' else 'bg-warning text-dark' if asset.get('coverage_state') == 'partially_tested' else 'bg-secondary' }}">{{ asset.get('coverage_state','unknown') }}</span><br><small>{{ asset.get('test_count',0) }} طلب</small></td>
+                      <td class="small">{{ asset.get('tested_methods',[])|join(', ') or '—' }}<br>{{ asset.get('tested_parameters',[])|join(', ') or 'لا توجد معاملات مطابقة' }}</td>
+                      <td class="small">{{ asset.get('authentication_contexts',[])|join(', ') or 'غير محدد' }}</td>
+                      <td class="small">{{ asset.get('reason_code','') }}<br>{{ asset.get('reason','')|truncate(160,True,'…') }}<br><span class="text-secondary">{{ asset.get('discovery_sources',[])|join(', ') }}</span>
+                        {% if asset.get('relevant_module_gaps') %}
+                          <ul class="mb-0 mt-1">{% for gap in asset.get('relevant_module_gaps',[])[:5] %}<li><code dir="ltr">{{ gap.get('module','') }}</code>: {{ gap.get('reason_code','') }}</li>{% endfor %}</ul>
+                        {% endif %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                  </tbody>
+                </table>
+                {% if asset_coverage.get('assets_omitted',0) %}<p class="small text-secondary mt-2">عُرض أول 250 عنصراً؛ بقية العناصر: {{ asset_coverage.get('assets_omitted') }}.</p>{% endif %}
+              </div>
+            </details>
+            {% else %}
+              <p class="small text-secondary mb-0">لا توجد أصول قابلة للاختبار في بيانات الرسم، أو تعذر إنشاء سجل التغطية.</p>
+            {% endif %}
+            {% if asset_coverage.get('module_gaps') %}
+            <details class="report-coverage-details mt-2">
+              <summary>المحركات الفاشلة أو المتخطاة أو التي لم تبدأ · {{ asset_coverage.get('module_gaps')|length }}</summary>
+              <div class="report-coverage-detail-body">
+                <ul class="mb-0">{% for gap in asset_coverage.get('module_gaps',[]) %}<li><code dir="ltr">{{ gap.get('module','') }}</code> · {{ gap.get('state','') }} · {{ gap.get('reason_code','') }} — {{ gap.get('reason','') }}</li>{% endfor %}</ul>
+              </div>
+            </details>
+            {% endif %}
+            <div class="small text-secondary mt-2">سياقات المصادقة المرصودة: {{ asset_coverage.get('authentication_contexts_observed',[])|join(' · ') or 'لم تُحدّد' }}. هذه بيانات وصفية عن إعداد الفحص ولا تعرض الكوكيز أو الرموز.</div>
+          </div>
+        </div>
+
+        {% set finding_summary_raw = results.get('finding_intelligence_summary', {}) %}
+        {% set finding_summary = finding_summary_raw if finding_summary_raw is mapping else {} %}
+        <div class="row g-2 mb-3">
+          <div class="col-12"><strong class="small">تصنيف دورة حياة النتائج</strong></div>
+          <div class="col-4"><div class="report-coverage-item"><small>ملاحظات Discovery</small><strong>{{ finding_summary.get('discovery_observations',0) }}</strong></div></div>
+          <div class="col-4"><div class="report-coverage-item"><small>Candidate Findings</small><strong>{{ finding_summary.get('candidate_findings',0) }}</strong></div></div>
+          <div class="col-4"><div class="report-coverage-item"><small>أدلة مدعومة</small><strong>{{ finding_summary.get('verified_findings',0) }}</strong></div></div>
+        </div>
         {% if coverage.get('module_states') %}
         <details class="report-coverage-details mb-3"><summary>حالة كل محرك مجدول · {{ coverage.get('module_states',{})|length }}</summary>
           <div class="report-coverage-detail-body table-responsive">
@@ -452,9 +521,13 @@
             {% for vuln in results.vulnerabilities %}
             {% set sev_class = (severity_map or {}).get(vuln.severity|lower, 'secondary') %}
             <details class="finding-detail severity-{{ vuln.severity|lower }}" id="finding-{{ loop.index }}">
+                {% set finding_state = vuln.get('finding_state', 'candidate') %}
                 <summary class="finding-summary">
                     <span class="badge bg-{{ sev_class }} finding-severity">{{ vuln.severity }}</span>
                     <span class="finding-name">{{ vuln.name }}</span>
+                    <span class="badge {{ 'bg-success' if finding_state == 'verified' else 'bg-info text-dark' if finding_state == 'discovery_observation' else 'bg-warning text-dark' }}">
+                        {{ {'verified':'دليل مدعوم','candidate':'مرشح ثغرة','discovery_observation':'ملاحظة Discovery'}.get(finding_state,'مرشح') }}
+                    </span>
                     <span class="finding-toggle" aria-hidden="true"><i class="bi bi-chevron-down"></i></span>
                 </summary>
                 <div class="finding-content">
@@ -492,7 +565,12 @@
                     <div class="finding-lineage">
                       <section class="lineage-block"><h5>محركات الكشف</h5>
                         <p>{{ sources|join(' · ') if sources else vuln.get('source_module','لم يسجل المصدر') }}</p>
-                        {% if verification.get('cross_engine_corroborated') %}<span class="badge bg-success">دعم متعدد المحركات</span>{% endif %}
+                        {% if verification.get('cross_engine_corroborated') %}
+                          <span class="badge bg-success">دعم متعدد المحركات</span>
+                        {% elif vuln.get('multi_source_corroboration_status') == 'unverified_multi_source_claim' %}
+                          <span class="badge bg-warning text-dark">مصادر متعددة دون إثبات استقلالية الدليل</span>
+                        {% endif %}
+                        {% if vuln.get('corroboration_reason') %}<p class="small">سبب قرار الترابط: {{ vuln.get('corroboration_reason') }}</p>{% endif %}
                       </section>
                       <section class="lineage-block"><h5>العلاقة بخريطة التطبيق</h5>
                         {% if relation.get('status') == 'linked' %}

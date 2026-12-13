@@ -1868,6 +1868,34 @@ def _safe_export_finding(finding):
             exported["correlation"] = safe_correlation
 
     verification = finding.get("verification")
+    finding_state = finding.get("finding_state")
+    if isinstance(finding_state, str) and finding_state in {
+        "discovery_observation", "candidate", "verified",
+    }:
+        exported["finding_state"] = finding_state
+    verification_status = finding.get("verification_status")
+    if isinstance(verification_status, str) and verification_status in {
+        "evidence_supported", "manual_review_required", "invalid_record",
+    }:
+        exported["verification_status"] = verification_status
+    confidence_adjustment = finding.get("corroboration_confidence_adjustment")
+    if isinstance(confidence_adjustment, dict):
+        safe_adjustment = {}
+        for field in ("base_confidence", "bonus"):
+            value = confidence_adjustment.get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1:
+                safe_adjustment[field] = round(float(value), 3)
+        source_count = confidence_adjustment.get("independent_source_count")
+        if isinstance(source_count, int) and not isinstance(source_count, bool) and 0 <= source_count <= 12:
+            safe_adjustment["independent_source_count"] = source_count
+        if isinstance(confidence_adjustment.get("applied"), bool):
+            safe_adjustment["applied"] = confidence_adjustment["applied"]
+        reason = confidence_adjustment.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason):
+            safe_adjustment["reason"] = reason
+        if safe_adjustment:
+            exported["corroboration_confidence_adjustment"] = safe_adjustment
+
     if isinstance(verification, dict):
         allowed_statuses = {"evidence_supported", "manual_review_required", "invalid_record"}
         allowed_modes = {"offline_evidence_integrity", "active_retest"}
@@ -1976,6 +2004,147 @@ def _safe_export_pipeline(pipeline):
     return safe
 
 
+def _safe_export_asset_coverage(asset_coverage):
+    """Export asset-level coverage without exposing private endpoint topology."""
+    if not isinstance(asset_coverage, dict):
+        return None
+    allowed_states = {"complete", "partial", "not_assessed", "unavailable"}
+    status = asset_coverage.get("status")
+    safe = {"version": 1, "status": status if status in allowed_states else "unavailable"}
+
+    raw_counts = asset_coverage.get("counts", {})
+    count_fields = {
+        "graph_assets", "testable_assets", "tested_assets",
+        "partially_tested_assets", "untested_assets",
+        "testable_input_fields", "tested_input_fields", "inventory_only_assets",
+    }
+    if isinstance(raw_counts, dict):
+        counts = {}
+        for field in count_fields:
+            value = raw_counts.get(field)
+            if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1000000:
+                counts[field] = value
+        safe["counts"] = counts
+
+    percentage = asset_coverage.get("coverage_percent")
+    if isinstance(percentage, (int, float)) and not isinstance(percentage, bool) and 0 <= percentage <= 100:
+        safe["coverage_percent"] = round(float(percentage), 1)
+
+    allowed_auth_states = {
+        "authenticated", "unauthenticated", "unknown",
+        "authentication_configured_unverified",
+        "authentication_attempted_unverified",
+    }
+    safe_auth_contexts = []
+    for value in asset_coverage.get("authentication_contexts_observed", [])[:20] if isinstance(asset_coverage.get("authentication_contexts_observed", []), list) else []:
+        if not isinstance(value, str):
+            continue
+        if value in allowed_auth_states or re.fullmatch(
+            r"(?:attacker|victim|primary|secondary):(?:authenticated|unauthenticated|unknown|authentication_configured_unverified|authentication_attempted_unverified)",
+            value,
+        ):
+            safe_auth_contexts.append(value)
+    if safe_auth_contexts:
+        safe["authentication_contexts_observed"] = sorted(set(safe_auth_contexts))[:20]
+
+    by_type = asset_coverage.get("by_asset_type", {})
+    if isinstance(by_type, dict):
+        safe_by_type = {}
+        for asset_type, data in list(by_type.items())[:100]:
+            if not isinstance(asset_type, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", asset_type) or not isinstance(data, dict):
+                continue
+            safe_counts = {}
+            for field in ("discovered", "tested", "untested", "not_applicable"):
+                value = data.get(field)
+                if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1000000:
+                    safe_counts[field] = value
+            if safe_counts:
+                safe_by_type[asset_type] = safe_counts
+        if safe_by_type:
+            safe["by_asset_type"] = safe_by_type
+
+    module_gaps = []
+    for item in asset_coverage.get("module_gaps", [])[:50] if isinstance(asset_coverage.get("module_gaps", []), list) else []:
+        if not isinstance(item, dict):
+            continue
+        module = item.get("module")
+        state = item.get("state")
+        if not isinstance(module, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", module):
+            continue
+        if state not in {"partial", "skipped", "failed", "timed_out", "cancelled", "queued", "unstarted"}:
+            continue
+        entry = {"module": module, "state": state}
+        for field in ("reason_code",):
+            value = item.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                entry[field] = value
+        module_gaps.append(entry)
+    if module_gaps:
+        safe["module_gaps"] = module_gaps
+
+    assets = []
+    allowed_coverage_states = {"tested", "partially_tested", "not_tested", "inventory_only"}
+    for item in asset_coverage.get("assets", [])[:500] if isinstance(asset_coverage.get("assets", []), list) else []:
+        if not isinstance(item, dict):
+            continue
+        asset_type = item.get("asset_type")
+        coverage_state = item.get("coverage_state")
+        if not isinstance(asset_type, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", asset_type):
+            continue
+        if coverage_state not in allowed_coverage_states:
+            continue
+        entry = {"asset_type": asset_type, "coverage_state": coverage_state}
+        asset_key = item.get("asset_key")
+        if isinstance(asset_key, str) and re.fullmatch(r"[0-9a-fA-F]{64}", asset_key):
+            entry["asset_key"] = asset_key.lower()
+        if isinstance(item.get("testable"), bool):
+            entry["testable"] = item["testable"]
+        for field in ("test_count", "failed_or_blocked_attempt_count", "discovery_request_count"):
+            value = item.get(field)
+            if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100000:
+                entry[field] = value
+        for field in ("tested_methods", "tested_parameters", "discovery_sources"):
+            values = _safe_export_identifier_list(item.get(field), limit=40)
+            if values:
+                entry[field] = values
+        entry_auth = []
+        for value in item.get("authentication_contexts", [])[:8] if isinstance(item.get("authentication_contexts", []), list) else []:
+            if isinstance(value, str) and (
+                value in allowed_auth_states or re.fullmatch(
+                    r"(?:attacker|victim|primary|secondary):(?:authenticated|unauthenticated|unknown|authentication_configured_unverified|authentication_attempted_unverified)",
+                    value,
+                )
+            ):
+                entry_auth.append(value)
+        if entry_auth:
+            entry["authentication_contexts"] = sorted(set(entry_auth))
+        reason_code = item.get("reason_code")
+        if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+            entry["reason_code"] = reason_code
+        relevant_gaps = []
+        for gap in item.get("relevant_module_gaps", [])[:20] if isinstance(item.get("relevant_module_gaps", []), list) else []:
+            if not isinstance(gap, dict):
+                continue
+            module = gap.get("module")
+            code = gap.get("reason_code")
+            if (
+                isinstance(module, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", module)
+                and isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", code)
+            ):
+                relevant_gaps.append({"module": module, "reason_code": code})
+        if relevant_gaps:
+            entry["relevant_module_gaps"] = relevant_gaps
+        # Full locators, labels, free-form explanations and per-request records
+        # are omitted from portable exports to protect the target's topology.
+        assets.append(entry)
+    if assets:
+        safe["assets"] = assets
+    omitted = asset_coverage.get("assets_omitted")
+    if isinstance(omitted, int) and not isinstance(omitted, bool) and omitted >= 0:
+        safe["assets_omitted"] = omitted
+    return safe
+
+
 def _safe_export_coverage(coverage):
     if not isinstance(coverage, dict):
         return None
@@ -1999,6 +2168,14 @@ def _safe_export_coverage(coverage):
     protocols = _safe_export_identifier_list(coverage.get("detected_protocols"), limit=200)
     if protocols:
         safe["detected_protocols"] = protocols
+    asset_coverage = _safe_export_asset_coverage(coverage.get("asset_coverage"))
+    if asset_coverage:
+        safe["asset_coverage"] = asset_coverage
+    asset_completeness = coverage.get("asset_coverage_completeness")
+    if isinstance(asset_completeness, str) and asset_completeness in {
+        "complete", "partial", "not_assessed", "unavailable",
+    }:
+        safe["asset_coverage_completeness"] = asset_completeness
     registry = coverage.get("module_registry")
     if isinstance(registry, dict):
         try:
@@ -2174,6 +2351,17 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
         "pipeline": _safe_export_pipeline(results.get("pipeline")),
         "scan_coverage": _safe_export_coverage(results.get("scan_coverage")),
         "findings": safe_findings,
+        "finding_intelligence_summary": {
+            key: value for key, value in (
+                results.get("finding_intelligence_summary", {}).items()
+                if isinstance(results.get("finding_intelligence_summary"), dict) else []
+            )
+            if key in {
+                "discovery_observations", "candidate_findings",
+                "verified_findings", "total_canonical_findings",
+            }
+            and isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        },
         "export_safety": {
             "raw_request_and_response_bodies_included": False,
             "probe_values_included": False,

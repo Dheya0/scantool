@@ -59,3 +59,23 @@ These relationships express static declarations and observed source relationship
 The shared analyzer has fixed per-source, endpoint, import and parameter caps. Sitemap traversal has fixed document and URL caps. All URLs are normalized through the active scan scope gate before they are shared or graphed. The HTTP request layer continues to apply P0 response-size, redirect, authorization and network-operation controls.
 
 Active endpoint testing remains governed by the separate scan assessment policy. Discovery does not bypass critical-route approval, robots policy, or safe-assessment checks.
+
+
+## Asset provenance and authentication surfaces
+
+Graph nodes retain a bounded `discovery_sources` list. When the same canonical asset is reached through the crawler, page inventory, JavaScript analysis, API contracts, or browser observations, the graph accumulates the source names instead of silently replacing the earlier producer. Query parameter names are represented as input-field assets; values are removed before graph construction.
+
+Authentication-sensitive routes can create `authentication_point` nodes. Scan configuration and browser-session observations can create `auth_session_context` nodes, but the graph stores only a bounded state label (for example, `authenticated`, `unauthenticated`, or `authentication_configured_unverified`). Session identifiers, cookie values, tokens, and credentials are never retained. A configured credential is not treated as proof that authentication succeeded.
+
+## Asset-level test coverage
+
+The core request boundary records bounded request observations with the module name, pipeline stage, HTTP method, safe asset locator, sanitized input names, response outcome, and declared authentication context. Query values, request bodies, cookies, authorization headers, and response bodies are not copied into the coverage record.
+
+The coverage report reconciles those request observations with graph assets and input fields:
+- Discovery-stage requests populate discovery observations only; they do not count as security tests.
+- A detector-stage request counts only when the target returned an HTTP response. Policy blocks, scope denials, local transport failures, and requests that never reached the target remain attempts or gaps.
+- Input fields count as tested only when the request observation names the same field and location.
+- Each untested asset includes a reason code and relevant skipped, failed, timed-out, or unstarted modules.
+- Authentication context is recorded as supplied or confirmed metadata. A configured or attempted login is not automatically upgraded to authenticated.
+
+A completed module phase therefore cannot, by itself, claim complete asset coverage. A scan with discovered but untested routes or input fields reports partial coverage.

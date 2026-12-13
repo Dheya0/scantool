@@ -313,29 +313,50 @@ def verify_finding_evidence(finding: dict) -> dict:
     evidence_refs = finding.get("evidence_refs", [])
     if not isinstance(evidence_refs, list):
         evidence_refs = []
-    proof_sources = {
-        str(item.get("source_module") or "")[:96]
-        for item in evidence_refs
-        if isinstance(item, dict)
-        and item.get("source_module")
-        and item.get("fingerprint")
-    }
+    proofs_by_source = {}
+    for item in evidence_refs:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source_module") or "")[:96]
+        fingerprint = str(item.get("fingerprint") or "")[:64]
+        if not source or not fingerprint or source not in source_modules:
+            continue
+        proofs_by_source.setdefault(source, set()).add(fingerprint)
+    proof_sources = set(proofs_by_source)
     proof_fingerprints = {
-        str(item.get("fingerprint") or "")[:64]
-        for item in evidence_refs
-        if isinstance(item, dict)
-        and item.get("source_module")
-        and item.get("fingerprint")
+        fingerprint for values in proofs_by_source.values() for fingerprint in values
     }
+    # A second engine name is not enough: require at least one actual proof
+    # sample from each of two engines and a distinct fingerprint across that
+    # engine pair. This rejects duplicated wrappers that copy the same evidence.
+    independent_engine_pair = any(
+        left_fingerprint != right_fingerprint
+        for left_source in proofs_by_source
+        for right_source in proofs_by_source
+        if left_source < right_source
+        for left_fingerprint in proofs_by_source[left_source]
+        for right_fingerprint in proofs_by_source[right_source]
+    )
     independent_engine_proofs = (
-        len(proof_sources.intersection(source_modules)) >= 2
+        len(proof_sources) >= 2
         and len(proof_fingerprints) >= 2
+        and independent_engine_pair
     )
     cross_engine_corroborated = (
         len(source_modules) >= 2
         and independent_observations >= 2
         and independent_engine_proofs
         and evidence_supported
+    )
+    corroboration_reason = (
+        "independent_engine_evidence"
+        if cross_engine_corroborated
+        else "insufficient_evidence_strength" if not evidence_supported
+        else "no_distinct_cross_engine_proof_pair"
+        if len(proof_sources) >= 2 and not independent_engine_pair
+        else "insufficient_independent_observations" if independent_observations < 2
+        else "no_distinct_cross_engine_proof_pair" if not independent_engine_proofs
+        else "single_engine"
     )
     verification_status = (
         "invalid_record" if not record_valid
@@ -357,6 +378,13 @@ def verify_finding_evidence(finding: dict) -> dict:
         "independent_engine_proof_count": len(proof_sources),
         "distinct_evidence_fingerprint_count": len(proof_fingerprints),
         "cross_engine_corroborated": cross_engine_corroborated,
+        "corroboration_reason": corroboration_reason,
+        "corroboration_basis": {
+            "source_modules_with_proof": sorted(proof_sources)[:12],
+            "distinct_proof_fingerprints": len(proof_fingerprints),
+            "independent_supported_observations": independent_observations,
+            "independent_engine_pair_required": True,
+        },
         "corroboration_status": (
             "independent_multi_engine"
             if cross_engine_corroborated

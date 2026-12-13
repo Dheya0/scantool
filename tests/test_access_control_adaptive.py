@@ -65,7 +65,7 @@ def _module(context):
     module.suspicious_params = re.compile(
         r"id|user|profile|account|doc|file|order|ticket|invoice", re.I
     )
-    module._build_session = lambda _cookies: FakeSession("victim")
+    module._build_session = lambda _cookies, role="primary", authentication_state=None: FakeSession("victim")
     return module
 
 

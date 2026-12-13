@@ -1287,3 +1287,81 @@ def test_graph_maps_crawler_static_resources_separately_from_routes():
     assert graph["summary"]["static_assets"] == 2
     asset_keys = {node["key"] for node in assets}
     assert all(edge["type"] == "serves_asset" for edge in graph["edges"] if edge["target_key"] in asset_keys)
+
+
+
+def test_graph_accumulates_multiple_discovery_sources_for_same_asset():
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {
+            "context": {
+                "urls_found": {"https://app.example.test/account"},
+                "page_inventory": {"https://app.example.test/account"},
+                "interesting_paths": [],
+                "js_endpoints": set(),
+                "apis_found": set(),
+            },
+            "vulnerabilities": [],
+        },
+    )
+
+    route = next(
+        node for node in graph["nodes"]
+        if node["type"] == "route"
+        and node["locator"] == "https://app.example.test/account"
+    )
+    sources = route["attributes"]["discovery_sources"]
+    assert "crawler" in sources
+    assert "page_inventory" in sources
+    assert route["attributes"]["source"] == "page_inventory"
+
+
+def test_graph_maps_query_input_authentication_points_and_safe_session_context():
+    context = {
+        "urls_found": {
+            "https://app.example.test/login?next=%2Fdashboard",
+            "https://app.example.test/account",
+        },
+        "page_inventory": set(),
+        "interesting_paths": [],
+        "js_endpoints": set(),
+        "apis_found": set(),
+        "forms_found": [],
+        "authentication_contexts": [{
+            "name": "primary",
+            "state": "authentication_configured_unverified",
+            "source": "scan_configuration",
+            "explicitly_confirmed": False,
+            "session_id": "DO-NOT-STORE-SESSION-ID",
+            "cookie": "DO-NOT-STORE-COOKIE",
+        }],
+    }
+
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {},
+        {"context": context, "vulnerabilities": []},
+    )
+
+    by_type = {}
+    for node in graph["nodes"]:
+        by_type.setdefault(node["type"], []).append(node)
+    login_route = next(
+        node for node in by_type["route"]
+        if "/login" in node["locator"]
+    )
+    assert login_route["attributes"]["query_parameter_names"] == ["next"]
+    assert any(
+        node["label"] == "next"
+        and node["attributes"].get("location") == "query"
+        for node in by_type["input_field"]
+    )
+    assert by_type["authentication_point"]
+    assert by_type["auth_session_context"][0]["attributes"]["authentication_state"] == (
+        "authentication_configured_unverified"
+    )
+    assert by_type["auth_session_context"][0]["attributes"]["session_identifier_retained"] is False
+    serialized = json.dumps(graph, ensure_ascii=False)
+    assert "DO-NOT-STORE-SESSION-ID" not in serialized
+    assert "DO-NOT-STORE-COOKIE" not in serialized

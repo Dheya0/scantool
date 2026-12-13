@@ -96,3 +96,33 @@ def test_module_scoped_context_keeps_module_identity_separate():
     assert crawler_context.shared_data is graphql_context.shared_data
     assert crawler_context._shared_lock is graphql_context._shared_lock
     assert context.module_name is None
+
+
+
+def test_module_context_attaches_module_and_stage_to_request_tracking():
+    context, scanner = _context()
+    captured = {}
+
+    def make_request(*args, **kwargs):
+        captured.update(kwargs)
+        return "response"
+
+    def make_scoped_request(session, method, url, **kwargs):
+        captured.update(kwargs)
+        return "scoped-response"
+
+    scanner.make_request = make_request
+    scanner.make_scoped_session_request = make_scoped_request
+
+    detector = context.for_module("SQLInjectionModuleV5", origin_stage="detection")
+    discovery = context.for_module("UniversalCrawlerModule", origin_stage="discovery")
+
+    assert detector.make_request("GET", "https://app.example.test/search") == "response"
+    assert captured["_scanner_module_name"] == "SQLInjectionModuleV5"
+    assert captured["_scanner_origin_stage"] == "detection"
+
+    assert discovery.make_scoped_session_request(
+        object(), "GET", "https://app.example.test/"
+    ) == "scoped-response"
+    assert captured["_scanner_module_name"] == "UniversalCrawlerModule"
+    assert captured["_scanner_origin_stage"] == "discovery"

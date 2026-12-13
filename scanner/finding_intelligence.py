@@ -357,3 +357,104 @@ def build_evidence_reference(
             }
         },
     }
+
+
+
+def classify_finding_lifecycle(finding: object) -> str:
+    """Classify a canonical finding without conflating discovery with proof.
+
+    "verified" means the detector evidence passed the scanner's offline
+    evidence-integrity gate. It does not mean an additional active exploit
+    verification request was sent.
+    """
+    if not isinstance(finding, dict):
+        return "candidate"
+
+    origins = finding.get("observation_origins", [])
+    origins = origins if isinstance(origins, list) else []
+    origin_kinds = {
+        str(item.get("origin") or "").strip()
+        for item in origins if isinstance(item, dict)
+    }
+    stage = str(finding.get("origin_stage") or "").strip().casefold()
+    detection_present = (
+        "detection_engine" in origin_kinds
+        or stage in {"detection", "discovery_and_detection"}
+        or str(finding.get("detection_origin") or "").startswith("detection_engine")
+    )
+    discovery_present = (
+        "passive_discovery_observation" in origin_kinds
+        or stage == "discovery"
+        or finding.get("detection_origin") == "passive_discovery_observation"
+    )
+
+    if discovery_present and not detection_present:
+        return "discovery_observation"
+
+    verification = finding.get("verification", {})
+    verification = verification if isinstance(verification, dict) else {}
+    if (
+        detection_present
+        and verification.get("verification_status") == "evidence_supported"
+        and verification.get("active_verification_performed") is False
+    ):
+        return "verified"
+
+    return "candidate"
+
+
+def rebuild_finding_collections(results: dict) -> dict:
+    """Rebuild the distinct observation/candidate/evidence-supported views.
+
+    The legacy vulnerabilities list remains canonical so existing report,
+    API, and persistence consumers keep their existing contract.
+    """
+    if not isinstance(results, dict):
+        return {
+            "discovery_observations": 0,
+            "candidate_findings": 0,
+            "verified_findings": 0,
+        }
+
+    findings = results.get("vulnerabilities", [])
+    findings = findings if isinstance(findings, list) else []
+    observations = []
+    candidates = []
+    verified = []
+
+    for finding in findings:
+        if not isinstance(finding, dict):
+            continue
+        state = classify_finding_lifecycle(finding)
+        finding["finding_state"] = state
+        if state == "discovery_observation":
+            finding["finding_state_detail"] = (
+                "Passive discovery observation; not a verified vulnerability."
+            )
+            observations.append(finding)
+        elif state == "verified":
+            finding["finding_state_detail"] = (
+                "Detection evidence passed offline integrity assessment; "
+                "no additional active verification request was performed."
+            )
+            verified.append(finding)
+        else:
+            finding["finding_state_detail"] = (
+                "Candidate finding awaiting sufficient evidence or manual review."
+            )
+            candidates.append(finding)
+
+    results["discovery_observations"] = observations
+    results["candidate_findings"] = candidates
+    results["verified_findings"] = verified
+    summary = {
+        "discovery_observations": len(observations),
+        "candidate_findings": len(candidates),
+        "verified_findings": len(verified),
+        "total_canonical_findings": len([
+            item for item in findings if isinstance(item, dict)
+        ]),
+        "verified_semantics": "offline_evidence_supported_not_active_exploit_validation",
+    }
+    results["finding_intelligence_summary"] = summary
+    return summary

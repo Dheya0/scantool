@@ -347,11 +347,37 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     def add_node(asset_type, locator, label, attributes=None):
         safe_attributes = dict(attributes) if isinstance(attributes, dict) else {}
+        raw_sources = safe_attributes.get("discovery_sources", [])
+        if not isinstance(raw_sources, (list, tuple, set)):
+            raw_sources = [raw_sources]
+        primary_source = (
+            safe_attributes.get("source")
+            or safe_attributes.get("discovered_by")
+            or safe_attributes.get("source_module")
+        )
+        if primary_source:
+            raw_sources = list(raw_sources) + [primary_source]
+        source_values = sorted({
+            str(value).strip().casefold()[:80]
+            for value in raw_sources
+            if isinstance(value, str) and value.strip()
+        })[:12]
+        safe_attributes["discovery_sources"] = source_values or ["graph_synthesis"]
         identity = f"{asset_type}|{locator}"
         key = _hash(identity)
         existing = nodes.get(key)
         if existing:
-            existing["attributes"].update(safe_attributes)
+            merged_attributes = dict(existing.get("attributes", {}))
+            previous_sources = merged_attributes.get("discovery_sources", [])
+            if not isinstance(previous_sources, list):
+                previous_sources = [previous_sources]
+            merged_attributes.update(safe_attributes)
+            merged_attributes["discovery_sources"] = sorted({
+                str(value).strip().casefold()[:80]
+                for value in list(previous_sources) + source_values
+                if isinstance(value, str) and value.strip()
+            })[:12] or ["graph_synthesis"]
+            existing["attributes"] = merged_attributes
             existing["fingerprint"] = _hash({
                 "type": existing["type"],
                 "locator": existing["locator"],
@@ -414,6 +440,39 @@ def build_application_graph(target_url: str, options: dict, results: dict):
     add_edge(site_key, host_key, "contains")
     host_nodes = {root_host: host_key}
 
+    # Authentication/session context is represented without session IDs, cookie
+    # values, tokens, or credentials. "Configured but unverified" is not promoted
+    # to an authenticated claim.
+    auth_contexts = _items(context.get("authentication_contexts", []))[:12]
+    for index, auth_context in enumerate(auth_contexts):
+        if not isinstance(auth_context, dict):
+            continue
+        state = str(auth_context.get("state") or "unknown").casefold()
+        if state not in {
+            "authenticated", "unauthenticated", "unknown",
+            "authentication_configured_unverified",
+            "authentication_attempted_unverified",
+        }:
+            state = "unknown"
+        context_name = str(auth_context.get("name") or f"context-{index + 1}")[:48]
+        if _SENSITIVE_NAME.search(context_name):
+            context_name = f"context-{index + 1}"
+        session_key = add_node(
+            "auth_session_context",
+            f"{origin}|auth-context:{_hash(context_name)[:20]}",
+            f"{context_name} session context",
+            {
+                "authentication_state": state,
+                "source": str(auth_context.get("source") or "scan_configuration")[:48],
+                "explicitly_confirmed": auth_context.get("explicitly_confirmed") is True,
+                "session_identifier_retained": False,
+                "credential_values_retained": False,
+            },
+        )
+        add_edge(site_key, session_key, "uses_auth_session_context", {
+            "authentication_state": state,
+        })
+
     def get_host_node(host):
         host = _normalise_host(host)
         if host not in host_nodes:
@@ -475,6 +534,50 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             if asset_type == "route":
                 page_nodes[safe["locator"]] = key
             attach_endpoint(safe["host"], safe["path"], key, "exposes")
+
+            # Query parameter names are first-class input assets. Values have
+            # already been removed by sanitise_url and are never graphed.
+            for parameter_name in safe.get("query_parameter_names", [])[:60]:
+                parameter_name = str(parameter_name or "")[:100]
+                if not parameter_name or _SENSITIVE_NAME.search(parameter_name):
+                    continue
+                field_key = add_node(
+                    "input_field",
+                    f"{safe['locator']}|discovered-query:{parameter_name.casefold()}",
+                    parameter_name,
+                    {
+                        "field_type": "unknown",
+                        "location": "query",
+                        "source": source,
+                        "input_origin": "observed_query_name",
+                    },
+                )
+                if field_key:
+                    input_field_nodes_by_name.setdefault(parameter_name.casefold(), set()).add(field_key)
+                    add_edge(key, field_key, "accepts_parameter", {
+                        "location": "query",
+                        "discovery_source": source,
+                    })
+
+            risk_categories = attributes.get("route_risk_categories", [])
+            if isinstance(risk_categories, list) and "identity_and_access" in risk_categories:
+                auth_key = add_node(
+                    "authentication_point",
+                    f"{safe['locator']}|authentication-point",
+                    f"Authentication surface {safe['path']}",
+                    {
+                        "host": safe["host"],
+                        "source": source,
+                        "authentication_state": "not_determined",
+                        "signals": attributes.get("route_risk_signals", [])[:12],
+                        "verification_required": True,
+                    },
+                )
+                if auth_key:
+                    add_edge(key, auth_key, "exposes_authentication_point", {
+                        "discovery_source": source,
+                        "authentication_verified": False,
+                    })
 
     # JavaScript assets are mapped to the pages that load them, then to the API
     # endpoints and import dependencies extracted by the shared static analyzer.
@@ -688,7 +791,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
                 safe_endpoint["path"],
                 {
                     "host": safe_endpoint["host"],
-                    "source": "openapi",
+                    "source": str(route_record.get("source") or "openapi")[:40],
                     "method": method,
                     **_classify_route_risk(safe_endpoint["path"], method),
                 },
@@ -710,7 +813,7 @@ def build_application_graph(target_url: str, options: dict, results: dict):
                 ],
                 "read_only": bool(route_record.get("read_only")),
                 "operator_review_required": method not in {"GET", "HEAD", "OPTIONS"},
-                "source": "openapi",
+                "source": str(route_record.get("source") or "openapi")[:40],
             },
         )
         if endpoint_key and operation_key:
@@ -1705,10 +1808,36 @@ def build_application_graph(target_url: str, options: dict, results: dict):
 
     # CDP loader correlation links page navigations to API requests without
     # retaining frame IDs, browser session IDs, loader IDs, or request bodies.
-    for session in _items(browser_graph.get("browser_sessions", []))[:200]:
+    for session_index, session in enumerate(_items(browser_graph.get("browser_sessions", []))[:200]):
         if not isinstance(session, dict):
             continue
-        for page_step in _items(session.get("page_steps", []))[:100]:
+        session_state = str(
+            session.get("authentication_state") or session.get("auth_state") or "unknown"
+        ).casefold()
+        if session_state not in {
+            "authenticated", "unauthenticated", "unknown",
+            "authentication_configured_unverified",
+            "authentication_attempted_unverified",
+        }:
+            session_state = "unknown"
+        page_steps = _items(session.get("page_steps", []))[:100]
+        auth_session_key = add_node(
+            "auth_session_context",
+            f"{origin}|browser-session-context:{session_index}",
+            f"Browser session context {session_index + 1}",
+            {
+                "authentication_state": session_state,
+                "source": "browser_session_observation",
+                "page_step_count": len(page_steps),
+                "session_identifier_retained": False,
+                "credential_values_retained": False,
+            },
+        )
+        if auth_session_key:
+            add_edge(site_key, auth_session_key, "observes_browser_session_context", {
+                "authentication_state": session_state,
+            })
+        for page_step in page_steps:
             if not isinstance(page_step, dict):
                 continue
             page_key, page_safe = ensure_browser_page(
@@ -1716,6 +1845,11 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             )
             if not page_key:
                 continue
+            if auth_session_key:
+                add_edge(auth_session_key, page_key, "observed_session_page", {
+                    "authentication_state": session_state,
+                    "session_identifier_retained": False,
+                })
             for endpoint_text in _items(page_step.get("unique_api_endpoints", []))[:80]:
                 endpoint_key, safe, method = ensure_browser_endpoint(endpoint_text)
                 if endpoint_key:
@@ -1886,6 +2020,10 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "confidence": confidence,
             "detection_origin": str(finding.get("detection_origin") or "detection_engine")[:48],
             "origin_stage": str(finding.get("origin_stage") or "detection")[:32],
+            "finding_state": str(finding.get("finding_state") or "candidate")[:32],
+            "verification_status": str(
+                (finding.get("verification") or {}).get("verification_status", "")
+            )[:32] if isinstance(finding.get("verification"), dict) else "",
             "observation_origins": [
                 item for item in (finding.get("observation_origins", []) or [])
                 if isinstance(item, dict)
