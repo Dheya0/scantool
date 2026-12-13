@@ -6,6 +6,7 @@ import threading
 import pytest
 
 import scanner.scanner_core as core
+from scanner.engine_contracts import initialize_pipeline, record_pipeline_stage
 from scanner.scanner_core import EthicalSecurityScannerV7
 
 
@@ -30,6 +31,12 @@ def _engine(monkeypatch):
     engine._module_total = 1
     engine._check_if_aborted = lambda: False
     engine._record_runtime_error = lambda *_args: None
+    # Unit tests call graph planning directly; model the production prerequisite
+    # that discovery has already reached a usable terminal state.
+    initialize_pipeline(engine.results)
+    record_pipeline_stage(
+        engine.results, "discovery", "completed", {"test_fixture": True}
+    )
     return engine
 
 
@@ -581,3 +588,146 @@ def test_module_registry_import_failure_is_visible_in_coverage_report(monkeypatc
         and gap.get("name") == "UnavailableModule"
         for gap in report["coverage_gaps"]
     )
+
+class _UnresponsiveFuture:
+    def __init__(self):
+        self.result_called = False
+
+    def cancel(self):
+        return False
+
+    def cancelled(self):
+        return False
+
+    def done(self):
+        return False
+
+    def result(self):
+        self.result_called = True
+        raise AssertionError("The scheduler must not wait on an unresponsive future.")
+
+
+def test_scheduler_bounds_stop_wait_and_marks_unresponsive_module_timed_out(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._cancel_event = threading.Event()
+    engine._force_worker_exit = False
+    engine._fatal_error = None
+    engine.remaining_scan_seconds = lambda: 0
+    engine._check_resource_time_budget = lambda: None
+    engine._update_progress = lambda *_args: None
+    monkeypatch.setenv("SCAN_MODULE_STOP_GRACE_SECONDS", "0")
+
+    future = _UnresponsiveFuture()
+
+    class _Executor:
+        def submit(self, *_args):
+            return future
+
+    monkeypatch.setattr(
+        core,
+        "wait",
+        lambda pending, timeout=None, **_kwargs: (set(), set(pending)),
+    )
+
+    class StuckModule:
+        def __init__(self, _context):
+            pass
+
+        def run(self):
+            raise AssertionError("The fake executor must not execute module code.")
+
+    engine._run_parallel_phase(_Executor(), [StuckModule], "Detection", 10)
+
+    assert engine._force_worker_exit is True
+    assert engine._cancel_event.is_set()
+    assert engine._module_states["StuckModule"] == "timed_out"
+    assert engine._module_execution_records["StuckModule"]["reason_code"] == (
+        "module_unresponsive_after_cancel"
+    )
+    assert engine._module_failures[0]["reason_code"] == "module_unresponsive_after_cancel"
+    assert future.result_called is False
+
+def test_scheduler_rechecks_future_that_finishes_at_stop_grace_boundary(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._cancel_event = threading.Event()
+    engine._force_worker_exit = False
+    engine._fatal_error = None
+    engine.remaining_scan_seconds = lambda: 0
+    engine._check_resource_time_budget = lambda: None
+    engine._update_progress = lambda *_args: None
+
+    class _BoundaryFuture:
+        finished = False
+
+        def cancel(self):
+            return False
+
+        def cancelled(self):
+            return False
+
+        def done(self):
+            return self.finished
+
+        def result(self):
+            return None
+
+    future = _BoundaryFuture()
+
+    class _Executor:
+        def submit(self, _callable, module_class, _origin_stage):
+            engine._record_module_state(
+                module_class.__name__,
+                "completed",
+                "Module completed at the cancellation grace boundary.",
+                reason_code="module_completed",
+            )
+            return future
+
+    def finish_at_boundary(pending, timeout=None, **_kwargs):
+        future.finished = True
+        return set(), set(pending)
+
+    monkeypatch.setattr(core, "wait", finish_at_boundary)
+
+    class JustFinishedModule:
+        def __init__(self, _context):
+            pass
+
+        def run(self):
+            return None
+
+    engine._run_parallel_phase(
+        _Executor(), [JustFinishedModule], "Detection", 10
+    )
+
+    assert future.done()
+    assert engine._module_states["JustFinishedModule"] == "completed"
+    assert engine._force_worker_exit is False
+    assert engine._module_failures == []
+
+def test_late_finding_from_timed_out_module_is_discarded(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.vulnerability_lock = threading.Lock()
+    engine._module_states["StuckModule"] = "timed_out"
+
+    result = engine.add_vulnerability(
+        name="Late result",
+        severity="High",
+        description="This result arrived after the module stop deadline.",
+        cwe="CWE-79",
+        remediation="Not applicable to this lifecycle test.",
+        evidence={
+            "url": "https://app.example.test/search",
+            "parameter": "q",
+            "payload_sent": "test-marker",
+            "response_marker": "test-marker",
+            "reflected": True,
+        },
+        source_module="StuckModule",
+        source_stage="detection",
+    )
+
+    assert result is None
+    assert engine.results["vulnerabilities"] == []
+    assert engine.results["risk_score"] == 0
+

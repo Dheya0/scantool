@@ -1,6 +1,8 @@
 """Tests for the unified module and pipeline contracts."""
 
 from scanner.engine_contracts import (
+    PipelineTransitionError,
+    finalize_pipeline,
     initialize_pipeline,
     normalize_module_outcome,
     record_pipeline_stage,
@@ -180,3 +182,64 @@ def test_same_proof_fingerprint_from_two_engines_is_not_independent_corroboratio
     assert result["independent_engine_proof_count"] == 2
     assert result["distinct_evidence_fingerprint_count"] == 1
     assert result["cross_engine_corroborated"] is False
+
+
+def test_pipeline_rejects_out_of_order_correlation_and_verification():
+    results = {}
+    record_pipeline_stage(results, "discovery", "running")
+
+    try:
+        record_pipeline_stage(results, "correlation", "running")
+    except PipelineTransitionError as exc:
+        assert "discovery" in str(exc)
+        assert "application_graph" in str(exc)
+        assert "detection" in str(exc)
+    else:
+        raise AssertionError("Correlation must wait for all upstream stages.")
+
+    record_pipeline_stage(results, "discovery", "completed")
+    record_pipeline_stage(results, "application_graph", "completed")
+    record_pipeline_stage(results, "detection", "completed")
+    record_pipeline_stage(results, "correlation", "completed")
+    record_pipeline_stage(results, "verification", "running")
+
+
+def test_pipeline_terminal_stages_cannot_be_reopened_or_rewritten():
+    results = {}
+    record_pipeline_stage(results, "discovery", "completed")
+
+    try:
+        record_pipeline_stage(results, "discovery", "running")
+    except PipelineTransitionError:
+        pass
+    else:
+        raise AssertionError("A completed stage must remain terminal.")
+
+
+def test_pipeline_finalization_closes_running_and_pending_stages_as_cancelled():
+    results = {}
+    record_pipeline_stage(results, "discovery", "running")
+
+    pipeline = finalize_pipeline(
+        results,
+        "cancelled",
+        reason_code="operator_cancelled",
+        reason="Cancellation requested by the operator.",
+    )
+
+    statuses = [pipeline["stages"][name]["status"] for name in pipeline["flow"]]
+    assert statuses == ["cancelled", "skipped", "skipped", "skipped", "skipped"]
+    assert pipeline["status"] == "cancelled"
+    assert pipeline["terminal_outcome"] == "cancelled"
+    assert all(value not in {"pending", "running"} for value in statuses)
+
+
+def test_pipeline_cannot_finalize_as_completed_with_pending_stages():
+    pipeline = finalize_pipeline({}, "completed")
+
+    assert pipeline["terminal_outcome"] == "partial"
+    assert pipeline["status"] == "partial"
+    assert all(
+        pipeline["stages"][name]["status"] == "skipped"
+        for name in pipeline["flow"]
+    )

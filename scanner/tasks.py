@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -133,6 +134,49 @@ def _redact_worker_error(message: str) -> str:
     return redact_sensitive_text(message, max_length=500)
 
 
+def _start_worker_heartbeat(connection, scan_id: str):
+    """Publish a lightweight liveness heartbeat while a scan worker is executing."""
+    try:
+        interval = min(max(float(os.getenv("SCAN_WORKER_HEARTBEAT_INTERVAL_SECONDS", "15")), 2.0), 60.0)
+    except (TypeError, ValueError):
+        interval = 15.0
+
+    stop_event = threading.Event()
+    started_at = time.time()
+    try:
+        connection.hsetnx(f"scan:{scan_id}", "worker_started_at_epoch", started_at)
+        connection.hset(f"scan:{scan_id}", mapping={
+            "heartbeat_at_epoch": started_at,
+            "heartbeat_sequence": 0,
+            "worker_pid": os.getpid(),
+            "heartbeat_interval_seconds": interval,
+        })
+    except Exception:
+        logger.warning("Unable to publish initial worker heartbeat for scan %s.", scan_id, exc_info=True)
+
+    def pulse():
+        sequence = 0
+        while not stop_event.wait(interval):
+            sequence += 1
+            try:
+                connection.hset(f"scan:{scan_id}", mapping={
+                    "heartbeat_at_epoch": time.time(),
+                    "heartbeat_sequence": sequence,
+                    "worker_pid": os.getpid(),
+                })
+            except Exception:
+                # A transient telemetry failure must not crash or replay target execution.
+                logger.warning("Worker heartbeat update failed for scan %s.", scan_id, exc_info=True)
+
+    thread = threading.Thread(
+        target=pulse,
+        name=f"scan-heartbeat-{str(scan_id)[:8]}",
+        daemon=True,
+    )
+    thread.start()
+    return stop_event, thread
+
+
 def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, status: str) -> bool:
     """Update the parent consent record with a bounded, evidence-free completion summary."""
     if app is None:
@@ -142,7 +186,7 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
     route_asset_key = str(options.get("critical_route_asset_key") or "")
 
     terminal_status = str(status or "").casefold()
-    if terminal_status not in {"completed", "error", "aborted"}:
+    if terminal_status not in {"completed", "partial", "error", "aborted"}:
         return False
 
     import scanner
@@ -267,8 +311,25 @@ def _set_scan_error(app, scan_id: str, message: str):
                 if not isinstance(stats, dict):
                     stats = {}
                 stats["status"] = "error"
+                stats["terminal_outcome"] = "failed"
+                stats["termination"] = {
+                    "reason_code": "worker_execution_error",
+                    "reason": safe_message[:300],
+                    "recorded_at": datetime.now(timezone.utc).isoformat(),
+                }
                 stats["worker_error"] = safe_message
                 results["scan_stats"] = stats
+                try:
+                    from .engine_contracts import finalize_pipeline
+                    pipeline = finalize_pipeline(
+                        results,
+                        "failed",
+                        reason_code="worker_execution_error",
+                        reason=safe_message,
+                    )
+                    pipeline["status"] = "failed"
+                except Exception:
+                    logger.exception("Unable to close the pipeline ledger after worker failure.")
 
                 scan.status = "error"
                 scan.results = json.dumps(results, ensure_ascii=False)
@@ -313,6 +374,8 @@ def run_scan_job(scan_id: str):
     connection = None
     scanner_instance = None
     resource_monitor = None
+    heartbeat_stop = None
+    heartbeat_thread = None
     scan_started = False
     preserve_encrypted_payload = False
     options = {}
@@ -354,10 +417,30 @@ def run_scan_job(scan_id: str):
                             "critical_route_parent_scan_id": consent_metadata.get("parent_scan_id"),
                             "critical_route_asset_key": consent_metadata.get("route_asset_key"),
                         }
+                    aborted_results["scan_stats"]["terminal_outcome"] = "cancelled"
+                    aborted_results["scan_stats"]["termination"] = {
+                        "reason_code": "cancelled_before_worker_start",
+                        "reason": "The scan was cancelled before a worker began execution.",
+                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                    try:
+                        from .engine_contracts import finalize_pipeline
+                        pipeline = finalize_pipeline(
+                            aborted_results,
+                            "cancelled",
+                            reason_code="cancelled_before_worker_start",
+                            reason="The scan was cancelled before a worker began execution.",
+                        )
+                    except Exception:
+                        logger.exception("Unable to close the pipeline ledger for a queued cancellation.")
                     scan.results = json.dumps(aborted_results, ensure_ascii=False)
                     scanner.db.session.commit()
             _update_critical_route_audit(app, scan_id, options, "aborted")
             return {"scan_id": scan_id, "status": "aborted"}
+
+        # Start liveness telemetry before decrypting the job payload or building
+        # the scanner so startup stalls and worker crashes are also observable.
+        heartbeat_stop, heartbeat_thread = _start_worker_heartbeat(connection, scan_id)
 
         with app.app_context():
             scan = scanner.db.session.get(Scan, scan_id)
@@ -392,6 +475,26 @@ def run_scan_job(scan_id: str):
             final_status = scan.status if scan else "error"
 
         _update_critical_route_audit(app, scan_id, options, final_status)
+
+        if getattr(scanner_instance, "_force_worker_exit", False):
+            # The terminal report has been committed by scanner_instance.start().
+            # RQ's Linux worker executes jobs in an isolated workhorse process;
+            # terminate that process so Python threads which ignored cancellation
+            # cannot continue issuing requests after the scan is finalized.
+            logger.critical(
+                "Terminating unresponsive RQ workhorse for scan %s after durable finalization.",
+                scan_id,
+            )
+            if heartbeat_stop is not None:
+                heartbeat_stop.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=2.0)
+            try:
+                connection.delete(payload_key(scan_id))
+            except Exception:
+                logger.exception("Unable to remove encrypted options before hard worker exit for %s.", scan_id)
+            os._exit(70)
+
         return {"scan_id": scan_id, "status": final_status}
 
     except Exception as exc:
@@ -413,6 +516,10 @@ def run_scan_job(scan_id: str):
         raise
 
     finally:
+        if heartbeat_stop is not None:
+            heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=2.0)
         if resource_monitor is not None:
             try:
                 resource_monitor.stop()

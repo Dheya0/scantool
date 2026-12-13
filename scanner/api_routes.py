@@ -7,6 +7,7 @@
 
 import uuid
 import json
+from datetime import datetime, timezone
 
 from flask import request, jsonify, current_app, url_for
 
@@ -205,10 +206,13 @@ def get_scan_status(user, scan_id):
     except Exception as e:
         current_app.logger.error(f"Redis read failed for scan {scan_id}: {e}")
 
-    status = info.get('status', scan.status)
+    database_status = str(scan.status or "queued").strip().lower()
+    terminal_states = {"completed", "partial", "error", "aborted"}
+    cached_status = str(info.get("status") or "").strip().lower()
+    status = database_status if database_status in terminal_states else (cached_status or database_status)
     progress = 0
     try:
-        progress = int(info.get('progress', 100 if status in ['completed', 'error'] else 0))
+        progress = int(info.get('progress', 100 if status in terminal_states else 0))
     except ValueError:
         progress = 0
 
@@ -217,7 +221,7 @@ def get_scan_status(user, scan_id):
         'target_url': scan.target_url,
         'status': status,
         'progress': progress,
-        'phase': info.get('phase', 'Finalized' if status in ['completed', 'error', 'aborted'] else 'N/A'),
+        'phase': info.get('phase', 'Finalized' if status in terminal_states else 'N/A'),
         'live_stats': {
             'requests_made': int(info.get('requests_made', 0) or 0),
             'requests_blocked': int(info.get('requests_blocked', 0) or 0),
@@ -270,9 +274,12 @@ def get_scan_status(user, scan_id):
         'module_state_details': _decode_status_json_field(
             info, 'module_state_details', dict, {}
         ),
+        'module_execution_records': _decode_status_json_field(
+            info, 'module_execution_records', dict, {}
+        ),
     }
 
-    if status in ('completed', 'error', 'aborted'):
+    if status in ('completed', 'partial', 'error', 'aborted'):
         response_data['full_report_url'] = url_for(
             'api_v1.get_scan_report', scan_id=scan_id, _external=True
         )
@@ -335,7 +342,7 @@ def abort_scan(user, scan_id):
     scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first()
     if not scan:
         return jsonify({'code': 'NOT_FOUND', 'message': 'Scan not found or access denied.'}), 404
-    if scan.status in ('completed', 'error', 'aborted'):
+    if scan.status in ('completed', 'partial', 'error', 'aborted'):
         return jsonify({'code': 'ALREADY_FINISHED', 'status': scan.status}), 409
     active_redis = _active_redis_client()
     if active_redis is None:
@@ -349,8 +356,29 @@ def abort_scan(user, scan_id):
                 'target': scan.target_url,
                 'vulnerabilities': [],
                 'risk_score': 0,
-                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+                'scan_stats': {
+                    'status': 'aborted',
+                    'terminal_outcome': 'cancelled',
+                    'reason': 'Cancelled before execution',
+                    'termination': {
+                        'reason_code': 'cancelled_before_worker_start',
+                        'reason': 'The scan was cancelled before a worker began execution.',
+                        'recorded_at': datetime.now(timezone.utc).isoformat(),
+                    },
+                }
             })
+            try:
+                from .engine_contracts import finalize_pipeline
+                aborted_results = json.loads(scan.results or '{}')
+                finalize_pipeline(
+                    aborted_results,
+                    'cancelled',
+                    reason_code='cancelled_before_worker_start',
+                    reason='The scan was cancelled before a worker began execution.',
+                )
+                scan.results = json.dumps(aborted_results, ensure_ascii=False)
+            except Exception:
+                current_app.logger.exception("Unable to finalize pipeline metadata for queued cancellation.")
             db.session.commit()
             active_redis.hset(f"scan:{scan_id}", "status", "aborted")
             return jsonify({'scan_id': scan_id, 'status': 'aborted'})
@@ -373,7 +401,7 @@ def get_scan_report(user, scan_id):
     scan = Scan.query.filter_by(id=scan_id, user_id=user.id).first_or_404()
     reconcile_scan_state(scan)
 
-    if scan.status not in ['completed', 'error', 'aborted']:
+    if scan.status not in ['completed', 'partial', 'error', 'aborted']:
         return jsonify({
             'code': 'NOT_READY',
             'message': f'Report is not ready. Current scan status is "{scan.status}".'

@@ -128,16 +128,51 @@ def _run_one(app, target_url: str, label: str) -> dict:
             stored_scan = db.session.get(Scan, scan_id)
             if stored_scan is None:
                 raise AssertionError(f"{label}: scan row disappeared.")
-            if stored_scan.status != "completed":
-                raise AssertionError(
-                    f"{label}: scan status was {stored_scan.status}; "
-                    f"stats={stored_scan.results}"
-                )
             report = json.loads(stored_scan.results or "{}")
             persisted_status = stored_scan.status
 
+        # This harness deliberately selects a small read-only subset of modules.
+        # A partial coverage status is therefore correct when the application
+        # graph recommends additional detectors that were intentionally not run.
+        coverage = report.get("scan_coverage") or {}
+        scan_stats = report.get("scan_stats") or {}
+        expected_status = (
+            "partial"
+            if coverage.get("overall_coverage_completeness") != "complete"
+            else "completed"
+        )
+        if persisted_status != expected_status:
+            raise AssertionError(
+                f"{label}: persisted scan status {persisted_status!r} does not "
+                f"match coverage-derived status {expected_status!r}; "
+                f"coverage={coverage}; termination={scan_stats.get('termination')}"
+            )
+        if scan_stats.get("status") != persisted_status:
+            raise AssertionError(
+                f"{label}: Scan.status and report scan_stats.status disagree: "
+                f"{persisted_status!r} vs {scan_stats.get('status')!r}"
+            )
+        if scan_stats.get("terminal_outcome") != expected_status:
+            raise AssertionError(
+                f"{label}: terminal outcome does not match actual scan coverage: "
+                f"{scan_stats.get('terminal_outcome')!r}"
+            )
+        if coverage.get("module_execution_completeness") != "complete":
+            raise AssertionError(
+                f"{label}: a selected module did not reach a complete execution state: {coverage}"
+            )
+
         pipeline = report.get("pipeline") or {}
         stages = pipeline.get("stages") or {}
+        if pipeline.get("status") != expected_status:
+            raise AssertionError(
+                f"{label}: pipeline and scan terminal statuses disagree: "
+                f"{pipeline.get('status')!r} vs {expected_status!r}"
+            )
+        if pipeline.get("terminal_outcome") != expected_status:
+            raise AssertionError(
+                f"{label}: pipeline terminal outcome is inconsistent: {pipeline}"
+            )
         for stage_name in (
             "discovery", "application_graph", "detection", "correlation", "verification"
         ):
@@ -185,6 +220,10 @@ def _run_one(app, target_url: str, label: str) -> dict:
             "target": target_url,
             "scan_id": scan_id,
             "scan_status": persisted_status,
+            "terminal_outcome": scan_stats.get("terminal_outcome"),
+            "module_execution_completeness": coverage.get("module_execution_completeness"),
+            "surface_coverage_completeness": coverage.get("surface_coverage_completeness"),
+            "coverage_gap_count": len(coverage.get("coverage_gaps") or []),
             "pipeline_status": pipeline.get("status"),
             "stage_statuses": {
                 key: (value or {}).get("status")

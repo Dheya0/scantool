@@ -686,7 +686,7 @@ def _resolve_scan_status(database_status, redis_status):
 
     database_state = normalize(database_status)
     redis_state = normalize(redis_status)
-    terminal_states = {"completed", "error", "aborted"}
+    terminal_states = {"completed", "partial", "error", "aborted"}
 
     # The database is committed before the worker publishes its terminal Redis
     # event. If Redis is left at "queued"/"running", never hide the final report.
@@ -750,8 +750,8 @@ def _safe_scan_status_module_names(values):
 def _safe_scan_status_module_states(values):
     """Only expose known engine lifecycle states and bounded class identifiers."""
     allowed_states = {
-        "running", "completed", "partial", "cached", "failed",
-        "skipped", "timed_out", "unstarted",
+        "queued", "running", "completed", "partial", "cached", "failed",
+        "skipped", "timed_out", "cancelled", "unstarted",
     }
     if not isinstance(values, dict):
         return {}
@@ -776,6 +776,40 @@ def _safe_scan_status_module_details(values, allowed_names):
         detail = values.get(name)
         if isinstance(detail, str) and detail:
             safe[name] = redact_sensitive_text(detail, max_length=180)
+    return safe
+
+
+def _safe_scan_status_module_execution_records(values, allowed_names):
+    """Expose bounded queue/worker timestamps and safe reason codes for each module."""
+    if not isinstance(values, dict):
+        return {}
+    allowed_statuses = {
+        "queued", "running", "completed", "partial", "cached",
+        "failed", "skipped", "timed_out", "cancelled",
+    }
+    safe = {}
+    for name in allowed_names:
+        record = values.get(name)
+        if not isinstance(record, dict):
+            continue
+        status = record.get("status")
+        if not isinstance(status, str) or status not in allowed_statuses:
+            continue
+        entry = {"status": status}
+        for field in ("queued_at", "started_at", "finished_at"):
+            stamp = record.get(field)
+            if isinstance(stamp, str):
+                entry[field] = stamp[:48]
+        duration = record.get("duration_seconds")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 <= duration <= 86400:
+            entry["duration_seconds"] = round(float(duration), 3)
+        reason_code = record.get("reason_code")
+        if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+            entry["reason_code"] = reason_code
+        reason = record.get("reason")
+        if isinstance(reason, str) and reason:
+            entry["reason"] = redact_sensitive_text(reason, max_length=180)
+        safe[name] = entry
     return safe
 
 
@@ -841,7 +875,7 @@ def scan_status_route(scan_id):
     database_status = str(scan.status or "queued").strip().lower()
     redis_status = info.get("status", "")
     status = _resolve_scan_status(database_status, redis_status)
-    is_finished = status in {"completed", "error", "aborted"}
+    is_finished = status in {"completed", "partial", "error", "aborted"}
 
     # RQ can own a job before the scanner has published its first Redis progress
     # update. Reflect that real worker pickup instead of leaving the UI at "queued".
@@ -862,7 +896,7 @@ def scan_status_route(scan_id):
                 "phase": "Finalized" if status != "error" else "Worker Error",
                 "finished_at_epoch": info.get("finished_at_epoch") or time.time(),
             }
-            if status == "completed":
+            if status in {"completed", "partial", "error", "aborted"}:
                 cache_update["progress"] = 100
             status_redis.hset(f"scan:{scan_id}", mapping=cache_update)
             info.update(cache_update)
@@ -923,7 +957,7 @@ def scan_status_route(scan_id):
     vulnerabilities = report.get("vulnerabilities")
     if not isinstance(vulnerabilities, list):
         vulnerabilities = []
-    progress = 100 if status == "completed" else integer_metric("progress", "progress", 0)
+    progress = 100 if is_finished else integer_metric("progress", "progress", 0)
     phase = "Finalized" if is_finished else info.get("phase", "Queued" if status == "queued" else "Processing")
 
     if is_finished and not log:
@@ -974,6 +1008,12 @@ def scan_status_route(scan_id):
                 _decode_scan_status_json_field(info, "scheduled_modules", list, [])
             ),
         ),
+        'module_execution_records': _safe_scan_status_module_execution_records(
+            _decode_scan_status_json_field(info, "module_execution_records", dict, {}),
+            _safe_scan_status_module_names(
+                _decode_scan_status_json_field(info, "scheduled_modules", list, [])
+            ),
+        ),
         'live_stats': {
             'requests_made': integer_metric('requests_made', 'requests_made'),
             'requests_blocked': integer_metric('requests_blocked', 'requests_blocked'),
@@ -1003,7 +1043,7 @@ def abort_scan_route(scan_id):
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error'}), 403
 
-    if scan.status in ('completed', 'error', 'aborted'):
+    if scan.status in ('completed', 'partial', 'error', 'aborted'):
         return jsonify({'status': 'already_finished', 'scan_status': scan.status}), 409
 
     active_redis = _active_redis_client()
@@ -1028,8 +1068,27 @@ def abort_scan_route(scan_id):
                 'scan_time': datetime.now(timezone.utc).isoformat(),
                 'vulnerabilities': [],
                 'risk_score': 0,
-                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+                'scan_stats': {
+                    'status': 'aborted',
+                    'terminal_outcome': 'cancelled',
+                    'reason': 'Cancelled before execution',
+                    'termination': {
+                        'reason_code': 'cancelled_before_worker_start',
+                        'reason': 'The scan was cancelled before a worker began execution.',
+                        'recorded_at': datetime.now(timezone.utc).isoformat(),
+                    },
+                }
             }
+            try:
+                from .engine_contracts import finalize_pipeline
+                finalize_pipeline(
+                    aborted_results,
+                    'cancelled',
+                    reason_code='cancelled_before_worker_start',
+                    reason='The scan was cancelled before a worker began execution.',
+                )
+            except Exception:
+                logger.exception("Unable to finalize pipeline metadata for queued cancellation.")
             if isinstance(consent_metadata, dict):
                 aborted_results["critical_route_test"] = consent_metadata
             scan.results = json.dumps(aborted_results, ensure_ascii=False)
@@ -1083,7 +1142,7 @@ def results_route(scan_id):
         logger.debug("Unable to read cached status for report %s; using PostgreSQL.", scan_id, exc_info=True)
 
     status = _resolve_scan_status(scan.status, redis_status)
-    if status not in {"completed", "error", "aborted"}:
+    if status not in {"completed", "partial", "error", "aborted"}:
         return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 
     report_warning = None
@@ -1127,6 +1186,8 @@ def results_route(scan_id):
         report_warning = report_warning or "توقف الفحص بسبب خطأ؛ النتائج المتاحة جزئية ولا تمثل تغطية كاملة."
     elif status == "aborted":
         report_warning = report_warning or "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
+    elif status == "partial":
+        report_warning = report_warning or "اكتمل الفحص بحالة جزئية؛ راجع فجوات التغطية والمحركات التي لم تُنفّذ قبل اعتماد النتيجة."
     elif not results["vulnerabilities"]:
         report_warning = report_warning or "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة. هذا لا يثبت خلو التطبيق بالكامل."
 
@@ -1527,7 +1588,7 @@ def scan_progress_route(scan_id):
     reconcile_scan_state(scan)
     db.session.refresh(scan)
 
-    if scan.status in ['completed', 'error', 'aborted']:
+    if scan.status in ['completed', 'partial', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
     initial_status = scan.status
@@ -1565,7 +1626,7 @@ def download_report_route(scan_id, lang='en'):
     except Exception:
         logger.debug("Unable to read cached status for PDF report %s.", scan_id, exc_info=True)
     status = _resolve_scan_status(scan.status, redis_status)
-    if status not in {"completed", "error", "aborted"}:
+    if status not in {"completed", "partial", "error", "aborted"}:
         flash("التقرير غير جاهز بعد.", "warning")
         return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 
@@ -1622,6 +1683,12 @@ def download_report_route(scan_id, lang='en'):
             if lang == "ar" else
             "The scan was aborted before completion; available findings are partial."
         )
+    elif status == "partial":
+        report_warning = report_warning or (
+            "اكتمل الفحص بحالة جزئية؛ راجع فجوات التغطية والمحركات التي لم تُنفّذ."
+            if lang == "ar" else
+            "The scan ended partially; review coverage gaps and modules that did not run."
+        )
     elif not results["vulnerabilities"]:
         report_warning = report_warning or (
             "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة؛ هذا لا يثبت خلو التطبيق بالكامل."
@@ -1668,7 +1735,7 @@ _EXPORT_STATS_FIELDS = (
     "max_network_operations", "urls_discovered", "urls_crawled",
     "modules_selected", "modules_started", "modules_completed",
     "modules_failed", "modules_skipped", "coverage_percent",
-    "resource_budget_exhausted",
+    "resource_budget_exhausted", "terminal_outcome", "module_failure_count",
 )
 
 
@@ -1841,10 +1908,17 @@ def _safe_export_pipeline(pipeline):
     if not isinstance(pipeline, dict):
         return None
     stage_names = ("discovery", "application_graph", "detection", "correlation", "verification")
-    allowed_statuses = {"pending", "running", "completed", "partial", "failed", "skipped"}
+    allowed_statuses = {"pending", "running", "completed", "partial", "failed", "skipped", "cancelled"}
     safe = {
         "version": 1,
         "status": pipeline.get("status") if isinstance(pipeline.get("status"), str) and pipeline.get("status") in allowed_statuses else "unknown",
+        "terminal_outcome": pipeline.get("terminal_outcome") if pipeline.get("terminal_outcome") in {"completed", "partial", "failed", "cancelled"} else "unknown",
+        "termination_reason_code": (
+            pipeline.get("termination_reason_code")
+            if isinstance(pipeline.get("termination_reason_code"), str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", pipeline.get("termination_reason_code"))
+            else None
+        ),
         "flow": [name for name in pipeline.get("flow", []) if name in stage_names]
         if isinstance(pipeline.get("flow", []), list) else list(stage_names),
         "stages": {},
@@ -1856,6 +1930,7 @@ def _safe_export_pipeline(pipeline):
         "corroborated_by_multiple_engines", "evidence_supported",
         "manual_review_required", "invalid_record", "cross_engine_corroborated",
         "active_verification_performed", "verification_mode", "graph_fingerprint",
+        "reason_code", "reason", "prerequisites",
     }
     stages = pipeline.get("stages", {})
     if isinstance(stages, dict):
@@ -1880,6 +1955,16 @@ def _safe_export_pipeline(pipeline):
                         safe_summary[key] = value
                     elif isinstance(value, str) and key in {"verification_mode", "graph_fingerprint"}:
                         safe_summary[key] = value[:96]
+                    elif isinstance(value, str) and key == "reason_code" and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                        safe_summary[key] = value
+                    elif isinstance(value, str) and key == "reason":
+                        safe_summary[key] = redact_sensitive_text(value, max_length=200)
+                    elif key == "prerequisites" and isinstance(value, dict):
+                        safe_summary[key] = {
+                            stage_name: stage_status
+                            for stage_name, stage_status in value.items()
+                            if stage_name in stage_names and stage_status in allowed_statuses
+                        }
                 stage["summary"] = safe_summary
             safe["stages"][name] = stage
     claims = pipeline.get("claims", {})
@@ -1904,7 +1989,10 @@ def _safe_export_coverage(coverage):
         value = coverage.get(field)
         if isinstance(value, str) and value in {"complete", "partial", "unknown"}:
             safe[field] = value
-    for field in ("selected_modules", "scheduled_modules", "auto_enabled_modules", "passive_observers", "unstarted_modules"):
+    for field in (
+        "selected_modules", "scheduled_modules", "auto_enabled_modules",
+        "passive_observers", "executed_modules", "skipped_modules", "unstarted_modules",
+    ):
         values = _safe_export_module_names(coverage.get(field), limit=300)
         if values:
             safe[field] = values
@@ -1949,11 +2037,48 @@ def _safe_export_coverage(coverage):
             if (
                 isinstance(name, str)
                 and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name)
-                and isinstance(state, str) and state in {"completed", "partial", "cached", "skipped", "failed", "timed_out"}
+                and isinstance(state, str) and state in {
+                    "queued", "running", "completed", "partial", "cached",
+                    "skipped", "failed", "timed_out", "cancelled", "unstarted",
+                }
             ):
                 safe_states[name] = state
         if safe_states:
             safe["module_states"] = safe_states
+
+    lifecycle = coverage.get("module_execution_records", {})
+    if isinstance(lifecycle, dict):
+        safe_lifecycle = {}
+        for name, record in list(lifecycle.items())[:300]:
+            if (
+                not isinstance(name, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}", name)
+                or not isinstance(record, dict)
+            ):
+                continue
+            state = record.get("status")
+            if not isinstance(state, str) or state not in {
+                "queued", "running", "completed", "partial", "cached",
+                "failed", "skipped", "timed_out", "cancelled",
+            }:
+                continue
+            item = {"status": state}
+            for field in ("queued_at", "started_at", "finished_at"):
+                stamp = record.get(field)
+                if isinstance(stamp, str):
+                    item[field] = stamp[:48]
+            duration = record.get("duration_seconds")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 <= duration <= 86400:
+                item["duration_seconds"] = round(float(duration), 3)
+            reason_code = record.get("reason_code")
+            if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+                item["reason_code"] = reason_code
+            # Free-form execution reasons remain in the encrypted report; do
+            # not expose them in a portable export because they may contain paths.
+            safe_lifecycle[name] = item
+        if safe_lifecycle:
+            safe["module_execution_records"] = safe_lifecycle
+
     raw_counts = coverage.get("counts", {})
     count_fields = {
         "scheduled", "completed", "partial", "cached", "skipped", "failed",
@@ -1974,10 +2099,12 @@ def _safe_export_coverage(coverage):
             if not isinstance(gap, dict):
                 continue
             entry = {}
-            for field in ("category", "reason"):
+            for field in ("category", "reason", "reason_code"):
                 value = gap.get(field)
                 if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
                     entry[field] = value
+            # Free-form module details may contain private endpoint paths or
+            # filesystem locations. Keep only stable reason codes in exports.
             name = gap.get("name")
             if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name):
                 entry["name"] = name
@@ -2007,6 +2134,18 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
             if value is not None:
                 safe_stats[key] = value
     safe_stats["status"] = status
+    termination = raw_stats.get("termination", {})
+    if isinstance(termination, dict):
+        safe_termination = {}
+        reason_code = termination.get("reason_code")
+        if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+            safe_termination["reason_code"] = reason_code
+        # Export a stable reason code, not free-form exception text or target paths.
+        recorded_at = termination.get("recorded_at")
+        if isinstance(recorded_at, str):
+            safe_termination["recorded_at"] = recorded_at[:48]
+        if safe_termination:
+            safe_stats["termination"] = safe_termination
 
     created_at = getattr(scan, "created_at", None)
     if hasattr(created_at, "isoformat"):
@@ -2075,7 +2214,7 @@ def export_report_route(scan_id, export_format):
         logger.debug("Unable to read cached status for export %s.", scan_id, exc_info=True)
 
     status = _resolve_scan_status(scan.status, redis_status)
-    if status not in {"completed", "error", "aborted"}:
+    if status not in {"completed", "partial", "error", "aborted"}:
         flash("التقرير غير جاهز للتصدير بعد.", "warning")
         return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 

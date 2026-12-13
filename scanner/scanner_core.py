@@ -22,10 +22,11 @@ from .finding_quality import (
     DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
 )
 from .finding_intelligence import (
-    build_finding_identity, build_evidence_reference,
+    build_finding_identity, build_evidence_reference, build_response_reference,
 )
 from .scan_context import ScanContext
 from .engine_contracts import (
+    finalize_pipeline,
     initialize_pipeline,
     normalize_module_outcome,
     record_pipeline_stage,
@@ -176,6 +177,9 @@ class EthicalSecurityScannerV7:
         # but cannot raise them above operator-controlled hard ceilings.
         self._budget_lock = threading.Lock()
         self._cancel_event = threading.Event()
+        # Set only when a module thread ignores cancellation beyond the bounded stop grace.
+        # The RQ workhorse must then be terminated after the terminal report is persisted.
+        self._force_worker_exit = False
         self._scan_monotonic_start = time.monotonic()
         self._network_operations = 0
         self._network_operations_by_type = {}
@@ -299,6 +303,7 @@ class EthicalSecurityScannerV7:
         self._module_failures = []
         self._module_states = {}
         self._module_state_details = {}
+        self._module_execution_records = {}
         self._site_baseline = None
         self._module_plan = {
             "selected_modules": [],
@@ -975,6 +980,13 @@ class EthicalSecurityScannerV7:
                     scheduled_names.append(cls.__name__)
             self._module_plan["scheduled_modules"] = scheduled_names
             self._module_total = len(scheduled_names)
+            for scheduled_name in scheduled_names:
+                self._record_module_state(
+                    scheduled_name,
+                    "queued",
+                    f"Module {scheduled_name} accepted by the scan scheduler.",
+                    reason_code="scheduled",
+                )
             if redis_client:
                 redis_client.hset(f"scan:{self.scan_id}", mapping={
                     "modules_total": self._module_total,
@@ -1019,10 +1031,11 @@ class EthicalSecurityScannerV7:
                     self._record_runtime_error("authentication_setup", exc)
 
             worker_limit = min(max(int(self.options.get("thread_count", 20)), 1), 16)
-            with ThreadPoolExecutor(
+            executor = ThreadPoolExecutor(
                 max_workers=worker_limit,
                 thread_name_prefix=f"scan-{self.scan_id[:8]}"
-            ) as executor:
+            )
+            try:
                 for phase_number in sorted(phases):
                     if self._check_if_aborted():
                         break
@@ -1125,13 +1138,33 @@ class EthicalSecurityScannerV7:
                             "forms_discovered": len(self.context.get_shared_data("forms_found", []) or []),
                             "browser_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
                         })
-                        record_pipeline_stage(self.results, "application_graph", "running")
-                        self._auto_route_surface_modules(all_classes, phases)
-                        self._plan_site_delta_scan(phases)
+                        if discovery_status in {"completed", "partial"}:
+                            record_pipeline_stage(self.results, "application_graph", "running")
+                            self._auto_route_surface_modules(all_classes, phases)
+                            self._plan_site_delta_scan(phases)
+                        else:
+                            record_pipeline_stage(
+                                self.results,
+                                "application_graph",
+                                "skipped",
+                                {
+                                    "reason_code": "discovery_not_complete",
+                                    "reason": "Application graph construction was skipped because discovery did not reach a usable terminal state.",
+                                    "discovery_status": discovery_status,
+                                },
+                            )
                     # Snapshot only after every module in this phase has reached a terminal state.
                     self._snapshot_results()
                     if self._cancel_event.is_set():
                         break
+
+            finally:
+                # Never let ThreadPoolExecutor's context-manager wait block terminalization
+                # after a worker has ignored cooperative cancellation.
+                executor.shutdown(
+                    wait=not self._force_worker_exit,
+                    cancel_futures=True,
+                )
 
             self._check_resource_time_budget()
             if self._is_abort_requested():
@@ -1174,26 +1207,87 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to update Redis error counter.")
 
-    def _record_module_state(self, name: str, state: str, detail: str = ""):
-        terminal = {"completed", "partial", "cached", "failed", "skipped", "timed_out"}
+    def _record_module_state(
+        self, name: str, state: str, detail: str = "", reason_code: str | None = None
+    ):
+        """Persist a monotonic module lifecycle record for audit and recovery."""
+        terminal = {
+            "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+        }
+        normalized_state = str(state or "").strip().lower()
+        if normalized_state not in terminal | {"queued", "running"}:
+            normalized_state = "failed"
+            reason_code = reason_code or "invalid_module_state"
+
+        now = datetime.now(timezone.utc).isoformat()
+        safe_detail = redact_sensitive_text(detail, max_length=300) if detail else ""
         with self._module_lock:
-            self._module_states[name] = state
+            states = getattr(self, "_module_states", None)
+            if states is None:
+                self._module_states = {}
+                states = self._module_states
+            previous = states.get(name)
+            if previous in terminal and normalized_state != previous:
+                self.logger.warning(
+                    "Ignoring illegal module state transition for %s: %s -> %s.",
+                    name, previous, normalized_state,
+                )
+                return previous
+
+            records = getattr(self, "_module_execution_records", None)
+            if records is None:
+                self._module_execution_records = {}
+                records = self._module_execution_records
+            record = records.setdefault(name, {
+                "module": str(name)[:96],
+                "status": "pending",
+                "queued_at": None,
+                "started_at": None,
+                "finished_at": None,
+            })
+            if normalized_state == "queued" and not record.get("queued_at"):
+                record["queued_at"] = now
+            elif normalized_state == "running":
+                record["started_at"] = record.get("started_at") or now
+            elif normalized_state in terminal:
+                record["finished_at"] = record.get("finished_at") or now
+                started_at = record.get("started_at")
+                if started_at:
+                    try:
+                        started = datetime.fromisoformat(started_at)
+                        finished = datetime.fromisoformat(now)
+                        record["duration_seconds"] = max(
+                            0.0, round((finished - started).total_seconds(), 3)
+                        )
+                    except (TypeError, ValueError):
+                        record["duration_seconds"] = None
+
+            record["status"] = normalized_state
+            if reason_code:
+                record["reason_code"] = str(reason_code)[:96]
+            if safe_detail:
+                record["reason"] = safe_detail
+            states[name] = normalized_state
+
             details = getattr(self, "_module_state_details", None)
             if details is None:
                 self._module_state_details = {}
                 details = self._module_state_details
-            if detail:
-                details[name] = redact_sensitive_text(detail, max_length=300)
-            states = dict(self._module_states)
+            if safe_detail:
+                details[name] = safe_detail
+
+            safe_states = dict(states)
             safe_details = dict(details)
+            safe_records = {key: dict(value) for key, value in records.items()}
             total = getattr(self, "_module_total", 0)
-            finished = sum(1 for value in states.values() if value in terminal)
+            finished_count = sum(1 for value in states.values() if value in terminal)
             completed = sum(1 for value in states.values() if value == "completed")
             failed = sum(1 for value in states.values() if value in {"failed", "timed_out"})
             partial = sum(1 for value in states.values() if value == "partial")
             cached = sum(1 for value in states.values() if value == "cached")
             active = sum(1 for value in states.values() if value == "running")
-            progress = min(95, 5 + int(90 * finished / max(total, 1)))
+            queued = sum(1 for value in states.values() if value == "queued")
+            progress = min(95, 5 + int(90 * finished_count / max(total, 1)))
 
         if redis_client:
             try:
@@ -1205,13 +1299,15 @@ class EthicalSecurityScannerV7:
                     "modules_partial": partial,
                     "modules_cached": cached,
                     "modules_active": active,
-                    "module_states": json.dumps(states, ensure_ascii=False),
+                    "modules_queued": queued,
+                    "module_states": json.dumps(safe_states, ensure_ascii=False),
                     "module_state_details": json.dumps(safe_details, ensure_ascii=False),
+                    "module_execution_records": json.dumps(safe_records, ensure_ascii=False),
                 })
-                if detail:
+                if safe_detail:
                     pipe.rpush(
                         f"scan_log:{self.scan_id}",
-                        f"[{datetime.now().strftime('%H:%M:%S')}] {detail}"
+                        f"[{datetime.now().strftime('%H:%M:%S')}] {safe_detail}"
                     )
                     pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
                 pipe.execute()
@@ -1221,7 +1317,10 @@ class EthicalSecurityScannerV7:
     def _execute_module(self, module_class, origin_stage: str = "detection"):
         name = module_class.__name__
         if self._check_if_aborted():
-            self._record_module_state(name, "skipped", f"Module {name} skipped after cancellation.")
+            self._record_module_state(
+                name, "skipped", f"Module {name} skipped after cancellation.",
+                reason_code="scan_cancelled_before_module_start",
+            )
             return "skipped"
 
         self._record_module_state(name, "running", f"Module {name} started.")
@@ -1238,10 +1337,16 @@ class EthicalSecurityScannerV7:
                 self._record_module_state(
                     name, state,
                     f"Module {name} {state}" + (f": {detail}" if detail else "."),
+                    reason_code=contract.get("reason_code") or state,
                 )
                 return state
             state = "skipped" if self._check_if_aborted() else "completed"
-            self._record_module_state(name, state, f"Module {name} {state}.")
+            self._record_module_state(
+                name,
+                state,
+                f"Module {name} {state}.",
+                reason_code="scan_cancelled_during_module" if state == "skipped" else "module_completed",
+            )
             return state
         except Exception as exc:
             self._module_failures.append({
@@ -1249,7 +1354,12 @@ class EthicalSecurityScannerV7:
                 "error": redact_sensitive_text(exc, max_length=500),
             })
             self._record_runtime_error(name, exc)
-            self._record_module_state(name, "failed", f"Module {name} failed: {type(exc).__name__}.")
+            self._record_module_state(
+                name,
+                "failed",
+                f"Module {name} failed: {type(exc).__name__}.",
+                reason_code="module_execution_exception",
+            )
             self.logger.error(
                 "Module %s failed (%s): %s",
                 name,
@@ -1631,6 +1741,12 @@ class EthicalSecurityScannerV7:
                 continue
             phases[phase].append(module_class)
             scheduled.append(module_name)
+            self._record_module_state(
+                module_name,
+                "queued",
+                f"Module {module_name} dynamically scheduled: {reason}.",
+                reason_code="surface_route_scheduled",
+            )
             auto_enabled.append({"name": module_name, "reason": reason})
             already_scheduled.add(module_name)
             added.append(module_name)
@@ -1659,7 +1775,21 @@ class EthicalSecurityScannerV7:
         return added
 
     def _run_parallel_phase(self, executor, module_classes, phase_name, progress):
-        if not module_classes or self._check_if_aborted():
+        """Submit a phase durably and account for every queued, running, or stopped module."""
+        if not module_classes:
+            return
+        if self._check_if_aborted():
+            for module_class in module_classes:
+                name = module_class.__name__
+                if self._module_states.get(name) not in {
+                    "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+                }:
+                    self._record_module_state(
+                        name,
+                        "skipped",
+                        f"Module {name} was not started because the scan had already stopped.",
+                        reason_code="scan_stopped_before_phase",
+                    )
             return
 
         self._update_progress(progress, f"Starting Phase: {phase_name}")
@@ -1674,64 +1804,197 @@ class EthicalSecurityScannerV7:
             if phase_name in {"Recon", "Discovery", "Crawling"}
             else "detection"
         )
-        futures = {
-            executor.submit(self._execute_module, cls, origin_stage): cls.__name__
-            for cls in module_classes
-        }
+        futures = {}
+        for module_class in module_classes:
+            name = module_class.__name__
+            if self._module_states.get(name) not in {"queued", "running"}:
+                self._record_module_state(
+                    name, "queued", f"Module {name} entered phase queue.", reason_code="phase_queued"
+                )
+            try:
+                futures[executor.submit(
+                    self._execute_module, module_class, origin_stage
+                )] = name
+            except Exception as submit_error:
+                safe_error = redact_sensitive_text(submit_error, max_length=500)
+                self._module_failures.append({
+                    "module": name,
+                    "error": safe_error,
+                    "reason_code": "scheduler_submit_failed",
+                })
+                self._record_runtime_error(f"scheduler:{name}", submit_error)
+                self._record_module_state(
+                    name,
+                    "failed",
+                    f"Module {name} could not be submitted to the worker pool: {type(submit_error).__name__}.",
+                    reason_code="scheduler_submit_failed",
+                )
+
+        if not futures:
+            return
 
         try:
             phase_timeout = min(900.0, self.remaining_scan_seconds())
             if phase_timeout <= 0:
                 self._check_resource_time_budget()
-                raise FuturesTimeoutError("Scan wall-clock budget exhausted.")
-            pending = set(futures)
-            phase_deadline = time.monotonic() + phase_timeout
-            while pending:
-                if self._check_if_aborted():
-                    self.logger.warning("Cancellation or resource limit requested during phase %s.", phase_name)
-                    break
+                if self._fatal_error is None:
+                    self._fatal_error = FuturesTimeoutError("Scan wall-clock budget exhausted.")
+                self._cancel_event.set()
+            else:
+                pending = set(futures)
+                phase_deadline = time.monotonic() + phase_timeout
+                try:
+                    while pending:
+                        if self._check_if_aborted():
+                            self.logger.warning(
+                                "Cancellation or resource limit requested during phase %s.", phase_name
+                            )
+                            break
 
-                remaining = phase_deadline - time.monotonic()
-                if remaining <= 0:
-                    raise FuturesTimeoutError("Module phase timeout expired.")
+                        remaining = phase_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise FuturesTimeoutError("Module phase timeout expired.")
 
-                # Poll instead of blocking until the next completed future so
-                # user aborts and CPU/RSS watchdog signals are observed promptly.
-                completed, pending = wait(
-                    pending,
-                    timeout=min(0.25, remaining),
-                    return_when=FIRST_COMPLETED,
-                )
-                for future in completed:
-                    # _execute_module contains its own exception boundary.
-                    future.result()
-        except FuturesTimeoutError as exc:
-            if self.remaining_scan_seconds() <= 0:
-                self._check_resource_time_budget()
-            if self._fatal_error is None:
-                self._fatal_error = exc
-            self._cancel_event.set()
-            self.logger.error(
-                "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
-                phase_name,
-            )
-            for future in futures:
-                if not future.done():
-                    future.cancel()
-            self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+                        completed, pending = wait(
+                            pending,
+                            timeout=min(0.25, remaining),
+                            return_when=FIRST_COMPLETED,
+                        )
+                        for future in completed:
+                            name = futures[future]
+                            try:
+                                future.result()
+                            except Exception as future_error:
+                                safe_error = redact_sensitive_text(future_error, max_length=500)
+                                self._module_failures.append({
+                                    "module": name,
+                                    "error": safe_error,
+                                    "reason_code": "unhandled_future_exception",
+                                })
+                                self._record_runtime_error(f"future:{name}", future_error)
+                                self._record_module_state(
+                                    name,
+                                    "failed",
+                                    f"Module future {name} failed outside its execution boundary.",
+                                    reason_code="unhandled_future_exception",
+                                )
+                except FuturesTimeoutError as timeout_error:
+                    if self.remaining_scan_seconds() <= 0:
+                        self._check_resource_time_budget()
+                    if self._fatal_error is None:
+                        self._fatal_error = timeout_error
+                    self._cancel_event.set()
+                    self.logger.error(
+                        "Phase %s exceeded its phase timeout or the scan wall-clock budget.",
+                        phase_name,
+                    )
+                    for future in pending:
+                        future.cancel()
+                    self._update_progress(-1, f"Phase {phase_name} timed out; cancellation requested.")
+
         finally:
             if self._cancel_event.is_set():
                 for future in futures:
                     if not future.done():
                         future.cancel()
-            # Do not let the next phase begin until all running modules have stopped.
-            for future in futures:
+
+            # A running Python thread cannot be safely force-killed. Wait only for a
+            # bounded cooperative-stop window, then persist an explicit timeout state.
+            pending = {
+                future for future in futures
+                if not future.done() and not future.cancelled()
+            }
+            if pending:
+                try:
+                    stop_grace = float(os.getenv("SCAN_MODULE_STOP_GRACE_SECONDS", "10"))
+                except (TypeError, ValueError):
+                    stop_grace = 10.0
+                stop_grace = min(max(stop_grace, 0.0), 60.0)
+                _, pending = wait(pending, timeout=stop_grace)
+                # A worker may finish at the grace-period boundary. Re-read the
+                # futures before classifying them as unresponsive to avoid turning
+                # a just-completed module into a false timeout.
+                pending = {
+                    future for future in pending
+                    if not future.done() and not future.cancelled()
+                }
+
+            if pending:
+                self._force_worker_exit = True
+                self._cancel_event.set()
+                for future, name in futures.items():
+                    if future not in pending:
+                        continue
+                    reason = (
+                        f"Module {name} did not stop within {stop_grace:.1f} seconds "
+                        "after cancellation; its worker process will be terminated."
+                    )
+                    self._module_failures.append({
+                        "module": name,
+                        "error": reason,
+                        "reason_code": "module_unresponsive_after_cancel",
+                    })
+                    self._record_runtime_error(
+                        f"scheduler_unresponsive:{name}",
+                        FuturesTimeoutError(reason),
+                    )
+                    self._record_module_state(
+                        name,
+                        "timed_out",
+                        reason,
+                        reason_code="module_unresponsive_after_cancel",
+                    )
+
+            # Inspect only settled futures. Calling result() on a still-running future
+            # would reintroduce an unbounded wait and leave the scan stuck in Running.
+            for future, name in futures.items():
                 if future.cancelled():
+                    if self._module_states.get(name) not in {
+                        "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+                    }:
+                        self._record_module_state(
+                            name,
+                            "skipped",
+                            f"Module {name} was cancelled before a worker started it.",
+                            reason_code="scheduler_cancelled_before_start",
+                        )
                     continue
+
+                if not future.done():
+                    continue
+
                 try:
                     future.result()
-                except Exception as exc:
-                    self.logger.error("Module future finalization failed: %s", exc)
+                except Exception as future_error:
+                    if self._module_states.get(name) not in {
+                        "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+                    }:
+                        safe_error = redact_sensitive_text(future_error, max_length=500)
+                        self._module_failures.append({
+                            "module": name,
+                            "error": safe_error,
+                            "reason_code": "future_finalization_failed",
+                        })
+                        self._record_runtime_error(f"future_finalization:{name}", future_error)
+                        self._record_module_state(
+                            name,
+                            "failed",
+                            f"Module {name} failed while the scheduler was joining its worker.",
+                            reason_code="future_finalization_failed",
+                        )
+
+                if self._module_states.get(name) in {"queued", "running"}:
+                    self._module_failures.append({
+                        "module": name,
+                        "error": "Worker completed without recording a terminal module state.",
+                        "reason_code": "missing_terminal_module_state",
+                    })
+                    self._record_module_state(
+                        name,
+                        "failed",
+                        f"Module {name} worker exited without a terminal state.",
+                        reason_code="missing_terminal_module_state",
+                    )
 
     def _is_in_scope(self, url: str) -> bool:
         """Return True only when host, scheme, port and resolved IP are approved."""
@@ -2319,7 +2582,10 @@ class EthicalSecurityScannerV7:
             details = dict(getattr(self, "_module_state_details", {}) or {})
         scheduled = list(dict.fromkeys(plan.get("scheduled_modules", []) or []))
         scheduled_set = set(scheduled)
-        unstarted = [name for name in scheduled if name not in states]
+        unstarted = [
+            name for name in scheduled
+            if states.get(name) in {None, "queued", "unstarted"}
+        ]
         counts = {
             "scheduled": len(scheduled),
             "completed": sum(1 for state in states.values() if state == "completed"),
@@ -2342,11 +2608,20 @@ class EthicalSecurityScannerV7:
                     "reason": f"module_{state}",
                     "detail": details.get(name, ""),
                 })
+        lifecycle = getattr(self, "_module_execution_records", {}) or {}
         for name in unstarted:
+            record = lifecycle.get(name, {}) if isinstance(lifecycle, dict) else {}
+            state = states.get(name)
             gaps.append({
                 "category": "module_execution",
                 "name": name,
-                "reason": "not_started_before_scan_termination",
+                "reason": (
+                    "remained_queued_at_scan_termination"
+                    if state == "queued"
+                    else "not_started_before_scan_termination"
+                ),
+                "reason_code": str(record.get("reason_code") or "module_never_started")[:96],
+                "detail": details.get(name, record.get("reason", "")),
             })
 
         routing = {}
@@ -2422,6 +2697,16 @@ class EthicalSecurityScannerV7:
             "delta_plan": delta_plan if isinstance(delta_plan, dict) else {},
             "module_states": states,
             "module_state_details": details,
+            "module_execution_records": lifecycle,
+            "executed_modules": sorted(
+                name for name, state in states.items()
+                if state in {"completed", "partial", "cached", "failed", "timed_out"}
+            ),
+            "skipped_modules": sorted(
+                name for name, state in states.items()
+                if state in {"skipped", "cancelled"}
+            ),
+            "not_started_modules": list(unstarted),
             "counts": counts,
             "unstarted_modules": unstarted,
             "protocol_coverage_gaps": protocol_gaps,
@@ -2457,27 +2742,78 @@ class EthicalSecurityScannerV7:
             self.logger.exception("Unable to clear transient browser replay data during finalization.")
 
         self._finalize_passive()
-        try:
-            record_pipeline_stage(self.results, "correlation", "running")
-            correlation_summary = self._correlate_findings_with_application_graph()
-            record_pipeline_stage(self.results, "correlation", "completed", correlation_summary)
-        except Exception as correlation_error:
-            self.logger.exception("Finding correlation stage failed.")
-            record_pipeline_stage(self.results, "correlation", "partial", {
-                "error_type": type(correlation_error).__name__,
+
+        pipeline = initialize_pipeline(self.results)
+        stage_ledger = pipeline.get("stages", {})
+        required_correlation_stages = ("discovery", "application_graph", "detection")
+        correlation_prerequisites = {
+            name: str(stage_ledger.get(name, {}).get("status") or "pending")
+            for name in required_correlation_stages
+        }
+        correlation_ready = all(
+            value in {"completed", "partial"}
+            for value in correlation_prerequisites.values()
+        )
+
+        if correlation_ready:
+            try:
+                record_pipeline_stage(self.results, "correlation", "running", {
+                    "prerequisites": correlation_prerequisites,
+                })
+                correlation_summary = self._correlate_findings_with_application_graph()
+                record_pipeline_stage(
+                    self.results, "correlation", "completed", correlation_summary
+                )
+            except Exception as correlation_error:
+                self.logger.exception("Finding correlation stage failed.")
+                record_pipeline_stage(self.results, "correlation", "partial", {
+                    "error_type": type(correlation_error).__name__,
+                    "reason_code": "correlation_execution_error",
+                })
+        else:
+            record_pipeline_stage(self.results, "correlation", "skipped", {
+                "reason_code": "upstream_stage_incomplete",
+                "reason": "Correlation was not run because discovery, application graph, and detection were not all completed or partial.",
+                "prerequisites": correlation_prerequisites,
             })
 
-        try:
-            record_pipeline_stage(self.results, "verification", "running")
-            verification_summary = self._verify_findings()
-            record_pipeline_stage(self.results, "verification", "completed", verification_summary)
-        except Exception as verification_error:
-            self.logger.exception("Finding evidence verification stage failed.")
-            record_pipeline_stage(self.results, "verification", "partial", {
-                "error_type": type(verification_error).__name__,
-                "active_verification_performed": False,
+        correlation_status = str(
+            initialize_pipeline(self.results)["stages"]["correlation"].get("status") or "pending"
+        )
+        if correlation_status in {"completed", "partial"}:
+            try:
+                record_pipeline_stage(self.results, "verification", "running", {
+                    "correlation_status": correlation_status,
+                })
+                verification_summary = self._verify_findings()
+                record_pipeline_stage(
+                    self.results, "verification", "completed", verification_summary
+                )
+            except Exception as verification_error:
+                self.logger.exception("Finding evidence verification stage failed.")
+                record_pipeline_stage(self.results, "verification", "partial", {
+                    "error_type": type(verification_error).__name__,
+                    "reason_code": "evidence_integrity_validation_error",
+                    "active_verification_performed": False,
+                })
+        else:
+            record_pipeline_stage(self.results, "verification", "skipped", {
+                "reason_code": "correlation_not_completed",
+                "reason": "Evidence integrity validation was not run because correlation did not complete.",
+                "correlation_status": correlation_status,
             })
 
+        # Explain modules that were accepted into the queue but never reached a worker.
+        for module_name, module_state in dict(self._module_states).items():
+            if module_state == "queued":
+                self._record_module_state(
+                    module_name,
+                    "queued",
+                    f"Module {module_name} remained queued when the scan terminated.",
+                    reason_code="scan_terminated_before_module_start",
+                )
+
+        coverage_report = None
         try:
             coverage_report = self._build_module_coverage_report()
             with self.vulnerability_lock:
@@ -2498,18 +2834,95 @@ class EthicalSecurityScannerV7:
         except Exception:
             self.logger.exception("Unable to build module execution coverage report.")
 
-        if self._is_abort_requested():
-            status = "aborted"
-        elif status_override in {"error", "aborted"}:
-            status = status_override
-        elif self._fatal_error is not None or self._module_failures:
-            status = "error"
-        else:
-            status = "completed"
+        pipeline = initialize_pipeline(self.results)
+        stage_states = {
+            name: str(pipeline["stages"][name].get("status") or "pending")
+            for name in pipeline["flow"]
+        }
+        pipeline_failed = any(value == "failed" for value in stage_states.values())
+        operator_cancelled = self._is_abort_requested() or status_override in {"aborted", "cancelled"}
 
-        # The report JSON and the Scan.status column must agree.
+        reason_code = ""
+        termination_reason = ""
+        if operator_cancelled:
+            final_outcome = "cancelled"
+            status = "aborted"
+            reason_code = "operator_cancelled"
+            termination_reason = "The scan was cancelled by an explicit operator request."
+        elif (
+            status_override == "error"
+            or self._fatal_error is not None
+            or bool(self._module_failures)
+            or pipeline_failed
+        ):
+            final_outcome = "failed"
+            status = "error"
+            if self._fatal_error is not None:
+                reason_code = "orchestration_failure"
+                termination_reason = (
+                    f"{type(self._fatal_error).__name__}: "
+                    f"{redact_sensitive_text(self._fatal_error, max_length=240)}"
+                )
+            elif pipeline_failed:
+                reason_code = "pipeline_stage_failed"
+                failed_stages = [
+                    name for name, value in stage_states.items() if value == "failed"
+                ]
+                termination_reason = "Pipeline stage failure: " + ", ".join(failed_stages)
+            elif self._module_failures:
+                reason_code = "module_execution_failure"
+                termination_reason = (
+                    f"{len(self._module_failures)} module execution failure(s) were recorded."
+                )
+            else:
+                reason_code = "orchestration_failure"
+                termination_reason = (
+                    "The scan orchestration ended with an error status without a retained exception detail."
+                )
+        else:
+            coverage_is_complete = bool(
+                isinstance(coverage_report, dict)
+                and coverage_report.get("overall_coverage_completeness") == "complete"
+            )
+            stages_are_complete = all(
+                value == "completed" for value in stage_states.values()
+            )
+            if status_override == "partial" or not coverage_is_complete or not stages_are_complete:
+                final_outcome = "partial"
+                status = "partial"
+                reason_code = "incomplete_execution_coverage"
+                termination_reason = (
+                    "The scan reached a terminal state with incomplete module execution "
+                    "or pipeline coverage. Unstarted and skipped work is listed in scan_coverage."
+                )
+            else:
+                final_outcome = "completed"
+                status = "completed"
+                reason_code = "scan_completed"
+                termination_reason = "All required pipeline stages and scheduled modules completed."
+
+        pipeline = finalize_pipeline(
+            self.results,
+            final_outcome,
+            reason_code=reason_code,
+            reason=termination_reason,
+        )
+        final_outcome = str(pipeline.get("terminal_outcome") or final_outcome)
+        if final_outcome == "partial" and status == "completed":
+            status = "partial"
+
+        # The report JSON and the Scan.status column must agree. The additional
+        # terminal_outcome field distinguishes failed/cancelled from legacy UI labels.
         with self.vulnerability_lock:
-            self.results["scan_stats"]["status"] = status
+            stats = self.results.setdefault("scan_stats", {})
+            stats["status"] = status
+            stats["terminal_outcome"] = final_outcome
+            stats["termination"] = {
+                "reason_code": reason_code,
+                "reason": redact_sensitive_text(termination_reason, max_length=300),
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+            }
+            stats["module_failure_count"] = len(self._module_failures)
 
         # Persist the cross-scan site graph and evidence-free test memory only
         # after all modules/passive observers have stopped. This is a separate
@@ -2581,7 +2994,17 @@ class EthicalSecurityScannerV7:
                 with self.vulnerability_lock:
                     stats = self.results.setdefault("scan_stats", {})
                     stats["status"] = "error"
+                    stats["terminal_outcome"] = "failed"
+                    stats["termination"] = {
+                        "reason_code": "final_report_commit_failed",
+                        "reason": "The authoritative report could not be committed after bounded retries.",
+                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                    }
                     stats["persistence_error"] = "final_report_commit_failed"
+                    pipeline_state = self.results.setdefault("pipeline", {})
+                    pipeline_state["status"] = "failed"
+                    pipeline_state["terminal_outcome"] = "failed"
+                    pipeline_state["termination_reason_code"] = "final_report_commit_failed"
                     fallback_data_json = json.dumps(clean_for_json(self.results))
                 with self.app.app_context():
                     db.session.query(Scan).filter_by(id=self.scan_id).update({
@@ -2615,7 +3038,7 @@ class EthicalSecurityScannerV7:
                     "finished_at_epoch": time.time(),
                     "report_persisted": "1" if save_success else "0",
                 })
-                if status == "completed" and save_success:
+                if status in {"completed", "partial", "error", "aborted"} and save_success:
                     pipe.hset(f"scan:{self.scan_id}", "progress", 100)
                 pipe.rpush(
                     f"scan_log:{self.scan_id}",
@@ -2847,7 +3270,10 @@ class EthicalSecurityScannerV7:
                 "request_body_retained": False,
                 "query_values_retained": False,
             }
+            prior_provenance = finding.get("evidence_provenance", {})
+            prior_provenance = prior_provenance if isinstance(prior_provenance, dict) else {}
             finding["evidence_provenance"] = {
+                **prior_provenance,
                 "evidence_refs": [
                     item for item in (finding.get("evidence_refs", []) or [])
                     if isinstance(item, dict)
@@ -2937,6 +3363,11 @@ class EthicalSecurityScannerV7:
                     "multi_source_corroboration_status"
                 ]
 
+        pipeline = initialize_pipeline(self.results)
+        claims = pipeline.setdefault("claims", {})
+        claims["evidence_integrity_validation_performed"] = True
+        claims["active_verification_performed"] = False
+
         # Correlation is executed immediately before verification. Update its
         # summary only after the evidence gate has decided what is corroborated.
         pipeline = self.results.get("pipeline", {})
@@ -3011,6 +3442,35 @@ class EthicalSecurityScannerV7:
         identity = build_finding_identity(
             finding_name, cwe_value, normalized_evidence, source_value
         )
+        response_reference = build_response_reference(normalized_evidence)
+        evidence_location = {
+            "endpoint_locator": identity.get("request_locator") or "",
+            "source_locator": identity.get("source_locator") or "",
+            "method": identity.get("request_method"),
+            "parameter": identity.get("parameter") or "",
+            "input_location": identity.get("input_location") or "",
+        }
+        code_reference = normalized_evidence.get("code_reference") or normalized_evidence.get("source_location")
+        if isinstance(code_reference, str) and code_reference.strip():
+            evidence_location["code_reference"] = redact_sensitive_text(
+                code_reference, max_length=256
+            )
+        line_value = normalized_evidence.get("line")
+        try:
+            line_number = int(line_value) if line_value is not None else None
+        except (TypeError, ValueError, OverflowError):
+            line_number = None
+        if line_number is not None and 0 < line_number <= 10000000:
+            evidence_location["line"] = line_number
+        dom_path = (
+            normalized_evidence.get("dom_path")
+            or normalized_evidence.get("xpath")
+            or normalized_evidence.get("selector")
+        )
+        if isinstance(dom_path, str) and dom_path.strip():
+            evidence_location["dom_path"] = redact_sensitive_text(
+                dom_path, max_length=500
+            )
         confidence_claim, confidence_source = normalize_confidence(confidence)
         evidence_assessment = assess_evidence(normalized_evidence)
         effective_confidence = round(
@@ -3028,6 +3488,17 @@ class EthicalSecurityScannerV7:
         priority_weight = {"Info": 10, "Low": 30, "Medium": 55, "High": 80, "Critical": 100}
 
         with self.vulnerability_lock:
+            # A timed-out module may eventually return from an uninterruptible
+            # call after the scheduler has finalized its execution record. Do
+            # not let that late worker mutate the durable finding set.
+            module_states = getattr(self, "_module_states", {})
+            if source_value and module_states.get(source_value) == "timed_out":
+                self.logger.warning(
+                    "Discarding late finding from timed-out module %s.",
+                    source_value,
+                )
+                return
+
             vulnerabilities = self.results.setdefault("vulnerabilities", [])
             self.results.setdefault("risk_score", 0)
 
@@ -3153,6 +3624,11 @@ class EthicalSecurityScannerV7:
                     source_value,
                     identity["evidence_fingerprint"],
                     observed_at,
+                    source_stage=origin_stage,
+                    request_reference=identity.get("request_reference"),
+                    response_reference=response_reference,
+                    asset_locator=identity.get("asset_locator"),
+                    location=evidence_location,
                 )
                 evidence_refs = existing.get("evidence_refs", [])
                 if not isinstance(evidence_refs, list):
@@ -3163,6 +3639,29 @@ class EthicalSecurityScannerV7:
                 ):
                     evidence_refs.append(evidence_ref)
                 existing["evidence_refs"] = evidence_refs[-20:]
+                provenance = existing.get("evidence_provenance", {})
+                provenance = provenance if isinstance(provenance, dict) else {}
+                observations = provenance.get("observations", [])
+                observations = list(observations) if isinstance(observations, list) else []
+                observation = {
+                    "evidence_reference": evidence_ref["id"],
+                    "source_module": source_value or "unknown-engine",
+                    "source_stage": origin_stage,
+                    "observed_at": observed_at,
+                    "asset_locator": identity.get("asset_locator") or "",
+                    "request_reference": identity.get("request_reference"),
+                    "response_reference": response_reference,
+                    "location": evidence_location,
+                }
+                if not any(
+                    isinstance(item, dict)
+                    and item.get("evidence_reference") == evidence_ref["id"]
+                    for item in observations
+                ):
+                    observations.append(observation)
+                provenance["observations"] = observations[-20:]
+                provenance["evidence_refs"] = evidence_refs[-20:]
+                existing["evidence_provenance"] = provenance
                 origins = existing.get("observation_origins", [])
                 if not isinstance(origins, list):
                     origins = []
@@ -3194,8 +3693,26 @@ class EthicalSecurityScannerV7:
             detected_at = datetime.now(timezone.utc).isoformat()
             finding_id = identity["finding_id"]
             evidence_ref = build_evidence_reference(
-                finding_id, source_value, identity["evidence_fingerprint"], detected_at
+                finding_id,
+                source_value,
+                identity["evidence_fingerprint"],
+                detected_at,
+                source_stage=origin_stage,
+                request_reference=identity.get("request_reference"),
+                response_reference=response_reference,
+                asset_locator=identity.get("asset_locator"),
+                location=evidence_location,
             )
+            observation_provenance = {
+                "evidence_reference": evidence_ref["id"],
+                "source_module": source_value or "unknown-engine",
+                "source_stage": origin_stage,
+                "observed_at": detected_at,
+                "asset_locator": identity.get("asset_locator") or "",
+                "request_reference": identity.get("request_reference"),
+                "response_reference": response_reference,
+                "location": evidence_location,
+            }
             self.results["vulnerabilities"].append({
                 "name": finding_name,
                 "severity": normalized_severity,
@@ -3217,6 +3734,10 @@ class EthicalSecurityScannerV7:
                 "input_location": identity["input_location"],
                 "evidence_fingerprint": identity["evidence_fingerprint"],
                 "evidence_refs": [evidence_ref],
+                "evidence_provenance": {
+                    "observations": [observation_provenance],
+                    "evidence_refs": [evidence_ref],
+                },
                 "confidence": effective_confidence,
                 "confidence_before_evidence_cap": round(confidence_claim, 2),
                 "confidence_source": confidence_source,

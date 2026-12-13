@@ -87,6 +87,7 @@ class ScanProgressManager {
             scheduled: 'مجدول',
             aborting: 'جارٍ إيقاف الفحص وحفظ النتائج',
             completed: 'اكتمل التقييم',
+            partial: 'اكتمل التقييم جزئيًا — راجع فجوات التغطية',
             error: 'تعذر إكمال التقييم',
             aborted: 'تم إيقاف التقييم'
         };
@@ -102,6 +103,7 @@ class ScanProgressManager {
             running: 'text-success',
             aborting: 'text-warning',
             completed: 'text-success',
+            partial: 'text-warning',
             error: 'text-danger',
             aborted: 'text-warning'
         };
@@ -318,7 +320,7 @@ class ScanProgressManager {
         importFailures.slice(0, 100).forEach(item => {
             if (item && typeof item.module === 'string' && item.module) rejectedByName.set(item.module, 'import_failed:' + String(item.error_type || 'ImportError').slice(0, 80));
         });
-        const terminal = ['completed', 'error', 'aborted'].includes(this.scanStatus);
+        const terminal = ['completed', 'partial', 'error', 'aborted'].includes(this.scanStatus);
         const meta = {
             queued: ['بانتظار', 'queued'], unstarted: ['لم يبدأ', 'unstarted'],
             running: ['قيد التشغيل', 'running'], completed: ['مكتمل', 'completed'],
@@ -410,7 +412,7 @@ class ScanProgressManager {
             this.elements.progressBar.style.width = safeProgress + '%';
             this.elements.progressBar.setAttribute('aria-valuenow', String(Math.round(safeProgress)));
             this.elements.progressBar.setAttribute('aria-valuetext', Math.round(safeProgress) + '%');
-            if (this.scanStatus === 'completed') this.elements.progressBar.classList.remove('progress-bar-animated');
+            if (['completed', 'partial', 'error', 'aborted'].includes(this.scanStatus)) this.elements.progressBar.classList.remove('progress-bar-animated');
         }
         this._setText(this.elements.progressText, Math.round(safeProgress) + '%');
         this._setText(this.elements.phaseTop, String(data.phase || this._statusLabel(this.scanStatus)).toUpperCase());
@@ -545,7 +547,7 @@ class ScanProgressManager {
 
     _handleCompletion(data) {
         const status = String(data.status || '').toLowerCase();
-        if (!['completed', 'error', 'aborted'].includes(status)) return;
+        if (!['completed', 'partial', 'error', 'aborted'].includes(status)) return;
         this.isFinished = true;
         if (this.pollTimer) window.clearTimeout(this.pollTimer);
         if (this.navigationProbeTimer) window.clearTimeout(this.navigationProbeTimer);
@@ -553,7 +555,9 @@ class ScanProgressManager {
         this._updateStatusLabel(status);
         if (this.elements.abortBtn) {
             this.elements.abortBtn.disabled = true;
-            this.elements.abortBtn.textContent = status === 'completed' ? 'اكتمل الفحص' : 'انتهت الجلسة';
+            this.elements.abortBtn.textContent = status === 'completed'
+                ? 'اكتمل الفحص'
+                : status === 'partial' ? 'اكتمل جزئيًا' : 'انتهت الجلسة';
         }
         if (this.elements.progressBar) this.elements.progressBar.classList.remove('progress-bar-animated');
         const destination = data.results_url || this.resultsUrl;
