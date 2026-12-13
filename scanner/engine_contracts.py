@@ -104,6 +104,8 @@ def _recompute_pipeline_status(pipeline: dict) -> str:
         aggregate = "cancelled"
     elif "running" in statuses:
         aggregate = "running"
+    elif terminal_outcome == "partial":
+        aggregate = "partial"
     elif all(value == "completed" for value in statuses):
         aggregate = "completed"
     elif any(value in {"partial", "skipped"} for value in statuses):
