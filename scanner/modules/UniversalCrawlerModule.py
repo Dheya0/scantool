@@ -58,6 +58,9 @@ JS_ENDPOINT_REGEXES = [
     re.compile(r"url\s*:\s*['\"](?P<url>[^'\"]+)['\"]", re.I | re.S),
     re.compile(r"['\"]((?:https?:)?//[^'\"\s]+|/[^'\"\s?#]+(?:\?[^'\"\s]*)?)['\"]")
 ]
+MAX_CRAWLER_REDIRECTS = 8
+MAX_CRAWLER_TEXT_BYTES = 2 * 1024 * 1024
+MAX_CRAWLER_JS_BYTES = 1024 * 1024
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15",
@@ -124,7 +127,9 @@ class UniversalCrawlerModule(ScannerModule):
 
     def run(self):
         self.logger.info(f"Starting Universal Crawler (Dynamic: {self.dynamic_analysis}, Async: {self.async_enabled})")
-        start_url = self._normalize_url(self.context.target_url, self.context.target_url)
+        start_url = self._scope_filtered_url(
+            self.context.target_url, self.context.target_url
+        )
         if not start_url: return
 
         # [إصلاح النقص 14] معالجة ملف Sitemap أولاً
@@ -148,10 +153,20 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.info(
             f"Crawler finished. Found: {len(self.urls_found)} URLs, {len(self.forms_found)} Forms, {len(self.apis_found)} APIs.")
 
+    def _scope_filtered_url(self, raw_url: str, base_url: str) -> Optional[str]:
+        normalizer = getattr(self.context, "normalize_discovery_url", None)
+        if callable(normalizer):
+            return normalizer(raw_url, base_url)
+        normalized = self._normalize_url(raw_url, base_url)
+        try:
+            return normalized if normalized and self.context.is_in_scope(normalized) else None
+        except Exception:
+            return None
+
     def _record_asset_reference(self, raw_url: str, base_url: str) -> Optional[str]:
         """Record a scoped static resource without turning it into a crawlable route."""
-        normalized = self._normalize_url(raw_url, base_url)
-        if not normalized or not self.context.is_in_scope(normalized):
+        normalized = self._scope_filtered_url(raw_url, base_url)
+        if not normalized:
             return None
         if len(self.assets_found) < 2000:
             self.assets_found.add(normalized)
@@ -937,7 +952,7 @@ class UniversalCrawlerModule(ScannerModule):
         """Resolve a redirect only when its destination remains in the approved crawl scope."""
         candidate = self._normalize_url(urljoin(current_url, location), current_url)
         if not candidate or not self._is_valid_target(candidate):
-            self.logger.warning("Blocked crawler redirect outside approved scope: %s", location)
+            self.logger.warning("Blocked crawler redirect outside approved scope.")
             return None
         return candidate
 
@@ -950,7 +965,7 @@ class UniversalCrawlerModule(ScannerModule):
 
         # Follow redirects manually. The connector's resolver independently
         # validates and pins each destination immediately before connect().
-        for _ in range(6):
+        for _ in range(MAX_CRAWLER_REDIRECTS + 1):
             if is_stateful_request_target(current_url):
                 self.logger.info("Skipped crawler request to a state-changing route.")
                 return None, ""
@@ -969,12 +984,16 @@ class UniversalCrawlerModule(ScannerModule):
                 )
                 if not self.context.consume_network_operation("crawler_http"):
                     return None, ""
+                remaining_value = getattr(self.context, "remaining_scan_seconds", 0)
+                remaining = remaining_value() if callable(remaining_value) else float(remaining_value or 0)
+                if remaining <= 0:
+                    return None, ""
                 request_timeout = aiohttp.ClientTimeout(
                     total=max(
                         0.05,
                         min(
                             float(self.context.options.get('timeout', 10)),
-                            self.context.remaining_scan_seconds(),
+                            remaining,
                         ),
                     )
                 )
@@ -996,12 +1015,37 @@ class UniversalCrawlerModule(ScannerModule):
 
                     content_type = response.headers.get('Content-Type', '')
                     if response.status == 200 and self._is_textual_content_type(content_type):
-                        # Let aiohttp honor the response charset (including non-UTF-8 pages).
+                        # Bound decoded bytes while streaming; aiohttp automatically
+                        # decompresses supported encodings before chunks reach us.
+                        limit = (
+                            MAX_CRAWLER_JS_BYTES
+                            if "javascript" in content_type.lower() or current_url.lower().split("?", 1)[0].endswith((".js", ".mjs", ".cjs"))
+                            else MAX_CRAWLER_TEXT_BYTES
+                        )
                         try:
-                            body = await response.text()
-                        except (UnicodeDecodeError, LookupError):
-                            body = await response.text(encoding="utf-8", errors="replace")
-                        return body, content_type
+                            declared = int(response.headers.get("Content-Length", "0") or "0")
+                        except (TypeError, ValueError):
+                            declared = 0
+                        if declared > limit:
+                            return None, ""
+                        body = bytearray()
+                        stream = getattr(response, "content", None)
+                        if stream is not None and hasattr(stream, "iter_chunked"):
+                            async for chunk in stream.iter_chunked(65536):
+                                if not chunk:
+                                    continue
+                                if len(body) + len(chunk) > limit:
+                                    return None, ""
+                                body.extend(chunk)
+                            encoding = getattr(response, "charset", None) or "utf-8"
+                            return body.decode(encoding, errors="replace"), content_type
+                        # Compatibility for minimal test doubles; production aiohttp
+                        # responses always use the bounded streaming branch above.
+                        raw = await response.text()
+                        encoded = raw.encode("utf-8", "replace")
+                        if len(encoded) > limit:
+                            return None, ""
+                        return raw, content_type
                     return None, ""
             except Exception as exc:
                 self.logger.debug("Async fetch blocked or failed for %s: %s", current_url, exc)
@@ -1010,34 +1054,94 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.warning("Crawler redirect limit reached for %s", url)
         return None, ""
 
+    def _fetch_sync(self, url: str):
+        """GET a crawl resource with the same bounded, scope-checked redirect policy as async mode."""
+        current_url = url
+        for _ in range(MAX_CRAWLER_REDIRECTS + 1):
+            if not self._is_valid_target(current_url):
+                return None
+            if is_stateful_request_target(current_url):
+                return None
+            if not is_critical_route_active_test_allowed(
+                current_url, getattr(self.context, "options", {})
+            ):
+                return None
+            response = self.context.make_request(
+                "get",
+                current_url,
+                headers={"User-Agent": random.choice(USER_AGENTS)},
+                allow_redirects=False,
+                stream=True,
+            )
+            if response is None:
+                return None
+            status = int(getattr(response, "status_code", 0) or 0)
+            if status not in {301, 302, 303, 307, 308}:
+                return response
+            location = str((getattr(response, "headers", {}) or {}).get("Location", "") or "").strip()
+            if not location:
+                return response
+            next_url = self._resolve_scoped_redirect(current_url, location)
+            try:
+                response.close()
+            except Exception:
+                pass
+            if not next_url:
+                return None
+            current_url = next_url
+        self.logger.warning("Crawler redirect limit reached.")
+        return None
+
+    def _fetch_and_parse_js_sync(self, script_url: str):
+        """Fallback-mode external JavaScript analysis, kept within the same asset and byte budgets."""
+        if script_url in self.scripts_parsed or len(self.scripts_parsed) >= 40:
+            return
+        safe_script = self._scope_filtered_url(script_url, self.context.target_url)
+        if not safe_script or not self._is_valid_target(safe_script):
+            return
+        self.scripts_parsed.add(safe_script)
+        response = self._fetch_sync(safe_script)
+        if not got_response(response):
+            return
+        content_type = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
+        if not self._is_textual_content_type(content_type):
+            return
+        source = str(getattr(response, "text", "") or "")
+        if len(source.encode("utf-8", "replace")) > MAX_CRAWLER_JS_BYTES:
+            return
+        self.js_endpoints.update(self._extract_js_endpoints(source, safe_script))
+
     def _crawl_static_sync(self, start_url: str):
-        """[إصلاح الخطأ 2 و النقص 11] تطبيق حقيقي للزحف المتزامن."""
+        """Synchronous fallback with bounded fetches and parity for external-JS discovery."""
         q = deque([(start_url, 0)])
         seen = {start_url}
 
         while q:
             current_url, depth = q.popleft()
-            if depth > self.max_depth or not self._is_valid_target(current_url): continue
+            if depth > self.max_depth or not self._is_valid_target(current_url):
+                continue
 
             self.urls_found.add(current_url)
-            if self.polite_delay > 0: time.sleep(self.polite_delay)
+            if self.polite_delay > 0:
+                time.sleep(self.polite_delay)
 
-            headers = {'User-Agent': random.choice(USER_AGENTS)}
-            response = self.context.make_request('get', current_url, headers=headers, allow_redirects=True)
-
-            # [فحص 2026-12 — C4] got_response: استجابة 4xx قد تحمل روابط تستحق التحليل
-            if got_response(response) and response.text:
-                ct = response.headers.get('Content-Type', '').lower()
-                if self._is_textual_content_type(ct):
-                    new_links, _ = self._extract_from_content(response.text, current_url, ct)
+            response = self._fetch_sync(current_url)
+            if got_response(response) and getattr(response, "text", ""):
+                ct = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
+                body = str(response.text or "")
+                if self._is_textual_content_type(ct) and len(body.encode("utf-8", "replace")) <= MAX_CRAWLER_TEXT_BYTES:
+                    new_links, script_urls = self._extract_from_content(body, current_url, ct)
                     self.urls_found.update(new_links)
+                    for script_url in sorted(script_urls)[:40]:
+                        self._fetch_and_parse_js_sync(script_url)
 
                     for link in new_links:
                         if link not in seen:
                             seen.add(link)
                             q.append((link, depth + 1))
 
-            if len(seen) % 10 == 0: self._save_state_to_context()
+            if len(seen) % 10 == 0:
+                self._save_state_to_context()
 
     # ==========================================
     #             UTILITY & PARSING
@@ -1096,15 +1200,17 @@ class UniversalCrawlerModule(ScannerModule):
         # icons, manifests, preload links) stay in the static asset inventory.
         for tag in soup.find_all(['a', 'area'], href=True):
             norm = self._normalize_url(tag.get('href'), base_url)
-            if norm and self.context.is_in_scope(norm):
-                links.add(norm)
+            safe = self._scope_filtered_url(norm, base_url) if norm else None
+            if safe:
+                links.add(safe)
 
         # Embedded documents are separate navigable surfaces and expose src,
         # not href. Keep them in the page inventory when they remain in scope.
         for tag in soup.find_all('iframe', src=True):
             norm = self._normalize_url(tag.get('src') or '', base_url)
-            if norm and self.context.is_in_scope(norm):
-                links.add(norm)
+            safe = self._scope_filtered_url(norm, base_url) if norm else None
+            if safe:
+                links.add(safe)
 
         for tag in soup.find_all('link', href=True):
             href = str(tag.get('href') or '').strip()
@@ -1149,7 +1255,12 @@ class UniversalCrawlerModule(ScannerModule):
                 })
 
         norm_url = self._normalize_url(action, base_url)
-        if norm_url: return {'url': norm_url, 'method': method, 'inputs': inputs}
+        safe_url = self._scope_filtered_url(norm_url, base_url) if norm_url else None
+        if safe_url:
+            # Never persist input values: hidden defaults may contain session or personal data.
+            for item in inputs:
+                item.pop("value", None)
+            return {'url': safe_url, 'method': method, 'inputs': inputs}
         return None
 
     def _extract_apis_from_json(self, data, base_url):
@@ -1158,7 +1269,9 @@ class UniversalCrawlerModule(ScannerModule):
             for k, v in data.items():
                 if isinstance(v, str) and (v.startswith('http') or v.startswith('/')):
                     norm = self._normalize_url(v, base_url)
-                    if norm: self.apis_found.add(norm)
+                    safe = self._scope_filtered_url(norm, base_url) if norm else None
+                    if safe:
+                        self.apis_found.add(safe)
                 else:
                     self._extract_apis_from_json(v, base_url)
         elif isinstance(data, list):
@@ -1232,6 +1345,8 @@ class UniversalCrawlerModule(ScannerModule):
             for match in regex.finditer(text):
                 url_group = match.groupdict().get('url') or next((g for g in match.groups() if g), None)
                 if url_group:
-                    n = self._normalize_url(url_group, base_url)
-                    if n: endpoints.add(n)
+                    normalized = self._normalize_url(url_group, base_url)
+                    safe = self._scope_filtered_url(normalized, base_url) if normalized else None
+                    if safe:
+                        endpoints.add(safe)
         return endpoints

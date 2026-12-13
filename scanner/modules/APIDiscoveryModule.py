@@ -436,9 +436,10 @@ class APIDiscoveryModule(ScannerModule):
                 (str(form.get("url", "")), str(form.get("method", "get")).upper())
                 for form in new_forms
             }
+            safe_spec_url = self.context.normalize_discovery_url(spec_url)
             contract_record = {
                 "kind": "openapi",
-                "document_url": spec_url,
+                "document_url": safe_spec_url or urljoin(self.context.target_url, "/"),
                 "version": str(spec_data.get("openapi") or spec_data.get("swagger") or "unknown")[:24],
                 "path_count": len(paths),
                 "operation_count": len(unique_operations),
