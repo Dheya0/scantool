@@ -2481,6 +2481,7 @@ class EthicalSecurityScannerV7:
         outcome: str,
         response=None,
         probe_kind=None,
+        authentication_context=None,
     ) -> None:
         """Persist a bounded, value-free request observation for asset coverage."""
         try:
@@ -2514,8 +2515,9 @@ class EthicalSecurityScannerV7:
                 "module": normalized_module or "orchestration",
                 "stage": stage,
                 "authentication_context": str(
-                    getattr(self, "_authentication_context_state", "unknown")
-                )[:48],
+                    authentication_context
+                    or getattr(self, "_authentication_context_state", "unknown")
+                )[:64],
                 "input_names": [
                     {"name": str(item.get("name", ""))[:100], "location": str(item.get("location", "unknown"))[:24]}
                     for item in (input_names or [])[:80]
@@ -2564,6 +2566,12 @@ class EthicalSecurityScannerV7:
         module_name = str(kwargs.pop("_scanner_module_name", "") or "scoped-session")[:96]
         origin_stage = str(kwargs.pop("_scanner_origin_stage", "detection") or "detection")[:24]
         input_names = self._request_input_names(url, kwargs)
+        # Scoped sessions can be labelled by the module with an account role
+        # and state, without exposing any session identifier or cookie value.
+        authentication_context = str(
+            getattr(session, "_scanner_auth_context", "")
+            or getattr(self, "_authentication_context_state", "unknown")
+        )[:64]
         assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
         assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
         assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
@@ -2577,10 +2585,10 @@ class EthicalSecurityScannerV7:
             assessment_oast_host=assessment_oast_host,
             assessment_read_only_explicit=assessment_read_only_explicit,
         ):
-            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "policy_blocked", probe_kind=assessment_probe_kind)
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "policy_blocked", probe_kind=assessment_probe_kind, authentication_context=authentication_context)
             return None
         if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
-            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "aborted_or_budget", probe_kind=assessment_probe_kind)
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "aborted_or_budget", probe_kind=assessment_probe_kind, authentication_context=authentication_context)
             return None
         with self.vulnerability_lock:
             self.results['scan_stats']['requests_made'] += 1
@@ -2604,10 +2612,11 @@ class EthicalSecurityScannerV7:
                 method, url, module_name, origin_stage, input_names,
                 "response_received" if response is not None else "request_failed",
                 response=response, probe_kind=assessment_probe_kind,
+                authentication_context=authentication_context,
             )
             return response
         except ScopeViolation as exc:
-            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "scope_blocked", probe_kind=assessment_probe_kind)
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "scope_blocked", probe_kind=assessment_probe_kind, authentication_context=authentication_context)
             with self.vulnerability_lock:
                 self.results['scan_stats']['requests_blocked'] += 1
             if redis_client:
@@ -2618,7 +2627,7 @@ class EthicalSecurityScannerV7:
             self.logger.warning("Blocked scoped-session request: %s", exc)
             return None
         except requests.RequestException as exc:
-            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "request_failed", probe_kind=assessment_probe_kind)
+            self._record_asset_request_observation(method, url, module_name, origin_stage, input_names, "request_failed", probe_kind=assessment_probe_kind, authentication_context=authentication_context)
             self._record_runtime_error("scoped_http_request", exc)
             self.logger.debug("Scoped-session request failed: %s", exc)
             return None
