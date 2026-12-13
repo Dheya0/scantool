@@ -521,9 +521,13 @@
             {% for vuln in results.vulnerabilities %}
             {% set sev_class = (severity_map or {}).get(vuln.severity|lower, 'secondary') %}
             <details class="finding-detail severity-{{ vuln.severity|lower }}" id="finding-{{ loop.index }}">
+                {% set finding_state = vuln.get('finding_state', 'candidate') %}
                 <summary class="finding-summary">
                     <span class="badge bg-{{ sev_class }} finding-severity">{{ vuln.severity }}</span>
                     <span class="finding-name">{{ vuln.name }}</span>
+                    <span class="badge {{ 'bg-success' if finding_state == 'verified' else 'bg-info text-dark' if finding_state == 'discovery_observation' else 'bg-warning text-dark' }}">
+                        {{ {'verified':'دليل مدعوم','candidate':'مرشح ثغرة','discovery_observation':'ملاحظة Discovery'}.get(finding_state,'مرشح') }}
+                    </span>
                     <span class="finding-toggle" aria-hidden="true"><i class="bi bi-chevron-down"></i></span>
                 </summary>
                 <div class="finding-content">
@@ -561,7 +565,12 @@
                     <div class="finding-lineage">
                       <section class="lineage-block"><h5>محركات الكشف</h5>
                         <p>{{ sources|join(' · ') if sources else vuln.get('source_module','لم يسجل المصدر') }}</p>
-                        {% if verification.get('cross_engine_corroborated') %}<span class="badge bg-success">دعم متعدد المحركات</span>{% endif %}
+                        {% if verification.get('cross_engine_corroborated') %}
+                          <span class="badge bg-success">دعم متعدد المحركات</span>
+                        {% elif vuln.get('multi_source_corroboration_status') == 'unverified_multi_source_claim' %}
+                          <span class="badge bg-warning text-dark">مصادر متعددة دون إثبات استقلالية الدليل</span>
+                        {% endif %}
+                        {% if vuln.get('corroboration_reason') %}<p class="small">سبب قرار الترابط: {{ vuln.get('corroboration_reason') }}</p>{% endif %}
                       </section>
                       <section class="lineage-block"><h5>العلاقة بخريطة التطبيق</h5>
                         {% if relation.get('status') == 'linked' %}
