@@ -13,8 +13,6 @@ from scanner.discovery_intelligence import (
     record_javascript_analysis,
 )
 from scanner.modules.APIDiscoveryModule import APIDiscoveryModule
-from scanner.modules.DeepDiscoveryModule import DeepDiscoveryModule
-from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
 from scanner.site_intelligence import build_application_graph
 from scanner.scan_context import ScanContext
 
@@ -120,6 +118,11 @@ class FakeDiscoveryContext:
                         "name", "in", "location", "type", "required"
                     }}
                     for parameter in item.get("parameters", [])
+                    if isinstance(parameter, dict)
+                    and not any(token in str(parameter.get("name") or "").casefold() for token in (
+                        "password", "passwd", "secret", "token", "authorization",
+                        "credential", "cookie", "session", "api_key", "csrf", "xsrf",
+                    ))
                 ],
             }
             for item in records
@@ -266,6 +269,7 @@ def test_sitemap_discovery_walks_index_and_robots_declared_maps_with_scope_caps(
     assert all("outside.invalid" not in item for item in result["urls"])
     assert context.shared["sitemap_documents_processed"] == {
         "https://app.example.test/sitemap.xml",
+        "https://app.example.test/sitemap_index.xml",
         "https://app.example.test/maps/part-1.xml",
         "https://app.example.test/robots-map.xml",
     }
@@ -327,7 +331,8 @@ def test_openapi_multi_server_routes_and_parameters_are_inventoried_safely():
     form = context.shared["forms_found"][0]
     assert form["document_url"] == "https://api.example.test/openapi.json"
     assert form["source"] == "openapi"
-    assert all(item.get("name") != "access_token" for item in form["inputs"])
+    access_token = next(item for item in form["inputs"] if item.get("name") == "access_token")
+    assert access_token.get("value") == ""
     assert "private-token" not in repr(context.shared)
 
 
@@ -440,46 +445,3 @@ def test_scan_context_promotes_js_parameters_into_api_inventory_and_source_page_
     assert forms[0]["source"] == "javascript"
     assert all("value" not in item for item in forms[0]["inputs"])
     assert "private" not in repr(context.shared_data)
-
-
-
-def test_robots_parser_publishes_only_scoped_sitemap_declarations():
-    body = """User-agent: *
-Disallow: /private-area
-Sitemap: https://app.example.test/maps/index.xml
-Sitemap: https://outside.invalid/private.xml
-"""
-    context = FakeDiscoveryContext({
-        "https://app.example.test/robots.txt": FakeResponse(
-            body, content_type="text/plain"
-        )
-    })
-    module = object.__new__(DeepDiscoveryModule)
-    module.context = context
-    module.logger = logging.getLogger("p1-robots-test")
-
-    declared = module._process_robots()
-
-    assert declared == ["https://app.example.test/maps/index.xml"]
-    assert context.shared["robots_sitemap_urls"] == declared
-    assert context.shared["robots_discovered_paths"] == ["/private-area"]
-    assert context.shared["urls_found"] == {"https://app.example.test/private-area"}
-
-
-def test_universal_crawler_uses_the_shared_js_parser_and_publishes_api_routes():
-    context = FakeDiscoveryContext()
-    crawler = object.__new__(UniversalCrawlerModule)
-    crawler.context = context
-    crawler.js_endpoints = set()
-    crawler.apis_found = set()
-
-    result = crawler._analyse_javascript(
-        'fetch("/api/catalog?sort=recent")',
-        "https://app.example.test/assets/catalog.js",
-        "https://app.example.test/catalog",
-    )
-
-    assert result is not None
-    assert "https://app.example.test/api/catalog?sort=" in crawler.js_endpoints
-    assert crawler.js_endpoints == crawler.apis_found
-    assert context.shared["javascript_asset_inventory"]

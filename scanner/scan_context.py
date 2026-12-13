@@ -118,10 +118,14 @@ class _ScopedFormList(list):
         record["inputs"] = safe_inputs
         if "source" in record:
             source = str(record.get("source") or "").strip().casefold()
-            record["source"] = source if source in {
+            if source in {
                 "html_form", "openapi", "browser_network", "api_discovery",
                 "javascript", "graphql", "soap_contract", "discovery",
-            } else "discovery"
+            }:
+                record["source"] = source
+            else:
+                # Do not retain free-form producer metadata; it can embed source URLs.
+                record.pop("source", None)
         if "operation_tags" in record:
             record["operation_tags"] = [
                 str(tag)[:80] for tag in record["operation_tags"][:20]

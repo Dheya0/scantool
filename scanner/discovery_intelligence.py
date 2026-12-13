@@ -65,7 +65,7 @@ _URL_SEARCH_PARAMS_PATTERN = re.compile(
 )
 _FETCH_OPTIONS_PATTERN = re.compile(r"""(?is)^\s*,\s*\{([^{}]{0,2000})\}""")
 _FETCH_METHOD_PATTERN = re.compile(
-    r"""(?is)\bmethod\s*:\s*(['"]?)(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\1"""
+    r"""(?is)\bmethod\s*:\s*["']?(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b"""
 )
 
 
@@ -176,7 +176,7 @@ def analyse_javascript(source: str, script_url: str, page_url: str, context):
                 if options:
                     method_match = _FETCH_METHOD_PATTERN.search(options.group(1))
                     if method_match:
-                        method = method_match.group(2).upper()
+                        method = method_match.group(1).upper()
             protocol = str(match.groupdict().get("protocol") or "http_api").lower()
             safe_endpoint = _safe_url(context, raw, safe_script)
             if not safe_endpoint:
@@ -231,7 +231,7 @@ def analyse_javascript(source: str, script_url: str, page_url: str, context):
         if not _ROUTE_PREFIX.search(parts.path):
             continue
         identity = (safe_endpoint, "GET", "http_api")
-        if identity not in endpoints:
+        if not any(item.get("url") == safe_endpoint for item in endpoints.values()):
             endpoints[identity] = {
                 "url": safe_endpoint,
                 "method": "GET",

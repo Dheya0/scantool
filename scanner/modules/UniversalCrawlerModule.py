@@ -161,6 +161,20 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.info(
             f"Crawler finished. Found: {len(self.urls_found)} URLs, {len(self.forms_found)} Forms, {len(self.apis_found)} APIs.")
 
+    def _record_page_inventory(self, page_url: str):
+        getter = getattr(self.context, "get_shared_data", None)
+        setter = getattr(self.context, "set_shared_data", None)
+        if not callable(getter) or not callable(setter):
+            return
+        safe_page = self._scope_filtered_url(page_url, page_url)
+        if not safe_page:
+            return
+        page_inventory = getter("page_inventory")
+        if page_inventory is None:
+            page_inventory = set()
+        page_inventory.add(safe_page)
+        setter("page_inventory", page_inventory)
+
     def _scope_filtered_url(self, raw_url: str, base_url: str) -> Optional[str]:
         normalizer = getattr(self.context, "normalize_discovery_url", None)
         if callable(normalizer):
@@ -933,13 +947,7 @@ class UniversalCrawlerModule(ScannerModule):
         if not content: return []
 
         # Register every successfully fetched page as a first-class discovery node.
-        page_inventory = self.context.get_shared_data("page_inventory")
-        if page_inventory is None:
-            page_inventory = set()
-        safe_page = self._scope_filtered_url(url, url)
-        if safe_page:
-            page_inventory.add(safe_page)
-            self.context.set_shared_data("page_inventory", page_inventory)
+        self._record_page_inventory(url)
 
         # Extract navigation, forms, scripts and API-shaped resources from one parser.
         current_links, current_scripts = self._extract_from_content(content, url, content_type)
@@ -957,9 +965,17 @@ class UniversalCrawlerModule(ScannerModule):
         for s in current_scripts:
             if s not in self.scripts_parsed and self._is_valid_target(s):
                 self.scripts_parsed.add(s)
-                script_tasks.append(asyncio.create_task(
-                    self._fetch_and_parse_js_async(s, session, source_page=url)
-                ))
+                try:
+                    js_coroutine = self._fetch_and_parse_js_async(
+                        s, session, source_page=url
+                    )
+                except TypeError as exc:
+                    # Preserve compatibility with legacy test doubles and wrappers
+                    # that still expose the original two-argument method contract.
+                    if "source_page" not in str(exc):
+                        raise
+                    js_coroutine = self._fetch_and_parse_js_async(s, session)
+                script_tasks.append(asyncio.create_task(js_coroutine))
         if script_tasks: await asyncio.gather(*script_tasks)
 
         # إعادة الروابط المكتشفة حديثاً فقط لتضاف للـ Queue
@@ -1213,11 +1229,7 @@ class UniversalCrawlerModule(ScannerModule):
                 ct = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
                 body = str(response.text or "")
                 if self._is_textual_content_type(ct) and len(body.encode("utf-8", "replace")) <= MAX_CRAWLER_TEXT_BYTES:
-                    page_inventory = self.context.get_shared_data("page_inventory")
-                    if page_inventory is None:
-                        page_inventory = set()
-                    page_inventory.add(current_url)
-                    self.context.set_shared_data("page_inventory", page_inventory)
+                    self._record_page_inventory(current_url)
                     new_links, script_urls = self._extract_from_content(body, current_url, ct)
                     self.urls_found.update(new_links)
                     for script_url in sorted(script_urls)[:40]:
