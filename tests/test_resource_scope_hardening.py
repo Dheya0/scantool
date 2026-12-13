@@ -289,6 +289,37 @@ def test_scoped_redirects_block_external_destinations_without_following_them():
     assert "Location" not in redirect.headers
 
 
+def test_scoped_redirects_block_cross_origin_when_session_cookie_matches_destination():
+    from requests.cookies import RequestsCookieJar
+
+    engine = _engine()
+    engine.options = {"max_http_redirects": 4}
+    engine.network_policy = SimpleNamespace(sanitize_discovery_url=lambda url, _base: url)
+    engine._is_in_scope = lambda url: (urlsplit(url).hostname or "").endswith("example.test")
+    engine._safe_request_permitted = lambda *_args, **_kwargs: True
+    engine.consume_http_redirect = lambda: pytest.fail("Credential-bearing redirect must not be followed")
+    blocked = []
+    engine._record_blocked_redirect = lambda: blocked.append(True)
+    engine._buffer_http_response = lambda response, _method="GET": response
+
+    redirect = _ChunkResponse(
+        headers={"Location": "https://api.example.test/next"},
+        status=302,
+        url="https://app.example.test/start",
+    )
+    session = _RedirectSession([redirect])
+    session.cookies = RequestsCookieJar()
+    session.cookies.set("shared-session", "private-cookie", domain=".example.test", path="/")
+
+    result = engine._request_with_scoped_redirects(
+        session, "GET", "https://app.example.test/start", {}
+    )
+
+    assert result is redirect
+    assert len(session.calls) == 1
+    assert blocked == [True]
+
+
 def test_scoped_redirects_do_not_forward_non_safe_bodies_cross_origin():
     engine = _engine()
     engine.options = {"max_http_redirects": 4}

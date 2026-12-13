@@ -1974,6 +1974,29 @@ class EthicalSecurityScannerV7:
             pass
         return response
 
+    @staticmethod
+    def _session_has_credentials_for_url(session, method: str, url: str) -> bool:
+        """Fail closed when session-level auth or cookies would cross an origin boundary."""
+        if getattr(session, "auth", None) is not None:
+            return True
+        headers = getattr(session, "headers", {}) or {}
+        if any(
+            str(key).casefold() in {"authorization", "proxy-authorization", "cookie"}
+            and value
+            for key, value in headers.items()
+        ):
+            return True
+        cookie_jar = getattr(session, "cookies", None)
+        if cookie_jar is None:
+            return False
+        try:
+            prepared = requests.Request(str(method).upper(), url).prepare()
+            cookie_header = requests.cookies.get_cookie_header(cookie_jar, prepared)
+            return bool(cookie_header)
+        except Exception:
+            # If cookie applicability cannot be established, do not forward it.
+            return True
+
     def _request_with_scoped_redirects(
         self, session, method: str, url: str, kwargs: dict, *,
         assessment_read_only: bool = False,
@@ -2057,7 +2080,10 @@ class EthicalSecurityScannerV7:
             cross_origin = old_origin != new_origin
             # Never forward credential-bearing auth/cookie/param objects across
             # origins; do not relay non-safe request bodies to a different host.
-            if cross_origin and next_method not in {"GET", "HEAD"}:
+            if cross_origin and (
+                next_method not in {"GET", "HEAD"}
+                or self._session_has_credentials_for_url(session, next_method, candidate)
+            ):
                 self._record_blocked_redirect()
                 return self._discard_redirect_response(response, history, safe_candidate)
             if not self.consume_http_redirect():
