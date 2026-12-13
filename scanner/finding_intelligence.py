@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 _IDENTITY_VERSION = 1
 _URL_KEYS = (
     "url", "vulnerable_url", "endpoint_url", "request_url",
-    "checked_url", "source_url",
+    "checked_url", "original_url",
 )
+_SOURCE_URL_KEYS = ("source_url", "script_url", "resource_url")
 _METHOD_KEYS = ("method", "http_method", "request_method", "observed_method")
 _PARAMETER_KEYS = ("parameter", "param", "input_name", "field_name", "input_parameter")
 _LOCATION_KEYS = ("input_location", "parameter_location", "in", "location")
@@ -101,11 +102,21 @@ def _identity_components(name: str, cwe: object, evidence: dict, source_module: 
     nested_input = evidence.get("input", {})
     nested_input = nested_input if isinstance(nested_input, dict) else {}
 
-    locator = ""
+    request_locator = ""
     for key in _URL_KEYS:
-        locator = canonicalize_locator(evidence.get(key))
-        if locator:
+        request_locator = canonicalize_locator(evidence.get(key))
+        if request_locator:
             break
+    if not request_locator:
+        request_locator = canonicalize_locator(
+            _first(nested_request, _URL_KEYS)
+        )
+    source_locator = ""
+    for key in _SOURCE_URL_KEYS:
+        source_locator = canonicalize_locator(evidence.get(key))
+        if source_locator:
+            break
+    locator = request_locator or source_locator
     if not locator:
         locator = str(
             evidence.get("asset_locator")
@@ -137,6 +148,8 @@ def _identity_components(name: str, cwe: object, evidence: dict, source_module: 
     return {
         "version": _IDENTITY_VERSION,
         "locator": locator,
+        "request_locator": request_locator,
+        "source_locator": source_locator,
         "weakness": weakness,
         "method": method,
         "input_location": location,
@@ -185,19 +198,21 @@ def build_finding_identity(
     identity_key = _digest(components)
     finding_id = "FND-" + identity_key[:24]
     request_reference = _digest({
-        "locator": components["locator"],
+        "locator": components["request_locator"],
         "method": components["method"],
         "input_location": components["input_location"],
         "parameter": components["parameter"],
-    })
+    }) if components["request_locator"] else None
     return {
         "identity_version": _IDENTITY_VERSION,
         "identity_key": identity_key,
         "finding_id": finding_id,
         "identity_components": components,
         "asset_locator": components["locator"][:2048],
-        "request_reference": "REQ-" + request_reference[:24],
-        "request_method": components["method"],
+        "request_locator": components["request_locator"][:2048],
+        "source_locator": components["source_locator"][:2048],
+        "request_reference": "REQ-" + request_reference[:24] if request_reference else None,
+        "request_method": components["method"] if request_reference else None,
         "parameter": components["parameter"],
         "input_location": components["input_location"],
         "evidence_fingerprint": _evidence_fingerprint(evidence_dict),
