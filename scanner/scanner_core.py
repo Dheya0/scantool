@@ -22,7 +22,7 @@ from .finding_quality import (
     DEFAULT_CONFIDENCE, assess_evidence, merge_observation, normalize_confidence,
 )
 from .finding_intelligence import (
-    build_finding_identity, build_evidence_reference,
+    build_finding_identity, build_evidence_reference, build_response_reference,
 )
 from .scan_context import ScanContext
 from .engine_contracts import (
@@ -3175,7 +3175,10 @@ class EthicalSecurityScannerV7:
                 "request_body_retained": False,
                 "query_values_retained": False,
             }
+            prior_provenance = finding.get("evidence_provenance", {})
+            prior_provenance = prior_provenance if isinstance(prior_provenance, dict) else {}
             finding["evidence_provenance"] = {
+                **prior_provenance,
                 "evidence_refs": [
                     item for item in (finding.get("evidence_refs", []) or [])
                     if isinstance(item, dict)
@@ -3344,6 +3347,35 @@ class EthicalSecurityScannerV7:
         identity = build_finding_identity(
             finding_name, cwe_value, normalized_evidence, source_value
         )
+        response_reference = build_response_reference(normalized_evidence)
+        evidence_location = {
+            "endpoint_locator": identity.get("request_locator") or "",
+            "source_locator": identity.get("source_locator") or "",
+            "method": identity.get("request_method"),
+            "parameter": identity.get("parameter") or "",
+            "input_location": identity.get("input_location") or "",
+        }
+        code_reference = normalized_evidence.get("code_reference") or normalized_evidence.get("source_location")
+        if isinstance(code_reference, str) and code_reference.strip():
+            evidence_location["code_reference"] = redact_sensitive_text(
+                code_reference, max_length=256
+            )
+        line_value = normalized_evidence.get("line")
+        try:
+            line_number = int(line_value) if line_value is not None else None
+        except (TypeError, ValueError, OverflowError):
+            line_number = None
+        if line_number is not None and 0 < line_number <= 10000000:
+            evidence_location["line"] = line_number
+        dom_path = (
+            normalized_evidence.get("dom_path")
+            or normalized_evidence.get("xpath")
+            or normalized_evidence.get("selector")
+        )
+        if isinstance(dom_path, str) and dom_path.strip():
+            evidence_location["dom_path"] = redact_sensitive_text(
+                dom_path, max_length=500
+            )
         confidence_claim, confidence_source = normalize_confidence(confidence)
         evidence_assessment = assess_evidence(normalized_evidence)
         effective_confidence = round(
@@ -3486,6 +3518,11 @@ class EthicalSecurityScannerV7:
                     source_value,
                     identity["evidence_fingerprint"],
                     observed_at,
+                    source_stage=origin_stage,
+                    request_reference=identity.get("request_reference"),
+                    response_reference=response_reference,
+                    asset_locator=identity.get("asset_locator"),
+                    location=evidence_location,
                 )
                 evidence_refs = existing.get("evidence_refs", [])
                 if not isinstance(evidence_refs, list):
@@ -3496,6 +3533,29 @@ class EthicalSecurityScannerV7:
                 ):
                     evidence_refs.append(evidence_ref)
                 existing["evidence_refs"] = evidence_refs[-20:]
+                provenance = existing.get("evidence_provenance", {})
+                provenance = provenance if isinstance(provenance, dict) else {}
+                observations = provenance.get("observations", [])
+                observations = list(observations) if isinstance(observations, list) else []
+                observation = {
+                    "evidence_reference": evidence_ref["id"],
+                    "source_module": source_value or "unknown-engine",
+                    "source_stage": origin_stage,
+                    "observed_at": observed_at,
+                    "asset_locator": identity.get("asset_locator") or "",
+                    "request_reference": identity.get("request_reference"),
+                    "response_reference": response_reference,
+                    "location": evidence_location,
+                }
+                if not any(
+                    isinstance(item, dict)
+                    and item.get("evidence_reference") == evidence_ref["id"]
+                    for item in observations
+                ):
+                    observations.append(observation)
+                provenance["observations"] = observations[-20:]
+                provenance["evidence_refs"] = evidence_refs[-20:]
+                existing["evidence_provenance"] = provenance
                 origins = existing.get("observation_origins", [])
                 if not isinstance(origins, list):
                     origins = []
@@ -3527,8 +3587,26 @@ class EthicalSecurityScannerV7:
             detected_at = datetime.now(timezone.utc).isoformat()
             finding_id = identity["finding_id"]
             evidence_ref = build_evidence_reference(
-                finding_id, source_value, identity["evidence_fingerprint"], detected_at
+                finding_id,
+                source_value,
+                identity["evidence_fingerprint"],
+                detected_at,
+                source_stage=origin_stage,
+                request_reference=identity.get("request_reference"),
+                response_reference=response_reference,
+                asset_locator=identity.get("asset_locator"),
+                location=evidence_location,
             )
+            observation_provenance = {
+                "evidence_reference": evidence_ref["id"],
+                "source_module": source_value or "unknown-engine",
+                "source_stage": origin_stage,
+                "observed_at": detected_at,
+                "asset_locator": identity.get("asset_locator") or "",
+                "request_reference": identity.get("request_reference"),
+                "response_reference": response_reference,
+                "location": evidence_location,
+            }
             self.results["vulnerabilities"].append({
                 "name": finding_name,
                 "severity": normalized_severity,
@@ -3550,6 +3628,10 @@ class EthicalSecurityScannerV7:
                 "input_location": identity["input_location"],
                 "evidence_fingerprint": identity["evidence_fingerprint"],
                 "evidence_refs": [evidence_ref],
+                "evidence_provenance": {
+                    "observations": [observation_provenance],
+                    "evidence_refs": [evidence_ref],
+                },
                 "confidence": effective_confidence,
                 "confidence_before_evidence_cap": round(confidence_claim, 2),
                 "confidence_source": confidence_source,
