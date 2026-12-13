@@ -2733,6 +2733,7 @@ class EthicalSecurityScannerV7:
                 "correlation_status": correlation_status,
             })
 
+        coverage_report = None
         try:
             coverage_report = self._build_module_coverage_report()
             with self.vulnerability_lock:
@@ -3263,6 +3264,11 @@ class EthicalSecurityScannerV7:
                 correlation["corroboration_status"] = finding[
                     "multi_source_corroboration_status"
                 ]
+
+        pipeline = initialize_pipeline(self.results)
+        claims = pipeline.setdefault("claims", {})
+        claims["evidence_integrity_validation_performed"] = True
+        claims["active_verification_performed"] = False
 
         # Correlation is executed immediately before verification. Update its
         # summary only after the evidence gate has decided what is corroborated.
