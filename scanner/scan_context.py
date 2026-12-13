@@ -7,6 +7,7 @@ serialized through the scanner's existing lock.
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
