@@ -2753,18 +2753,90 @@ class EthicalSecurityScannerV7:
         except Exception:
             self.logger.exception("Unable to build module execution coverage report.")
 
-        if self._is_abort_requested():
-            status = "aborted"
-        elif status_override in {"error", "aborted"}:
-            status = status_override
-        elif self._fatal_error is not None or self._module_failures:
-            status = "error"
-        else:
-            status = "completed"
+        pipeline = initialize_pipeline(self.results)
+        stage_states = {
+            name: str(pipeline["stages"][name].get("status") or "pending")
+            for name in pipeline["flow"]
+        }
+        pipeline_failed = any(value == "failed" for value in stage_states.values())
+        operator_cancelled = self._is_abort_requested() or status_override in {"aborted", "cancelled"}
 
-        # The report JSON and the Scan.status column must agree.
+        reason_code = ""
+        termination_reason = ""
+        if operator_cancelled:
+            final_outcome = "cancelled"
+            status = "aborted"
+            reason_code = "operator_cancelled"
+            termination_reason = "The scan was cancelled by an explicit operator request."
+        elif (
+            status_override == "error"
+            or self._fatal_error is not None
+            or bool(self._module_failures)
+            or pipeline_failed
+        ):
+            final_outcome = "failed"
+            status = "error"
+            if self._fatal_error is not None:
+                reason_code = "orchestration_failure"
+                termination_reason = (
+                    f"{type(self._fatal_error).__name__}: "
+                    f"{redact_sensitive_text(self._fatal_error, max_length=240)}"
+                )
+            elif pipeline_failed:
+                reason_code = "pipeline_stage_failed"
+                failed_stages = [
+                    name for name, value in stage_states.items() if value == "failed"
+                ]
+                termination_reason = "Pipeline stage failure: " + ", ".join(failed_stages)
+            else:
+                reason_code = "module_execution_failure"
+                termination_reason = (
+                    f"{len(self._module_failures)} module execution failure(s) were recorded."
+                )
+        else:
+            coverage_is_complete = bool(
+                isinstance(coverage_report, dict)
+                and coverage_report.get("overall_coverage_completeness") == "complete"
+            )
+            stages_are_complete = all(
+                value == "completed" for value in stage_states.values()
+            )
+            if status_override == "partial" or not coverage_is_complete or not stages_are_complete:
+                final_outcome = "partial"
+                status = "partial"
+                reason_code = "incomplete_execution_coverage"
+                termination_reason = (
+                    "The scan reached a terminal state with incomplete module execution "
+                    "or pipeline coverage. Unstarted and skipped work is listed in scan_coverage."
+                )
+            else:
+                final_outcome = "completed"
+                status = "completed"
+                reason_code = "scan_completed"
+                termination_reason = "All required pipeline stages and scheduled modules completed."
+
+        pipeline = finalize_pipeline(
+            self.results,
+            final_outcome,
+            reason_code=reason_code,
+            reason=termination_reason,
+        )
+        final_outcome = str(pipeline.get("terminal_outcome") or final_outcome)
+        if final_outcome == "partial" and status == "completed":
+            status = "partial"
+
+        # The report JSON and the Scan.status column must agree. The additional
+        # terminal_outcome field distinguishes failed/cancelled from legacy UI labels.
         with self.vulnerability_lock:
-            self.results["scan_stats"]["status"] = status
+            stats = self.results.setdefault("scan_stats", {})
+            stats["status"] = status
+            stats["terminal_outcome"] = final_outcome
+            stats["termination"] = {
+                "reason_code": reason_code,
+                "reason": redact_sensitive_text(termination_reason, max_length=300),
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+            }
+            stats["module_failure_count"] = len(self._module_failures)
 
         # Persist the cross-scan site graph and evidence-free test memory only
         # after all modules/passive observers have stopped. This is a separate
