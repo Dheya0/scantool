@@ -130,6 +130,10 @@ def build_asset_coverage(
             "observed_at": _safe_text(record.get("observed_at"), 40) or None,
         }
         if safe_record["stage"] == "detection":
+            if safe_record["module"].casefold() in {
+                "", "orchestration", "scoped-session", "unknown-module",
+            }:
+                continue
             attempts_by_locator[locator].append(safe_record)
             # A response, including a controlled 4xx/5xx response, proves that
             # the target received the test request. A local block or transport
@@ -218,6 +222,10 @@ def build_asset_coverage(
         if method and method not in {"ANY", "UNKNOWN"}:
             observations = [
                 item for item in observations
+                if item["method"] in {"ANY", method}
+            ]
+            attempted_observations = [
+                item for item in attempted_observations
                 if item["method"] in {"ANY", method}
             ]
 
