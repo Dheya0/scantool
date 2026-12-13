@@ -18,7 +18,7 @@ from . import db
 from .models import Scan, SiteAsset, SiteProfile, SiteRelation, SiteTestMemory
 
 
-_GRAPH_VERSION = 4
+_GRAPH_VERSION = 5
 _MAX_NODES = 1800
 _MAX_EDGES = 3600
 _SENSITIVE_NAME = re.compile(
@@ -440,9 +440,11 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         add_edge(parent_key, endpoint_key, relation_type)
 
     endpoint_nodes = {}
+    page_nodes = {}
     input_field_nodes_by_name = {}
     sources = (
         ("urls_found", "route", "crawler"),
+        ("page_inventory", "route", "page_inventory"),
         ("interesting_paths", "route", "path_inventory"),
         ("js_endpoints", "api_endpoint", "javascript"),
         ("apis_found", "api_endpoint", "api_discovery"),
@@ -470,7 +472,287 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         key = add_node(asset_type, safe["locator"], safe["path"], attributes)
         if key:
             endpoint_nodes[safe["locator"]] = key
+            if asset_type == "route":
+                page_nodes[safe["locator"]] = key
             attach_endpoint(safe["host"], safe["path"], key, "exposes")
+
+    # JavaScript assets are mapped to the pages that load them, then to the API
+    # endpoints and import dependencies extracted by the shared static analyzer.
+    javascript_inventory = context.get("javascript_asset_inventory", {})
+    javascript_inventory = javascript_inventory if isinstance(javascript_inventory, dict) else {}
+    javascript_nodes = {}
+    for inventory_key, script_record in list(javascript_inventory.items())[:500]:
+        if not isinstance(script_record, dict):
+            continue
+        safe_script = safe_url(str(script_record.get("script_url") or inventory_key))
+        if not safe_script:
+            continue
+        script_locator = safe_script["locator"]
+        script_key = add_node(
+            "javascript_asset",
+            script_locator,
+            safe_script["path"],
+            {
+                "host": safe_script["host"],
+                "script_kind": str(script_record.get("script_kind") or "external")[:16],
+                "content_sha256": str(script_record.get("content_sha256") or "")[:64],
+                "bytes_analyzed": max(0, min(1024 * 1024, int(script_record.get("bytes_analyzed") or 0))),
+                "endpoint_count": len(_items(script_record.get("endpoints", []))[:300]),
+                "import_count": len(_items(script_record.get("imports", []))[:160]),
+                "source": "shared_javascript_analyzer",
+            },
+        )
+        if not script_key:
+            continue
+        javascript_nodes[script_locator] = script_key
+        add_edge(get_host_node(safe_script["host"]), script_key, "serves_asset")
+
+        for raw_page in _items(script_record.get("pages", []))[:100]:
+            safe_page = safe_url(str(raw_page or ""))
+            if not safe_page:
+                continue
+            page_key = page_nodes.get(safe_page["locator"]) or endpoint_nodes.get(safe_page["locator"])
+            if not page_key:
+                page_key = add_node(
+                    "page",
+                    safe_page["locator"],
+                    safe_page["path"],
+                    {"host": safe_page["host"], "source": "javascript_source_page"},
+                )
+                if page_key:
+                    page_nodes[safe_page["locator"]] = page_key
+                    attach_endpoint(safe_page["host"], safe_page["path"], page_key, "contains_page")
+            if page_key:
+                add_edge(page_key, script_key, "loads_script", {
+                    "relationship": "static_script_reference",
+                    "causality_proven": False,
+                })
+
+        for endpoint_record in _items(script_record.get("endpoints", []))[:300]:
+            if not isinstance(endpoint_record, dict):
+                continue
+            safe_endpoint = safe_url(str(endpoint_record.get("url") or ""))
+            if not safe_endpoint:
+                continue
+            endpoint_key = endpoint_nodes.get(safe_endpoint["locator"])
+            method = str(endpoint_record.get("method") or "GET").upper()[:12]
+            protocol = str(endpoint_record.get("protocol") or "http_api")[:24]
+            safe_parameters = []
+            for parameter in _items(endpoint_record.get("parameters", []))[:80]:
+                if not isinstance(parameter, dict):
+                    continue
+                name = str(parameter.get("name") or "")[:80]
+                if not name or _SENSITIVE_NAME.search(name):
+                    continue
+                location = str(parameter.get("location") or "query")[:20]
+                if location not in {"path", "query", "body", "header", "cookie"}:
+                    continue
+                safe_parameters.append({"name": name, "location": location})
+            if not endpoint_key:
+                endpoint_key = add_node(
+                    "api_endpoint",
+                    safe_endpoint["locator"],
+                    safe_endpoint["path"],
+                    {
+                        "host": safe_endpoint["host"],
+                        "source": "javascript",
+                        "method": method,
+                        "protocol": protocol,
+                        "parameter_count": len(safe_parameters),
+                        **_classify_route_risk(safe_endpoint["path"], method),
+                    },
+                )
+                if endpoint_key:
+                    endpoint_nodes[safe_endpoint["locator"]] = endpoint_key
+                    attach_endpoint(safe_endpoint["host"], safe_endpoint["path"], endpoint_key, "exposes")
+            if endpoint_key:
+                add_edge(script_key, endpoint_key, "declares_endpoint", {
+                    "method": method,
+                    "protocol": protocol,
+                    "evidence": str(endpoint_record.get("evidence") or "javascript")[:48],
+                    "parameter_names": sorted({item["name"] for item in safe_parameters})[:80],
+                })
+                for parameter in safe_parameters:
+                    name = parameter["name"]
+                    field_locator = (
+                        f"{safe_endpoint['locator']}|js-field:{parameter['location']}:{name.casefold()}"
+                    )
+                    field_key = add_node(
+                        "input_field",
+                        field_locator,
+                        name,
+                        {
+                            "field_type": "string",
+                            "location": parameter["location"],
+                            "source": "javascript_static_analysis",
+                        },
+                    )
+                    if field_key:
+                        input_field_nodes_by_name.setdefault(name.casefold(), set()).add(field_key)
+                        add_edge(endpoint_key, field_key, "accepts_parameter", {
+                            "location": parameter["location"],
+                            "evidence": "javascript_static_analysis",
+                        })
+
+        for raw_import in _items(script_record.get("imports", []))[:160]:
+            safe_import = safe_url(str(raw_import or ""))
+            if not safe_import:
+                continue
+            imported_key = javascript_nodes.get(safe_import["locator"])
+            if not imported_key:
+                imported_key = add_node(
+                    "javascript_asset",
+                    safe_import["locator"],
+                    safe_import["path"],
+                    {"host": safe_import["host"], "script_kind": "external_import"},
+                )
+                if imported_key:
+                    add_edge(get_host_node(safe_import["host"]), imported_key, "serves_asset")
+            if imported_key:
+                add_edge(script_key, imported_key, "imports_script", {
+                    "network_fetch_attempted": False,
+                })
+
+        raw_map = script_record.get("source_map_url")
+        safe_map = safe_url(str(raw_map or "")) if raw_map else None
+        if safe_map:
+            map_key = add_node(
+                "static_asset", safe_map["locator"], safe_map["path"],
+                {"host": safe_map["host"], "asset_kind": "source_map", "source": "javascript_source_map_reference"},
+            )
+            if map_key:
+                add_edge(script_key, map_key, "references_source_map")
+
+    # Sitemap index documents remain distinct from pages. Their explicit
+    # hierarchy is preserved, and URL-set entries are represented as page routes.
+    sitemap_nodes = {}
+    for document in _items(context.get("sitemap_document_inventory", []))[:24]:
+        if not isinstance(document, dict):
+            continue
+        safe_document = safe_url(str(document.get("url") or ""))
+        if not safe_document:
+            continue
+        sitemap_key = add_node(
+            "sitemap_document",
+            safe_document["locator"],
+            safe_document["path"],
+            {
+                "host": safe_document["host"],
+                "kind": str(document.get("kind") or "urlset")[:16],
+                "url_count": max(0, min(2000, int(document.get("url_count") or 0))),
+                "child_count": max(0, min(100, int(document.get("child_count") or 0))),
+            },
+        )
+        if sitemap_key:
+            sitemap_nodes[safe_document["locator"]] = sitemap_key
+            add_edge(get_host_node(safe_document["host"]), sitemap_key, "publishes_sitemap")
+    for relation in _items(context.get("sitemap_index_relations", []))[:24]:
+        if not isinstance(relation, dict):
+            continue
+        safe_index = safe_url(str(relation.get("index_url") or ""))
+        index_key = sitemap_nodes.get(safe_index["locator"]) if safe_index else None
+        if not index_key:
+            continue
+        for raw_child in _items(relation.get("child_sitemaps", []))[:100]:
+            safe_child = safe_url(str(raw_child or ""))
+            if not safe_child:
+                continue
+            child_key = sitemap_nodes.get(safe_child["locator"])
+            if not child_key:
+                child_key = add_node(
+                    "sitemap_document",
+                    safe_child["locator"],
+                    safe_child["path"],
+                    {"host": safe_child["host"], "kind": "declared_child"},
+                )
+                if child_key:
+                    sitemap_nodes[safe_child["locator"]] = child_key
+            if child_key:
+                add_edge(index_key, child_key, "indexes_sitemap")
+
+    # Typed API routes retain operation identifiers and parameter names only.
+    api_contract_nodes = {}
+    for route_record in _items(context.get("api_route_inventory", []))[:2000]:
+        if not isinstance(route_record, dict):
+            continue
+        safe_endpoint = safe_url(str(route_record.get("url") or ""))
+        if not safe_endpoint:
+            continue
+        method = str(route_record.get("method") or "GET").upper()[:12]
+        operation_id = str(route_record.get("operation_id") or "")[:120]
+        endpoint_key = endpoint_nodes.get(safe_endpoint["locator"])
+        if not endpoint_key:
+            endpoint_key = add_node(
+                "api_endpoint",
+                safe_endpoint["locator"],
+                safe_endpoint["path"],
+                {
+                    "host": safe_endpoint["host"],
+                    "source": "openapi",
+                    "method": method,
+                    **_classify_route_risk(safe_endpoint["path"], method),
+                },
+            )
+            if endpoint_key:
+                endpoint_nodes[safe_endpoint["locator"]] = endpoint_key
+                attach_endpoint(safe_endpoint["host"], safe_endpoint["path"], endpoint_key, "exposes")
+        operation_key = add_node(
+            "api_operation",
+            f"{safe_endpoint['locator']}|{method}|{operation_id or 'operation'}",
+            f"{method} {operation_id or safe_endpoint['path']}",
+            {
+                "method": method,
+                "operation_id": operation_id,
+                "operation_type": str(route_record.get("operation_type") or "")[:24],
+                "tags": [
+                    str(tag)[:80] for tag in _items(route_record.get("tags", []))[:20]
+                    if tag and not _SENSITIVE_NAME.search(str(tag))
+                ],
+                "read_only": bool(route_record.get("read_only")),
+                "operator_review_required": method not in {"GET", "HEAD", "OPTIONS"},
+                "source": "openapi",
+            },
+        )
+        if endpoint_key and operation_key:
+            add_edge(endpoint_key, operation_key, "supports_operation", {"method": method})
+        document_url = safe_url(str(route_record.get("document_url") or ""))
+        if document_url:
+            contract_key = api_contract_nodes.get(document_url["locator"])
+            if not contract_key:
+                contract_key = add_node(
+                    "api_contract",
+                    document_url["locator"],
+                    document_url["path"],
+                    {"contract_kind": "openapi", "source": "api_discovery"},
+                )
+                if contract_key:
+                    api_contract_nodes[document_url["locator"]] = contract_key
+                    add_edge(get_host_node(document_url["host"]), contract_key, "documents_api")
+            if contract_key and endpoint_key:
+                add_edge(contract_key, endpoint_key, "documents_endpoint")
+        for parameter in _items(route_record.get("parameters", []))[:100]:
+            if not isinstance(parameter, dict):
+                continue
+            name = str(parameter.get("name") or "")[:100]
+            if not name or _SENSITIVE_NAME.search(name):
+                continue
+            location = str(parameter.get("in") or parameter.get("location") or "query")[:20]
+            if location not in {"path", "query", "header", "cookie", "body"}:
+                continue
+            field_key = add_node(
+                "input_field",
+                f"{safe_endpoint['locator']}|openapi:{method}:{location}:{name.casefold()}",
+                name,
+                {
+                    "field_type": str(parameter.get("type") or "unknown")[:40],
+                    "location": location,
+                    "source": "openapi",
+                    "required": bool(parameter.get("required")),
+                },
+            )
+            if field_key:
+                input_field_nodes_by_name.setdefault(name.casefold(), set()).add(field_key)
+                add_edge(operation_key, field_key, "accepts_parameter", {"location": location})
 
     # Static resources are first-class assets, not application routes or test
     # endpoints. Link each scoped resource to the host that serves it.
@@ -618,6 +900,33 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         })
         if endpoint_key:
             add_edge(endpoint_key, form_key, "accepts_input", {"method": method})
+        page_url = safe_url(str(form.get("page_url") or ""))
+        if page_url:
+            page_key = page_nodes.get(page_url["locator"])
+            if not page_key:
+                page_key = add_node(
+                    "page", page_url["locator"], page_url["path"],
+                    {"host": page_url["host"], "source": "form_source_page"},
+                )
+                if page_key:
+                    page_nodes[page_url["locator"]] = page_key
+            if page_key and form_key:
+                add_edge(page_key, form_key, "contains_form", {
+                    "method": method, "source": str(form.get("source") or "discovery")[:40],
+                })
+        document_url = safe_url(str(form.get("document_url") or ""))
+        if document_url:
+            contract_key = api_contract_nodes.get(document_url["locator"])
+            if not contract_key:
+                contract_key = add_node(
+                    "api_contract", document_url["locator"], document_url["path"],
+                    {"contract_kind": "api_contract", "source": str(form.get("source") or "api_discovery")[:40]},
+                )
+                if contract_key:
+                    api_contract_nodes[document_url["locator"]] = contract_key
+                    add_edge(get_host_node(document_url["host"]), contract_key, "documents_api")
+            if contract_key and endpoint_key:
+                add_edge(contract_key, endpoint_key, "documents_endpoint")
         for field in fields:
             field_name = str(field.get("name") or "")[:100]
             if not field_name or _SENSITIVE_NAME.search(field_name):
@@ -1659,6 +1968,12 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "technologies": sum(1 for item in node_list if item["type"] == "technology"),
             "endpoints": sum(1 for item in node_list if item["type"] in {"route", "api_endpoint", "websocket_endpoint", "event_stream"}),
             "static_assets": sum(1 for item in node_list if item["type"] == "static_asset"),
+            "javascript_assets": sum(1 for item in node_list if item["type"] == "javascript_asset"),
+            "javascript_declared_endpoints": sum(1 for item in edge_list if item["type"] == "declares_endpoint"),
+            "page_script_relationships": sum(1 for item in edge_list if item["type"] == "loads_script"),
+            "sitemap_documents": sum(1 for item in node_list if item["type"] == "sitemap_document"),
+            "sitemap_index_relationships": sum(1 for item in edge_list if item["type"] == "indexes_sitemap"),
+            "api_parameter_relationships": sum(1 for item in edge_list if item["type"] == "accepts_parameter"),
             "network_ports": sum(1 for item in node_list if item["type"] == "network_port"),
             "identity_providers": sum(1 for item in node_list if item["type"] == "identity_provider"),
             "api_contracts": sum(1 for item in node_list if item["type"] == "api_contract"),

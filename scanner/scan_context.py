@@ -7,9 +7,11 @@ serialized through the scanner's existing lock.
 from __future__ import annotations
 
 from copy import deepcopy
+import hashlib
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
+import re
 
 import requests
 
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
 _DISCOVERY_URL_KEYS = frozenset({
     "urls_found", "js_endpoints", "apis_found", "asset_references",
     "interesting_paths", "discovered_urls", "sitemap_urls", "sitemap_discovered_urls",
+    "page_inventory", "sitemap_documents_processed", "robots_sitemap_urls",
 })
 
 
@@ -76,9 +79,10 @@ class _ScopedFormList(list):
         record = {
             key: value for key, value in form.items()
             if key in {
-                "url", "action", "page_url", "method", "inputs",
+                "url", "action", "page_url", "document_url", "method", "inputs",
                 "content_type", "body_content_type", "body_template",
-                "operation_id", "operation_type", "read_only",
+                "operation_id", "operation_type", "operation_tags", "read_only",
+                "source", "deprecated",
             }
         }
         url_key = next((key for key in ("url", "action", "page_url") if record.get(key)), None)
@@ -88,7 +92,7 @@ class _ScopedFormList(list):
         if not safe_url:
             return None
         record[url_key] = safe_url
-        for key in ("url", "action", "page_url"):
+        for key in ("url", "action", "page_url", "document_url"):
             if key in record and key != url_key:
                 normalized = self._context.normalize_discovery_url(record.get(key))
                 if not normalized:
@@ -105,10 +109,36 @@ class _ScopedFormList(list):
                 # Values/defaults/placeholders may contain credentials or PII.
                 safe_inputs.append({
                     key: str(item[key])[:160]
-                    for key in ("name", "type", "id", "class", "in", "autocomplete", "required")
+                    for key in (
+                        "name", "type", "id", "class", "in", "autocomplete",
+                        "required", "format", "style", "explode", "deprecated", "allowReserved",
+                    )
                     if item.get(key) is not None
                 })
         record["inputs"] = safe_inputs
+        if "source" in record:
+            source = str(record.get("source") or "").strip().casefold()
+            if source in {
+                "html_form", "openapi", "browser_network", "api_discovery",
+                "javascript", "graphql", "soap_contract", "discovery",
+            }:
+                record["source"] = source
+            else:
+                # Do not retain free-form producer metadata; it can embed source URLs.
+                record.pop("source", None)
+        if "operation_tags" in record:
+            record["operation_tags"] = [
+                str(tag)[:80] for tag in record["operation_tags"][:20]
+                if isinstance(tag, str) and tag.strip()
+                and not re.search(r"(?i)(password|token|secret|email|phone|credential)", tag)
+            ] if isinstance(record["operation_tags"], list) else []
+        if "operation_id" in record:
+            operation_id = str(record["operation_id"] or "")[:120]
+            record["operation_id"] = (
+                operation_id if operation_id and not re.search(
+                    r"(?i)(password|token|secret|email|phone|credential)", operation_id
+                ) else ""
+            )
 
         def clean_template(value, depth=0):
             if depth > 6:
@@ -355,6 +385,309 @@ class ScanContext:
             value = _ScopedFormList(self, value or ())
         with self._shared_lock:
             self.shared_data[key] = value
+
+    def merge_javascript_analysis(self, analysis: dict):
+        """Merge safe JS structure and its originating pages into the scan graph."""
+        if not isinstance(analysis, dict):
+            return
+        script_url = self.normalize_discovery_url(analysis.get("script_url"))
+        if not script_url:
+            return
+        script_kind = str(analysis.get("script_kind") or "external").casefold()
+        if script_kind not in {"external", "inline"}:
+            script_kind = "external"
+        digest = str(analysis.get("content_sha256") or "")[:64]
+        if digest and not re.fullmatch(r"[a-f0-9]{64}", digest):
+            digest = ""
+        pages = set()
+        page_url = self.normalize_discovery_url(analysis.get("page_url"))
+        if page_url:
+            pages.add(page_url)
+        raw_pages = analysis.get("pages", [])
+        if isinstance(raw_pages, (list, tuple, set)):
+            for candidate in list(raw_pages)[:100]:
+                safe = self.normalize_discovery_url(candidate)
+                if safe:
+                    pages.add(safe)
+
+        endpoints = {}
+        raw_endpoints = analysis.get("endpoints", [])
+        if isinstance(raw_endpoints, list):
+            for item in raw_endpoints[:300]:
+                if not isinstance(item, dict):
+                    continue
+                endpoint_url = self.normalize_discovery_url(item.get("url"), script_url)
+                if not endpoint_url:
+                    continue
+                method = str(item.get("method") or "GET").upper()
+                if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}:
+                    method = "GET"
+                protocol = str(item.get("protocol") or "http_api").casefold()
+                if protocol not in {"http_api", "websocket", "eventsource"}:
+                    protocol = "http_api"
+                parameters = []
+                raw_parameters = item.get("parameters", [])
+                if isinstance(raw_parameters, list):
+                    for parameter in raw_parameters[:80]:
+                        if not isinstance(parameter, dict):
+                            continue
+                        name = str(parameter.get("name") or "").strip()[:80]
+                        location = str(parameter.get("location") or "query").casefold()
+                        if (
+                            not name or re.search(
+                                r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|csrf|xsrf|email|phone|address|ssn)",
+                                name,
+                            )
+                            or location not in {"path", "query", "body", "header", "cookie"}
+                        ):
+                            continue
+                        parameters.append({
+                            "name": name,
+                            "location": location,
+                            "type": str(parameter.get("type") or "string")[:32],
+                        })
+                identity = f"{endpoint_url}|{method}|{protocol}"
+                endpoints[identity] = {
+                    "url": endpoint_url,
+                    "method": method,
+                    "protocol": protocol,
+                    "parameters": parameters[:80],
+                    "evidence": str(item.get("evidence") or "javascript_network_call")[:48],
+                }
+        imports = set()
+        raw_imports = analysis.get("imports", [])
+        if isinstance(raw_imports, (list, tuple, set)):
+            for item in list(raw_imports)[:160]:
+                safe = self.normalize_discovery_url(item, script_url)
+                if safe:
+                    imports.add(safe)
+        source_map_url = self.normalize_discovery_url(
+            analysis.get("source_map_url"), script_url
+        ) if analysis.get("source_map_url") else None
+
+        inventory_key = (
+            script_url if script_kind == "external" else f"{script_url}|inline"
+        )
+        with self._shared_lock:
+            inventory = self.shared_data.get("javascript_asset_inventory", {})
+            if not isinstance(inventory, dict):
+                inventory = {}
+            current = inventory.get(inventory_key, {})
+            if not isinstance(current, dict):
+                current = {}
+            merged_pages = set(current.get("pages", []))
+            merged_pages.update(pages)
+            merged_endpoints = {
+                f"{item.get('url')}|{item.get('method')}|{item.get('protocol')}": item
+                for item in current.get("endpoints", []) if isinstance(item, dict)
+            }
+            merged_endpoints.update(endpoints)
+            merged_imports = set(current.get("imports", []))
+            merged_imports.update(imports)
+            inventory[inventory_key] = {
+                "script_url": script_url,
+                "script_kind": script_kind,
+                "content_sha256": digest or str(current.get("content_sha256") or ""),
+                "pages": sorted(merged_pages)[:100],
+                "endpoints": list(merged_endpoints.values())[:300],
+                "imports": sorted(merged_imports)[:160],
+                "source_map_url": source_map_url or current.get("source_map_url"),
+                "bytes_analyzed": min(
+                    1024 * 1024,
+                    max(int(current.get("bytes_analyzed", 0) or 0),
+                        int(analysis.get("bytes_analyzed", 0) or 0)),
+                ),
+            }
+            # Bound the inventory deterministically; current page/script observations
+            # are kept by insertion order and old excess entries are dropped.
+            if len(inventory) > 500:
+                inventory = dict(list(inventory.items())[-500:])
+            self.shared_data["javascript_asset_inventory"] = inventory
+
+            page_inventory = self.shared_data.get("page_inventory")
+            if not isinstance(page_inventory, _ScopedURLSet) or page_inventory._context is not self:
+                page_inventory = _ScopedURLSet(self, page_inventory or ())
+            page_inventory.update(merged_pages)
+            self.shared_data["page_inventory"] = page_inventory
+
+            relationships = self.shared_data.get("page_script_relationships", [])
+            if not isinstance(relationships, list):
+                relationships = []
+            existing = {
+                (item.get("page_url"), item.get("script_url"))
+                for item in relationships if isinstance(item, dict)
+            }
+            for page in merged_pages:
+                if (page, script_url) not in existing:
+                    relationships.append({
+                        "page_url": page, "script_url": script_url,
+                        "relationship": "loads_script",
+                    })
+                    existing.add((page, script_url))
+            self.shared_data["page_script_relationships"] = relationships[-2000:]
+
+        # Promote statically observed network calls to typed API route
+        # metadata so adaptive input analysis can consume safe parameter names.
+        javascript_routes = []
+        javascript_forms = []
+        for endpoint in endpoints.values():
+            if endpoint.get("protocol") not in {"http_api", "eventsource"}:
+                continue
+            method = str(endpoint.get("method") or "GET").upper()
+            identity = f"{endpoint['url']}|{method}|{endpoint.get('protocol')}"
+            operation_id = "js_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
+            parameters = [
+                {
+                    "name": item.get("name", ""),
+                    "in": item.get("location", "query"),
+                    "type": item.get("type", "string"),
+                    "required": False,
+                }
+                for item in endpoint.get("parameters", [])
+                if isinstance(item, dict)
+            ]
+            javascript_routes.append({
+                "url": endpoint["url"],
+                "method": method,
+                "operation_id": operation_id,
+                "operation_type": "javascript_observed_call",
+                "tags": ["javascript"],
+                "parameters": parameters,
+                "source": "javascript",
+                "read_only": method in {"GET", "HEAD", "OPTIONS"},
+            })
+            for page in sorted(pages)[:100]:
+                javascript_forms.append({
+                    "url": endpoint["url"],
+                    "page_url": page,
+                    "method": method.lower(),
+                    "source": "javascript",
+                    "operation_id": operation_id,
+                    "inputs": parameters,
+                })
+        if javascript_routes:
+            self.merge_api_route_inventory(javascript_routes)
+        if javascript_forms:
+            self.merge_discovery_results(forms=javascript_forms)
+
+    def merge_api_route_inventory(self, records):
+        """Store typed API route metadata after scope and parameter-name validation."""
+        if not isinstance(records, (list, tuple)):
+            return
+        with self._shared_lock:
+            inventory = self.shared_data.get("api_route_inventory", [])
+            if not isinstance(inventory, list):
+                inventory = []
+            existing = {
+                (item.get("url"), item.get("method"), item.get("operation_id"))
+                for item in inventory if isinstance(item, dict)
+            }
+            for record in records[:1500]:
+                if not isinstance(record, dict):
+                    continue
+                url = self.normalize_discovery_url(record.get("url"))
+                if not url:
+                    continue
+                document_url = self.normalize_discovery_url(
+                    record.get("document_url"), self.target_url
+                ) if record.get("document_url") else None
+                method = str(record.get("method") or "GET").upper()
+                if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "TRACE"}:
+                    continue
+                operation_id = str(record.get("operation_id") or "")[:120]
+                if re.search(
+                    r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|email|phone|address)",
+                    operation_id,
+                ):
+                    operation_id = ""
+                key = (url, method, operation_id)
+                if key in existing:
+                    continue
+                parameters = []
+                raw_parameters = record.get("parameters", [])
+                if isinstance(raw_parameters, list):
+                    for item in raw_parameters[:100]:
+                        if not isinstance(item, dict):
+                            continue
+                        name = str(item.get("name") or "").strip()[:100]
+                        location = str(item.get("in") or item.get("location") or "query").casefold()
+                        if not name or re.search(
+                            r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|csrf|xsrf|email|phone|address|ssn)",
+                            name,
+                        ) or location not in {"path", "query", "header", "cookie", "body"}:
+                            continue
+                        parameters.append({
+                            "name": name,
+                            "location": location,
+                            "type": str(item.get("type") or "string")[:40],
+                            "required": bool(item.get("required", False)),
+                        })
+                tags = record.get("tags", [])
+                safe_tags = [
+                    str(tag)[:80] for tag in tags[:20]
+                    if isinstance(tag, str) and tag.strip()
+                    and not re.search(r"(?i)(password|token|secret|credential|email|phone)", tag)
+                ] if isinstance(tags, list) else []
+                inventory.append({
+                    "url": url,
+                    "document_url": document_url,
+                    "method": method,
+                    "operation_id": operation_id,
+                    "operation_type": (
+                        str(record.get("operation_type") or "")[:24]
+                        if str(record.get("operation_type") or "")[:24].casefold() in {
+                            "query", "mutation", "subscription", "javascript_observed_call",
+                            "read", "write", "read_only",
+                        } else ""
+                    ),
+                    "tags": safe_tags,
+                    "parameters": parameters[:100],
+                    "source": (
+                        str(record.get("source") or "openapi").casefold()
+                        if str(record.get("source") or "openapi").casefold() in {
+                            "openapi", "javascript", "graphql", "browser_network",
+                            "api_discovery", "soap_contract", "rest",
+                        } else "api_discovery"
+                    ),
+                    "read_only": bool(record.get("read_only", method in {"GET", "HEAD", "OPTIONS"})),
+                })
+                existing.add(key)
+            self.shared_data["api_route_inventory"] = inventory[-2000:]
+
+    def merge_sitemap_inventory(self, documents, index_relations):
+        """Keep a sanitized sitemap-document hierarchy for graphing and provenance."""
+        safe_documents = []
+        safe_relations = []
+        for record in (documents or [])[:24]:
+            if not isinstance(record, dict):
+                continue
+            url = self.normalize_discovery_url(record.get("url"))
+            if not url:
+                continue
+            children = [
+                safe for item in record.get("child_sitemaps", [])[:100]
+                if (safe := self.normalize_discovery_url(item, url))
+            ] if isinstance(record.get("child_sitemaps"), list) else []
+            safe_documents.append({
+                "url": url,
+                "kind": str(record.get("kind") or "urlset")[:16],
+                "url_count": max(0, min(int(record.get("url_count", 0) or 0), 2000)),
+                "child_count": len(children),
+                "child_sitemaps": children,
+            })
+        for relation in (index_relations or [])[:24]:
+            if not isinstance(relation, dict):
+                continue
+            source = self.normalize_discovery_url(relation.get("index_url"))
+            children = [
+                safe for item in relation.get("child_sitemaps", [])[:100]
+                if (safe := self.normalize_discovery_url(item, source or self.target_url))
+            ] if isinstance(relation.get("child_sitemaps"), list) else []
+            if source and children:
+                safe_relations.append({"index_url": source, "child_sitemaps": children})
+        with self._shared_lock:
+            self.shared_data["sitemap_document_inventory"] = safe_documents
+            self.shared_data["sitemap_index_relations"] = safe_relations
 
     def merge_discovery_results(self, urls=None, forms=None):
         """Atomically merge discovered URLs/forms and deduplicate stable records."""
