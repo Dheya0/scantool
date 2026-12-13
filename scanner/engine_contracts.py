@@ -352,6 +352,8 @@ def verify_finding_evidence(finding: dict) -> dict:
         "independent_engine_evidence"
         if cross_engine_corroborated
         else "insufficient_evidence_strength" if not evidence_supported
+        else "no_distinct_cross_engine_proof_pair"
+        if len(proof_sources) >= 2 and not independent_engine_pair
         else "insufficient_independent_observations" if independent_observations < 2
         else "no_distinct_cross_engine_proof_pair" if not independent_engine_proofs
         else "single_engine"
