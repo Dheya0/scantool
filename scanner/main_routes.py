@@ -686,7 +686,7 @@ def _resolve_scan_status(database_status, redis_status):
 
     database_state = normalize(database_status)
     redis_state = normalize(redis_status)
-    terminal_states = {"completed", "error", "aborted"}
+    terminal_states = {"completed", "partial", "error", "aborted"}
 
     # The database is committed before the worker publishes its terminal Redis
     # event. If Redis is left at "queued"/"running", never hide the final report.
@@ -841,7 +841,7 @@ def scan_status_route(scan_id):
     database_status = str(scan.status or "queued").strip().lower()
     redis_status = info.get("status", "")
     status = _resolve_scan_status(database_status, redis_status)
-    is_finished = status in {"completed", "error", "aborted"}
+    is_finished = status in {"completed", "partial", "error", "aborted"}
 
     # RQ can own a job before the scanner has published its first Redis progress
     # update. Reflect that real worker pickup instead of leaving the UI at "queued".
@@ -862,7 +862,7 @@ def scan_status_route(scan_id):
                 "phase": "Finalized" if status != "error" else "Worker Error",
                 "finished_at_epoch": info.get("finished_at_epoch") or time.time(),
             }
-            if status == "completed":
+            if status in {"completed", "partial", "error", "aborted"}:
                 cache_update["progress"] = 100
             status_redis.hset(f"scan:{scan_id}", mapping=cache_update)
             info.update(cache_update)
@@ -923,7 +923,7 @@ def scan_status_route(scan_id):
     vulnerabilities = report.get("vulnerabilities")
     if not isinstance(vulnerabilities, list):
         vulnerabilities = []
-    progress = 100 if status == "completed" else integer_metric("progress", "progress", 0)
+    progress = 100 if is_finished else integer_metric("progress", "progress", 0)
     phase = "Finalized" if is_finished else info.get("phase", "Queued" if status == "queued" else "Processing")
 
     if is_finished and not log:
@@ -1003,7 +1003,7 @@ def abort_scan_route(scan_id):
     if not scan or scan.user_id != current_user.id:
         return jsonify({'status': 'error'}), 403
 
-    if scan.status in ('completed', 'error', 'aborted'):
+    if scan.status in ('completed', 'partial', 'error', 'aborted'):
         return jsonify({'status': 'already_finished', 'scan_status': scan.status}), 409
 
     active_redis = _active_redis_client()
@@ -1083,7 +1083,7 @@ def results_route(scan_id):
         logger.debug("Unable to read cached status for report %s; using PostgreSQL.", scan_id, exc_info=True)
 
     status = _resolve_scan_status(scan.status, redis_status)
-    if status not in {"completed", "error", "aborted"}:
+    if status not in {"completed", "partial", "error", "aborted"}:
         return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 
     report_warning = None
@@ -1127,6 +1127,8 @@ def results_route(scan_id):
         report_warning = report_warning or "توقف الفحص بسبب خطأ؛ النتائج المتاحة جزئية ولا تمثل تغطية كاملة."
     elif status == "aborted":
         report_warning = report_warning or "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
+    elif status == "partial":
+        report_warning = report_warning or "اكتمل الفحص بحالة جزئية؛ راجع فجوات التغطية والمحركات التي لم تُنفّذ قبل اعتماد النتيجة."
     elif not results["vulnerabilities"]:
         report_warning = report_warning or "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة. هذا لا يثبت خلو التطبيق بالكامل."
 
@@ -1565,7 +1567,7 @@ def download_report_route(scan_id, lang='en'):
     except Exception:
         logger.debug("Unable to read cached status for PDF report %s.", scan_id, exc_info=True)
     status = _resolve_scan_status(scan.status, redis_status)
-    if status not in {"completed", "error", "aborted"}:
+    if status not in {"completed", "partial", "error", "aborted"}:
         flash("التقرير غير جاهز بعد.", "warning")
         return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 
@@ -1621,6 +1623,12 @@ def download_report_route(scan_id, lang='en'):
             "أُوقف الفحص قبل اكتماله؛ النتائج المتاحة جزئية."
             if lang == "ar" else
             "The scan was aborted before completion; available findings are partial."
+        )
+    elif status == "partial":
+        report_warning = report_warning or (
+            "اكتمل الفحص بحالة جزئية؛ راجع فجوات التغطية والمحركات التي لم تُنفّذ."
+            if lang == "ar" else
+            "The scan ended partially; review coverage gaps and modules that did not run."
         )
     elif not results["vulnerabilities"]:
         report_warning = report_warning or (
@@ -1841,7 +1849,7 @@ def _safe_export_pipeline(pipeline):
     if not isinstance(pipeline, dict):
         return None
     stage_names = ("discovery", "application_graph", "detection", "correlation", "verification")
-    allowed_statuses = {"pending", "running", "completed", "partial", "failed", "skipped"}
+    allowed_statuses = {"pending", "running", "completed", "partial", "failed", "skipped", "cancelled"}
     safe = {
         "version": 1,
         "status": pipeline.get("status") if isinstance(pipeline.get("status"), str) and pipeline.get("status") in allowed_statuses else "unknown",
@@ -2075,7 +2083,7 @@ def export_report_route(scan_id, export_format):
         logger.debug("Unable to read cached status for export %s.", scan_id, exc_info=True)
 
     status = _resolve_scan_status(scan.status, redis_status)
-    if status not in {"completed", "error", "aborted"}:
+    if status not in {"completed", "partial", "error", "aborted"}:
         flash("التقرير غير جاهز للتصدير بعد.", "warning")
         return redirect(url_for("main.scan_progress_route", scan_id=scan_id))
 
