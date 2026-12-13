@@ -647,3 +647,61 @@ def test_scheduler_bounds_stop_wait_and_marks_unresponsive_module_timed_out(monk
     assert engine._module_failures[0]["reason_code"] == "module_unresponsive_after_cancel"
     assert future.result_called is False
 
+def test_scheduler_rechecks_future_that_finishes_at_stop_grace_boundary(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._cancel_event = threading.Event()
+    engine._force_worker_exit = False
+    engine._fatal_error = None
+    engine.remaining_scan_seconds = lambda: 0
+    engine._check_resource_time_budget = lambda: None
+    engine._update_progress = lambda *_args: None
+
+    class _BoundaryFuture:
+        finished = False
+
+        def cancel(self):
+            return False
+
+        def cancelled(self):
+            return False
+
+        def done(self):
+            return self.finished
+
+        def result(self):
+            return None
+
+    future = _BoundaryFuture()
+
+    class _Executor:
+        def submit(self, _callable, module_class, _origin_stage):
+            engine._record_module_state(
+                module_class.__name__,
+                "completed",
+                "Module completed at the cancellation grace boundary.",
+                reason_code="module_completed",
+            )
+            return future
+
+    def finish_at_boundary(pending, timeout=None, **_kwargs):
+        future.finished = True
+        return set(), set(pending)
+
+    monkeypatch.setattr(core, "wait", finish_at_boundary)
+
+    class JustFinishedModule:
+        def __init__(self, _context):
+            pass
+
+        def run(self):
+            return None
+
+    engine._run_parallel_phase(
+        _Executor(), [JustFinishedModule], "Detection", 10
+    )
+
+    assert future.done()
+    assert engine._module_states["JustFinishedModule"] == "completed"
+    assert engine._force_worker_exit is False
+    assert engine._module_failures == []
+
