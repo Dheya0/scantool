@@ -87,7 +87,7 @@ _CONFIGURATION_KEYS = (
 _STRUCTURED_KEYS = (
     "surfaces", "surface_counts", "issuer", "source_count",
     "embedded_source_count", "git_metadata", "api_documentation",
-    "identity_metadata",
+    "identity_metadata", "probes",
 )
 
 
@@ -181,16 +181,20 @@ def _classify_one(evidence: dict) -> tuple[str, list[str]]:
 
     probes = evidence.get("probes")
     if isinstance(probes, list) and len(probes) >= 2:
-        valid_origins = [
-            item for item in probes
-            if isinstance(item, dict)
-            and item.get("origin")
-            and "allow_origin" in item
-            and "allow_credentials" in item
-        ]
-        if len(valid_origins) >= 2:
-            return "cross_origin_matrix", ["probes.origin", "probes.allow_origin",
-                                           "probes.allow_credentials"]
+        reflected_origins = set()
+        for item in probes:
+            if not isinstance(item, dict):
+                continue
+            origin = str(item.get("origin") or "").strip().rstrip("/").casefold()
+            allow_origin = str(item.get("allow_origin") or "").strip().rstrip("/").casefold()
+            credentials = str(item.get("allow_credentials") or "").strip().casefold()
+            credentials_allowed = credentials in {"true", "1", "yes"}
+            if origin and allow_origin == origin and credentials_allowed:
+                reflected_origins.add(origin)
+        if len(reflected_origins) >= 2:
+            return "cross_origin_matrix", [
+                "probes.origin", "probes.allow_origin", "probes.allow_credentials"
+            ]
 
     interaction_id = evidence.get("interaction_id") or evidence.get("oob_interaction_id")
     interaction_confirmed = any(
