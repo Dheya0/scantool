@@ -214,6 +214,7 @@ class ScanContext:
         self,
         scanner_instance: "EthicalSecurityScannerV7",
         module_name: Optional[str] = None,
+        origin_stage: str = "detection",
     ):
         self._scanner = scanner_instance
         self.module_name = (
@@ -221,22 +222,23 @@ class ScanContext:
             if isinstance(module_name, str) and module_name.strip()
             else None
         )
+        stage = str(origin_stage or "detection").casefold()
+        self.origin_stage = stage if stage in {"discovery", "detection"} else "detection"
         results = self._scanner.results
         self.shared_data: Dict[str, Any] = results.setdefault("context", {})
-        # Use the existing orchestration lock when available. A local lock keeps
-        # isolated unit fixtures and partially constructed contexts safe.
         self._shared_lock = getattr(
             self._scanner, "vulnerability_lock", None
         ) or RLock()
 
-    def for_module(self, module_name: str) -> "ScanContext":
-        """Create a module-scoped facade sharing the same scan runtime and lock.
-
-        The facade carries immutable engine identity so findings can be traced
-        back to the module that emitted them, even when modules execute in
-        parallel. Shared discovery state remains common to the scan.
-        """
-        return ScanContext(self._scanner, module_name=module_name)
+    def for_module(
+        self, module_name: str, origin_stage: Optional[str] = None
+    ) -> "ScanContext":
+        """Create an identity- and phase-scoped view of the shared scan runtime."""
+        return ScanContext(
+            self._scanner,
+            module_name=module_name,
+            origin_stage=origin_stage or self.origin_stage,
+        )
 
     def normalize_discovery_url(self, url: str, base_url: str | None = None) -> str | None:
         """Apply the central scope and secret-redaction gate before URL sharing."""
@@ -350,6 +352,7 @@ class ScanContext:
         """Publish a finding with this module's provenance attached."""
         if self.module_name:
             kwargs.setdefault("source_module", self.module_name)
+        kwargs.setdefault("source_stage", self.origin_stage)
         return self._scanner.add_vulnerability(*args, **kwargs)
 
     def update_progress(self, message: str, progress: int = -1):
