@@ -12,7 +12,7 @@ import re
 from urllib.parse import urlsplit
 
 
-_IDENTITY_VERSION = 1
+_IDENTITY_VERSION = 2
 _URL_KEYS = (
     "url", "vulnerable_url", "endpoint_url", "request_url",
     "checked_url", "original_url",
@@ -91,6 +91,19 @@ def _canonical_weakness(name: str, cwe: object, evidence: dict) -> str:
     raw_name = category or name
     tokens = re.findall(r"[a-z0-9]+", raw_name.casefold())
     tokens = [token for token in tokens if token not in _GENERIC_NAME_WORDS]
+    token_set = set(tokens)
+    # Alias families bridge common engine naming differences when no CWE is
+    # supplied. CWE remains authoritative whenever it is present.
+    if "xss" in token_set or {"cross", "site", "scripting"}.issubset(token_set):
+        return "cross site scripting"
+    if "sqli" in token_set or {"sql", "injection"}.issubset(token_set):
+        return "sql injection"
+    if "ssrf" in token_set or {"server", "side", "request", "forgery"}.issubset(token_set):
+        return "server side request forgery"
+    if "xxe" in token_set or {"xml", "external", "entity"}.issubset(token_set):
+        return "xml external entity"
+    if "ssti" in token_set or {"server", "side", "template", "injection"}.issubset(token_set):
+        return "server side template injection"
     normalized = " ".join(tokens)[:160] or "unclassified"
     return _NAME_ALIASES.get(normalized, normalized)
 
