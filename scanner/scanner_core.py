@@ -2501,10 +2501,17 @@ class EthicalSecurityScannerV7:
             status_code = getattr(response, "status_code", None) if response is not None else None
             if isinstance(status_code, bool) or not isinstance(status_code, int) or not 100 <= status_code <= 599:
                 status_code = None
+            normalized_module = str(module_name or "").strip()[:96]
+            if stage == "detection" and normalized_module.casefold() in {
+                "", "orchestration", "scoped-session", "unknown-module",
+            }:
+                # A framework/bootstrap request is not attributable to an
+                # assessment engine and must not inflate detection coverage.
+                return
             record = {
                 "asset_locator": locator[:2048],
                 "method": str(method or "GET").upper()[:12],
-                "module": str(module_name or "orchestration")[:96],
+                "module": normalized_module or "orchestration",
                 "stage": stage,
                 "authentication_context": str(
                     getattr(self, "_authentication_context_state", "unknown")
@@ -2520,8 +2527,6 @@ class EthicalSecurityScannerV7:
                 "observed_at": datetime.now(timezone.utc).isoformat(),
                 "attempt_count": 1,
             }
-            if stage == "detection" and not record["module"]:
-                return
             material = {
                 key: record.get(key) for key in (
                     "asset_locator", "method", "module", "stage",
