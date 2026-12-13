@@ -986,10 +986,12 @@ class UniversalCrawlerModule(ScannerModule):
         if not analysis:
             return None
         record_javascript_analysis(self.context, analysis)
+        api_inventory = getattr(self, "apis_found", None)
         for item in analysis.get("endpoints", [])[:MAX_JS_ENDPOINTS]:
             if isinstance(item, dict) and item.get("url"):
                 self.js_endpoints.add(item["url"])
-                self.apis_found.add(item["url"])
+                if callable(getattr(api_inventory, "add", None)):
+                    api_inventory.add(item["url"])
         return analysis
 
     def _record_script_relationship(self, script_url: str, page_url: str):
