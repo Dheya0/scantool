@@ -438,6 +438,10 @@ def run_scan_job(scan_id: str):
             _update_critical_route_audit(app, scan_id, options, "aborted")
             return {"scan_id": scan_id, "status": "aborted"}
 
+        # Start liveness telemetry before decrypting the job payload or building
+        # the scanner so startup stalls and worker crashes are also observable.
+        heartbeat_stop, heartbeat_thread = _start_worker_heartbeat(connection, scan_id)
+
         with app.app_context():
             scan = scanner.db.session.get(Scan, scan_id)
             if scan is None:
@@ -463,7 +467,6 @@ def run_scan_job(scan_id: str):
 
         # From this point onward the scanner may emit target traffic. A failure
         # is terminal for this job and must never replay the scan automatically.
-        heartbeat_stop, heartbeat_thread = _start_worker_heartbeat(connection, scan_id)
         scan_started = True
         scanner_instance.start()
 
