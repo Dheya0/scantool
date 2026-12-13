@@ -2516,7 +2516,10 @@ class EthicalSecurityScannerV7:
             details = dict(getattr(self, "_module_state_details", {}) or {})
         scheduled = list(dict.fromkeys(plan.get("scheduled_modules", []) or []))
         scheduled_set = set(scheduled)
-        unstarted = [name for name in scheduled if name not in states]
+        unstarted = [
+            name for name in scheduled
+            if states.get(name) in {None, "queued", "unstarted"}
+        ]
         counts = {
             "scheduled": len(scheduled),
             "completed": sum(1 for state in states.values() if state == "completed"),
@@ -2539,11 +2542,20 @@ class EthicalSecurityScannerV7:
                     "reason": f"module_{state}",
                     "detail": details.get(name, ""),
                 })
+        lifecycle = getattr(self, "_module_execution_records", {}) or {}
         for name in unstarted:
+            record = lifecycle.get(name, {}) if isinstance(lifecycle, dict) else {}
+            state = states.get(name)
             gaps.append({
                 "category": "module_execution",
                 "name": name,
-                "reason": "not_started_before_scan_termination",
+                "reason": (
+                    "remained_queued_at_scan_termination"
+                    if state == "queued"
+                    else "not_started_before_scan_termination"
+                ),
+                "reason_code": str(record.get("reason_code") or "module_never_started")[:96],
+                "detail": details.get(name, record.get("reason", "")),
             })
 
         routing = {}
@@ -2619,6 +2631,12 @@ class EthicalSecurityScannerV7:
             "delta_plan": delta_plan if isinstance(delta_plan, dict) else {},
             "module_states": states,
             "module_state_details": details,
+            "module_execution_records": lifecycle,
+            "executed_modules": sorted(
+                name for name, state in states.items()
+                if state in {"completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"}
+            ),
+            "not_started_modules": list(unstarted),
             "counts": counts,
             "unstarted_modules": unstarted,
             "protocol_coverage_gaps": protocol_gaps,
