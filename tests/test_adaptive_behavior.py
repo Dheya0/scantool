@@ -670,12 +670,15 @@ def test_recently_clean_task_is_removed_from_the_real_execution_queue():
     make_module(context).run()
 
     summary = context.shared["adaptive_behavior_summary"]
+    # A legacy clean decision without an input-set fingerprint cannot be
+    # trusted; fail open and revalidate the point instead of silently skipping it.
     assert summary["input_points_found"] == 1
-    assert summary["adaptive_tasks_deferred"] == 1
-    assert summary["deferred_points_skipped"] == 1
-    assert summary["requests_sent"] == 0
-    assert context.calls == []
-    assert context.shared["adaptive_task_execution_ledger"] == []
+    assert summary["adaptive_tasks_deferred"] == 0
+    assert summary["deferred_points_skipped"] == 0
+    assert summary["adaptive_plan_revalidated_tasks"] == 1
+    assert summary["requests_sent"] > 0
+    assert context.calls
+    assert len(context.shared["adaptive_task_execution_ledger"]) == 1
 
 
 def test_eligible_task_on_same_point_overrides_another_tasks_clean_deferral():
@@ -712,8 +715,9 @@ def test_eligible_task_on_same_point_overrides_another_tasks_clean_deferral():
 
     ordered, metrics = module._prioritize_points_with_plan([point], plan, {})
 
-    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["due-task"]
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["due-task", "clean-task"]
     assert "_adaptive_test_deferred" not in ordered[0]
+    assert metrics["adaptive_plan_revalidated_tasks"] == 1
     assert metrics["deferred_points_skipped"] == 0
 
 
