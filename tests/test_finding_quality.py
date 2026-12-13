@@ -343,3 +343,75 @@ def test_duplicate_finding_tracks_all_independent_source_modules(monkeypatch):
         "SQLInjectionModuleV5",
     ]
     assert finding["corroboration_count"] == 2
+
+
+
+def test_cross_engine_titles_merge_on_same_cwe_and_request(monkeypatch):
+    from scanner.scan_context import ScanContext
+
+    engine = _engine(monkeypatch)
+    common = {
+        "url": "https://target.example.test/search?q=private-value",
+        "method": "GET",
+        "parameter": "q",
+        "input_location": "query",
+    }
+    ScanContext(engine, module_name="SQLInjectionModule").add_vulnerability(
+        name="Potential SQL Injection",
+        severity="High",
+        description="First engine observation.",
+        cwe="CWE-089",
+        remediation="Use parameterized queries.",
+        evidence=common,
+        confidence=0.99,
+    )
+    ScanContext(engine, module_name="DatabaseErrorModule").add_vulnerability(
+        name="SQLi detected",
+        severity="Critical",
+        description="Independent response-backed observation.",
+        cwe="89",
+        remediation="Use parameterized queries.",
+        evidence={
+            **common,
+            "payload_sent": "probe-value",
+            "response_marker": "database error marker",
+        },
+        confidence=0.99,
+    )
+
+    assert len(engine.results["vulnerabilities"]) == 1
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["name"] == "Potential SQL Injection"
+    assert finding["aliases"] == ["SQLi detected"]
+    assert finding["source_modules"] == [
+        "DatabaseErrorModule", "SQLInjectionModule"
+    ]
+    assert finding["severity"] == "Critical"
+    assert finding["finding_id"].startswith("FND-")
+    assert finding["request_reference"].startswith("REQ-")
+    assert finding["asset_locator"] == "https://target.example.test/search"
+    assert finding["confidence"] == 0.90
+    assert engine.results["risk_score"] == 15
+
+
+def test_same_weakness_on_different_http_methods_is_not_merged(monkeypatch):
+    engine = _engine(monkeypatch)
+    for method in ("GET", "POST"):
+        engine.add_vulnerability(
+            name="SQL Injection",
+            severity="High",
+            description="test",
+            cwe="CWE-89",
+            remediation="test",
+            evidence={
+                "url": "https://target.example.test/items",
+                "method": method,
+                "parameter": "id",
+                "input_location": "query",
+            },
+        )
+
+    assert len(engine.results["vulnerabilities"]) == 2
+    assert {
+        item["request_method"] for item in engine.results["vulnerabilities"]
+    } == {"GET", "POST"}
