@@ -704,6 +704,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "target_locator": str(task.get("target_locator") or "")[:2048],
                 "target_fingerprint": str(task.get("target_fingerprint") or "")[:64],
                 "evidence_fingerprint": str(task.get("evidence_fingerprint") or "")[:64],
+                "behavior_fingerprint": str(task.get("behavior_fingerprint") or "")[:64],
                 "input_fingerprint": input_fingerprint,
                 "priority_score": max(0, min(100, int(task.get("priority_score", 0) or 0))),
                 "matched_points": len(all_fingerprints),
