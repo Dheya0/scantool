@@ -177,6 +177,9 @@ class EthicalSecurityScannerV7:
         # but cannot raise them above operator-controlled hard ceilings.
         self._budget_lock = threading.Lock()
         self._cancel_event = threading.Event()
+        # Set only when a module thread ignores cancellation beyond the bounded stop grace.
+        # The RQ workhorse must then be terminated after the terminal report is persisted.
+        self._force_worker_exit = False
         self._scan_monotonic_start = time.monotonic()
         self._network_operations = 0
         self._network_operations_by_type = {}
@@ -1028,10 +1031,11 @@ class EthicalSecurityScannerV7:
                     self._record_runtime_error("authentication_setup", exc)
 
             worker_limit = min(max(int(self.options.get("thread_count", 20)), 1), 16)
-            with ThreadPoolExecutor(
+            executor = ThreadPoolExecutor(
                 max_workers=worker_limit,
                 thread_name_prefix=f"scan-{self.scan_id[:8]}"
-            ) as executor:
+            )
+            try:
                 for phase_number in sorted(phases):
                     if self._check_if_aborted():
                         break
@@ -1153,6 +1157,14 @@ class EthicalSecurityScannerV7:
                     self._snapshot_results()
                     if self._cancel_event.is_set():
                         break
+
+            finally:
+                # Never let ThreadPoolExecutor's context-manager wait block terminalization
+                # after a worker has ignored cooperative cancellation.
+                executor.shutdown(
+                    wait=not self._force_worker_exit,
+                    cancel_futures=True,
+                )
 
             self._check_resource_time_budget()
             if self._is_abort_requested():
@@ -1886,7 +1898,48 @@ class EthicalSecurityScannerV7:
                     if not future.done():
                         future.cancel()
 
-            # Do not let the next phase begin until every submitted task has settled.
+            # A running Python thread cannot be safely force-killed. Wait only for a
+            # bounded cooperative-stop window, then persist an explicit timeout state.
+            pending = {
+                future for future in futures
+                if not future.done() and not future.cancelled()
+            }
+            if pending:
+                try:
+                    stop_grace = float(os.getenv("SCAN_MODULE_STOP_GRACE_SECONDS", "10"))
+                except (TypeError, ValueError):
+                    stop_grace = 10.0
+                stop_grace = min(max(stop_grace, 0.0), 60.0)
+                _, pending = wait(pending, timeout=stop_grace)
+
+            if pending:
+                self._force_worker_exit = True
+                self._cancel_event.set()
+                for future, name in futures.items():
+                    if future not in pending:
+                        continue
+                    reason = (
+                        f"Module {name} did not stop within {stop_grace:.1f} seconds "
+                        "after cancellation; its worker process will be terminated."
+                    )
+                    self._module_failures.append({
+                        "module": name,
+                        "error": reason,
+                        "reason_code": "module_unresponsive_after_cancel",
+                    })
+                    self._record_runtime_error(
+                        f"scheduler_unresponsive:{name}",
+                        FuturesTimeoutError(reason),
+                    )
+                    self._record_module_state(
+                        name,
+                        "timed_out",
+                        reason,
+                        reason_code="module_unresponsive_after_cancel",
+                    )
+
+            # Inspect only settled futures. Calling result() on a still-running future
+            # would reintroduce an unbounded wait and leave the scan stuck in Running.
             for future, name in futures.items():
                 if future.cancelled():
                     if self._module_states.get(name) not in {
@@ -1899,6 +1952,10 @@ class EthicalSecurityScannerV7:
                             reason_code="scheduler_cancelled_before_start",
                         )
                     continue
+
+                if not future.done():
+                    continue
+
                 try:
                     future.result()
                 except Exception as future_error:
@@ -1918,6 +1975,7 @@ class EthicalSecurityScannerV7:
                             f"Module {name} failed while the scheduler was joining its worker.",
                             reason_code="future_finalization_failed",
                         )
+
                 if self._module_states.get(name) in {"queued", "running"}:
                     self._module_failures.append({
                         "module": name,
