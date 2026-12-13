@@ -1874,16 +1874,16 @@ class EthicalSecurityScannerV7:
         sanitizer = getattr(getattr(self, "network_policy", None), "sanitize_discovery_url", None)
         if not callable(sanitizer) or response is None:
             return
+        fallback = sanitizer(str(getattr(self, "target_url", "") or "")) or ""
         response_url = str(getattr(response, "url", "") or "")
         safe_response_url = sanitizer(response_url) if response_url else None
-        if safe_response_url:
-            response.url = safe_response_url
+        response.url = safe_response_url or fallback
         request = getattr(response, "request", None)
         request_url = str(getattr(request, "url", "") or "")
         safe_request_url = sanitizer(request_url) if request_url else None
-        if safe_request_url:
+        if request is not None:
             try:
-                request.url = safe_request_url
+                request.url = safe_request_url or safe_response_url or fallback
             except Exception:
                 pass
 

@@ -129,7 +129,11 @@ def test_shared_forms_remove_values_and_sensitive_body_template_fields():
         "body_template": {
             "query": "safe-example",
             "password": "must-not-persist",
-            "profile": {"email": "private@example.test", "displayName": "Example"},
+            "profile": {
+                "email": "private@example.test",
+                "displayName": "Example",
+                "website_url": "https://outside.invalid/track?access_token=private",
+            },
         },
     }])
 
@@ -140,6 +144,7 @@ def test_shared_forms_remove_values_and_sensitive_body_template_fields():
     assert "password" not in form["body_template"]
     assert "email" not in form["body_template"]["profile"]
     assert form["body_template"]["profile"]["displayName"] == "Example"
+    assert "website_url" not in form["body_template"]["profile"]
 
 
 def test_http_response_reader_rejects_oversized_declared_content_length_without_reading():
@@ -184,6 +189,24 @@ def test_http_response_reader_redacts_sensitive_url_metadata_before_returning():
     assert response.request.url == "https://app.example.test/search?sort=recent"
     assert "private" not in response.url
     assert "private-session" not in response.request.url
+
+
+def test_http_response_reader_uses_safe_fallback_when_url_metadata_cannot_be_normalized():
+    engine = _engine()
+    engine.target_url = "https://app.example.test/"
+    engine.network_policy = _policy()
+    too_many_fields = "&".join(f"field{index}=value{index}" for index in range(110))
+    response = _ChunkResponse(
+        chunks=[b"safe body"],
+        headers={"Content-Type": "text/plain", "Content-Length": "9"},
+        url="https://app.example.test/search?" + too_many_fields,
+    )
+    response.request = SimpleNamespace(url=response.url)
+
+    assert engine._buffer_http_response(response) is response
+    assert response.url == "https://app.example.test/"
+    assert response.request.url == "https://app.example.test/"
+    assert "field109" not in response.url
 
 
 def test_http_response_reader_returns_a_bounded_buffered_response():

@@ -15,7 +15,7 @@ import re
 import socket
 from dataclasses import dataclass
 from typing import Callable, Iterable, Tuple
-from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 
 class ScopeViolation(ValueError):
@@ -46,10 +46,10 @@ def _normalise_host(host: str) -> str:
 _SENSITIVE_QUERY_KEYS = frozenset({
     "password", "passwd", "pwd", "token", "accesstoken", "refreshtoken",
     "idtoken", "authtoken", "authorization", "proxyauthorization",
-    "apikey", "privatekey", "clientsecret", "secret", "session", "sessionid",
+    "apikey", "accesskey", "privatekey", "secretkey", "sharedsecret", "clientsecret", "secret", "session", "sessionid",
     "cookie", "csrf", "csrftoken", "xsrf", "signature", "credential",
     "otp", "totp", "mfa", "email", "phone", "address", "dob", "ssn",
-    "authcode", "verificationcode",
+    "authcode", "verificationcode", "oauthstate", "state", "code", "ticket", "assertion", "samlresponse",
 })
 _SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$"),
@@ -271,7 +271,7 @@ class NetworkScopePolicy:
 
             # Tokens embedded in path segments are not useful discovery metadata.
             for segment in path.split("/"):
-                if _looks_like_secret_value(segment):
+                if _looks_like_secret_value(unquote(segment)):
                     return None
 
             try:

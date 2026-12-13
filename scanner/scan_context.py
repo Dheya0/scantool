@@ -125,6 +125,14 @@ class _ScopedFormList(list):
                     normalized = "".join(char for char in str(key).casefold() if char.isalnum())
                     if normalized in sensitive or normalized.endswith(("token", "secret", "password", "apikey")):
                         continue
+                    if normalized in {"url", "href", "endpoint", "redirecturl", "callbackurl"} or normalized.endswith(("_url", "_uri")):
+                        safe_url = (
+                            self._context.normalize_discovery_url(child)
+                            if isinstance(child, str) else None
+                        )
+                        if safe_url:
+                            cleaned[str(key)[:120]] = safe_url
+                        continue
                     cleaned[str(key)[:120]] = clean_template(child, depth + 1)
                 return cleaned
             if isinstance(value, list):
