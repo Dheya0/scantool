@@ -1858,10 +1858,11 @@ def build_application_graph(target_url: str, options: dict, results: dict):
         asset_linkage = asset_linkage if isinstance(asset_linkage, dict) else {}
         raw_locator = (
             asset_linkage.get("locator")
-            or finding.get("asset_locator")
+            or finding.get("request_locator")
             or evidence.get("url")
             or evidence.get("vulnerable_url")
             or evidence.get("endpoint_url")
+            or evidence.get("request_url")
             or ""
         )
         safe = safe_url(str(raw_locator or ""))
@@ -1884,6 +1885,8 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "cwe": cwe,
             "confidence": confidence,
             "endpoint_locator": locator,
+            "source_locator": str(finding.get("source_locator") or "")[:2048] or None,
+            "request_locator": str(finding.get("request_locator") or "")[:2048] or None,
             "request_reference": str(finding.get("request_reference") or "")[:40] or None,
             "request_method": str(finding.get("request_method") or "")[:12] or None,
             "input_location": str(finding.get("input_location") or "")[:24] or None,
@@ -2503,10 +2506,11 @@ def persist_site_intelligence(
         asset_linkage = asset_linkage if isinstance(asset_linkage, dict) else {}
         raw_locator = (
             asset_linkage.get("locator")
-            or finding.get("asset_locator")
+            or finding.get("request_locator")
             or evidence.get("url")
             or evidence.get("vulnerable_url")
             or evidence.get("endpoint_url")
+            or evidence.get("request_url")
             or ""
         )
         safe = sanitise_url(
