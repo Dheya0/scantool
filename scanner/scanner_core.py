@@ -26,6 +26,7 @@ from .finding_intelligence import (
 )
 from .scan_context import ScanContext
 from .engine_contracts import (
+    finalize_pipeline,
     initialize_pipeline,
     normalize_module_outcome,
     record_pipeline_stage,
@@ -299,6 +300,7 @@ class EthicalSecurityScannerV7:
         self._module_failures = []
         self._module_states = {}
         self._module_state_details = {}
+        self._module_execution_records = {}
         self._site_baseline = None
         self._module_plan = {
             "selected_modules": [],
@@ -975,6 +977,13 @@ class EthicalSecurityScannerV7:
                     scheduled_names.append(cls.__name__)
             self._module_plan["scheduled_modules"] = scheduled_names
             self._module_total = len(scheduled_names)
+            for scheduled_name in scheduled_names:
+                self._record_module_state(
+                    scheduled_name,
+                    "queued",
+                    f"Module {scheduled_name} accepted by the scan scheduler.",
+                    reason_code="scheduled",
+                )
             if redis_client:
                 redis_client.hset(f"scan:{self.scan_id}", mapping={
                     "modules_total": self._module_total,
@@ -1125,9 +1134,21 @@ class EthicalSecurityScannerV7:
                             "forms_discovered": len(self.context.get_shared_data("forms_found", []) or []),
                             "browser_observations": len(self.context.get_shared_data("browser_network_observations", []) or []),
                         })
-                        record_pipeline_stage(self.results, "application_graph", "running")
-                        self._auto_route_surface_modules(all_classes, phases)
-                        self._plan_site_delta_scan(phases)
+                        if discovery_status in {"completed", "partial"}:
+                            record_pipeline_stage(self.results, "application_graph", "running")
+                            self._auto_route_surface_modules(all_classes, phases)
+                            self._plan_site_delta_scan(phases)
+                        else:
+                            record_pipeline_stage(
+                                self.results,
+                                "application_graph",
+                                "skipped",
+                                {
+                                    "reason_code": "discovery_not_complete",
+                                    "reason": "Application graph construction was skipped because discovery did not reach a usable terminal state.",
+                                    "discovery_status": discovery_status,
+                                },
+                            )
                     # Snapshot only after every module in this phase has reached a terminal state.
                     self._snapshot_results()
                     if self._cancel_event.is_set():
@@ -1631,6 +1652,12 @@ class EthicalSecurityScannerV7:
                 continue
             phases[phase].append(module_class)
             scheduled.append(module_name)
+            self._record_module_state(
+                module_name,
+                "queued",
+                f"Module {module_name} dynamically scheduled: {reason}.",
+                reason_code="surface_route_scheduled",
+            )
             auto_enabled.append({"name": module_name, "reason": reason})
             already_scheduled.add(module_name)
             added.append(module_name)
