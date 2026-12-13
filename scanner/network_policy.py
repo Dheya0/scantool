@@ -238,14 +238,16 @@ class NetworkScopePolicy:
 
         return self.resolve_endpoint(hostname, port, scheme=scheme)
 
-    def sanitize_discovery_url(self, url: str, base_url: str | None = None) -> str | None:
+    def sanitize_discovery_url(
+        self, url: str, base_url: str | None = None, _depth: int = 0
+    ) -> str | None:
         """Return a safe, syntactically in-scope URL for sharing with scan engines.
 
         This is deliberately a no-network gate: DNS and pinned-IP validation still
         happen at the actual connection boundary. Embedded credentials and
         credential/PII-bearing query values are never propagated to shared state.
         """
-        if not isinstance(url, str) or not url or len(url) > 4096:
+        if _depth > 3 or not isinstance(url, str) or not url or len(url) > 4096:
             return None
         if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):
             return None
@@ -283,10 +285,22 @@ class NetworkScopePolicy:
                 )
             except ValueError:
                 return None
-            safe_query = [
-                (key, value) for key, value in query_items
-                if not _is_sensitive_query_key(key) and not _looks_like_secret_value(value)
-            ]
+            safe_query = []
+            for key, value in query_items:
+                if _is_sensitive_query_key(key) or _looks_like_secret_value(value):
+                    continue
+                nested_value = str(value or "").strip()
+                if (
+                    nested_value.startswith(("http://", "https://", "//"))
+                    or (nested_value.startswith("/") and "?" in nested_value)
+                ):
+                    nested_safe = self.sanitize_discovery_url(
+                        nested_value, absolute, _depth=_depth + 1
+                    )
+                    if not nested_safe:
+                        continue
+                    value = nested_safe
+                safe_query.append((key, value))
 
             display_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
             default_port = 443 if scheme == "https" else 80

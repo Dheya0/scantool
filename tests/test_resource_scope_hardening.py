@@ -70,6 +70,16 @@ def test_discovery_url_sanitizer_rejects_scope_escape_credentials_and_redacts_se
         "https://app.example.test/api/search?page=2&access_token=secret-value&email=user%40example.test",
     )
     assert safe == "https://app.example.test/api/search?page=2"
+    nested = policy.sanitize_discovery_url(
+        "https://app.example.test/continue?next=https%3A%2F%2Fapp.example.test%2Fcallback%3Fsession%3Dprivate-session%26page%3D2"
+    )
+    assert nested is not None
+    assert "private-session" not in nested
+    assert "page%3D2" in nested
+    outside_nested = policy.sanitize_discovery_url(
+        "https://app.example.test/continue?next=https%3A%2F%2Foutside.invalid%2Fcallback"
+    )
+    assert outside_nested == "https://app.example.test/continue"
     assert policy.sanitize_discovery_url("https://outside.invalid/api") is None
     assert policy.sanitize_discovery_url("https://user:pass@app.example.test/api") is None
     assert policy.sanitize_discovery_url("javascript:alert(1)") is None
