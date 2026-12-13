@@ -138,7 +138,23 @@ def build_asset_coverage(
             # A response, including a controlled 4xx/5xx response, proves that
             # the target received the test request. A local block or transport
             # failure is recorded as an attempt, never as completed coverage.
-            if safe_record["outcome"] == "response_received" and safe_record["status_code"] is not None:
+            try:
+                successful_attempts = max(
+                    0, min(10000, int(record.get("successful_attempt_count", 0) or 0))
+                )
+            except (TypeError, ValueError, OverflowError):
+                successful_attempts = 0
+            if (
+                successful_attempts > 0
+                or (
+                    safe_record["outcome"] == "response_received"
+                    and safe_record["status_code"] is not None
+                )
+            ):
+                safe_record["successful_attempt_count"] = max(
+                    successful_attempts,
+                    1 if safe_record["outcome"] == "response_received" and safe_record["status_code"] is not None else 0,
+                )
                 tests_by_locator[locator].append(safe_record)
         else:
             discovery_by_locator[locator].append(safe_record)
@@ -343,8 +359,18 @@ def build_asset_coverage(
             "test_observations": unique_tests[:_MAX_TESTS_PER_ASSET],
             "discovery_request_count": len(discovery_observations),
             "failed_or_blocked_attempt_count": sum(
-                1 for item in attempted_observations
+                max(
+                    0,
+                    min(
+                        10000,
+                        int(item.get("failed_attempt_count", 0) or (
+                            item.get("attempt_count", 1) or 1
+                        )),
+                    ),
+                )
+                for item in attempted_observations
                 if item["outcome"] != "response_received"
+                or int(item.get("failed_attempt_count", 0) or 0) > 0
             ),
             "relevant_module_gaps": module_gaps[:_MAX_MODULE_GAPS] if state != "tested" else [],
         })
