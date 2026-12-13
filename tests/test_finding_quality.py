@@ -419,7 +419,39 @@ def test_same_weakness_on_different_http_methods_is_not_merged(monkeypatch):
 
 
 def test_passive_observations_are_separated_from_detection_engine_findings(monkeypatch):
+    from scanner.scan_context import ScanContext
+
     engine = _engine(monkeypatch)
+    ScanContext(
+        engine, module_name="SharedObserver", origin_stage="discovery"
+    ).add_vulnerability(
+        name="Sensitive configuration observed",
+        severity="Low",
+        description="Passive observation.",
+        cwe="CWE-16",
+        remediation="Review configuration.",
+        evidence={"url": "https://target.example.test/"},
+    )
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["detection_origin"] == "passive_discovery_observation"
+    assert finding["origin_stage"] == "discovery"
+
+    ScanContext(
+        engine, module_name="SharedObserver", origin_stage="detection"
+    ).add_vulnerability(
+        name="Sensitive configuration observed",
+        severity="Low",
+        description="Active detector corroboration.",
+        cwe="CWE-16",
+        remediation="Review configuration.",
+        evidence={"url": "https://target.example.test/", "header_name": "x-test"},
+    )
+    finding = engine.results["vulnerabilities"][0]
+    assert finding["detection_origin"] == "mixed_observation_and_detection"
+    assert finding["origin_stage"] == "discovery_and_detection"
+    assert {item["origin"] for item in finding["observation_origins"]} == {
+        "passive_discovery_observation", "detection_engine"
+    }
 
     class PassiveDiscoveryModule:
         pass
