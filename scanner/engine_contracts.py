@@ -191,9 +191,28 @@ def verify_finding_evidence(finding: dict) -> dict:
     independent_observations = max(
         0, int(assessment.get("supporting_observation_count", 0) or 0)
     )
+    evidence_refs = finding.get("evidence_refs", [])
+    if not isinstance(evidence_refs, list):
+        evidence_refs = []
+    proof_sources = {
+        str(item.get("source_module") or "")[:96]
+        for item in evidence_refs
+        if isinstance(item, dict)
+        and item.get("source_module")
+        and item.get("fingerprint")
+    }
+    proof_fingerprints = {
+        str(item.get("fingerprint") or "")[:64]
+        for item in evidence_refs
+        if isinstance(item, dict)
+        and item.get("source_module")
+        and item.get("fingerprint")
+    }
+    independent_engine_proofs = len(proof_sources) >= 2 and len(proof_fingerprints) >= 2
     cross_engine_corroborated = (
         len(source_modules) >= 2
         and independent_observations >= 2
+        and independent_engine_proofs
         and evidence_supported
     )
     verification_status = (
@@ -213,6 +232,8 @@ def verify_finding_evidence(finding: dict) -> dict:
         "source_modules": source_modules,
         "source_engine_count": len(source_modules),
         "independent_observation_count": independent_observations,
+        "independent_engine_proof_count": len(proof_sources),
+        "distinct_evidence_fingerprint_count": len(proof_fingerprints),
         "cross_engine_corroborated": cross_engine_corroborated,
         "corroboration_status": (
             "independent_multi_engine"
