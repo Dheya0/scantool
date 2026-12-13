@@ -433,6 +433,7 @@ def test_passive_observations_are_separated_from_detection_engine_findings(monke
         remediation="Review configuration.",
         evidence={"url": "https://target.example.test/"},
         source_module="PassiveDiscoveryModule",
+        source_stage="discovery",
     )
     finding = engine.results["vulnerabilities"][0]
     assert finding["detection_origin"] == "passive_discovery_observation"
@@ -446,6 +447,7 @@ def test_passive_observations_are_separated_from_detection_engine_findings(monke
         remediation="Review configuration.",
         evidence={"url": "https://target.example.test/", "header_name": "x-test"},
         source_module="ConfigurationDetector",
+        source_stage="detection",
     )
     finding = engine.results["vulnerabilities"][0]
     assert finding["detection_origin"] == "mixed_observation_and_detection"
