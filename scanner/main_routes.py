@@ -779,6 +779,40 @@ def _safe_scan_status_module_details(values, allowed_names):
     return safe
 
 
+def _safe_scan_status_module_execution_records(values, allowed_names):
+    """Expose bounded queue/worker timestamps and safe reason codes for each module."""
+    if not isinstance(values, dict):
+        return {}
+    allowed_statuses = {
+        "queued", "running", "completed", "partial", "cached",
+        "failed", "skipped", "timed_out", "cancelled",
+    }
+    safe = {}
+    for name in allowed_names:
+        record = values.get(name)
+        if not isinstance(record, dict):
+            continue
+        status = record.get("status")
+        if not isinstance(status, str) or status not in allowed_statuses:
+            continue
+        entry = {"status": status}
+        for field in ("queued_at", "started_at", "finished_at"):
+            stamp = record.get(field)
+            if isinstance(stamp, str):
+                entry[field] = stamp[:48]
+        duration = record.get("duration_seconds")
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 <= duration <= 86400:
+            entry["duration_seconds"] = round(float(duration), 3)
+        reason_code = record.get("reason_code")
+        if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+            entry["reason_code"] = reason_code
+        reason = record.get("reason")
+        if isinstance(reason, str) and reason:
+            entry["reason"] = redact_sensitive_text(reason, max_length=180)
+        safe[name] = entry
+    return safe
+
+
 def _safe_scan_status_reason_entries(items, name_field, include_phase=False):
     """Expose module identifiers and bounded reason codes, never exception payloads."""
     if not isinstance(items, list):
@@ -970,6 +1004,12 @@ def scan_status_route(scan_id):
         ),
         'module_state_details': _safe_scan_status_module_details(
             _decode_scan_status_json_field(info, "module_state_details", dict, {}),
+            _safe_scan_status_module_names(
+                _decode_scan_status_json_field(info, "scheduled_modules", list, [])
+            ),
+        ),
+        'module_execution_records': _safe_scan_status_module_execution_records(
+            _decode_scan_status_json_field(info, "module_execution_records", dict, {}),
             _safe_scan_status_module_names(
                 _decode_scan_status_json_field(info, "scheduled_modules", list, [])
             ),
