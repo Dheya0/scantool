@@ -2634,7 +2634,11 @@ class EthicalSecurityScannerV7:
             "module_execution_records": lifecycle,
             "executed_modules": sorted(
                 name for name, state in states.items()
-                if state in {"completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"}
+                if state in {"completed", "partial", "cached", "failed", "timed_out"}
+            ),
+            "skipped_modules": sorted(
+                name for name, state in states.items()
+                if state in {"skipped", "cancelled"}
             ),
             "not_started_modules": list(unstarted),
             "counts": counts,
@@ -2733,6 +2737,16 @@ class EthicalSecurityScannerV7:
                 "correlation_status": correlation_status,
             })
 
+        # Explain modules that were accepted into the queue but never reached a worker.
+        for module_name, module_state in dict(self._module_states).items():
+            if module_state == "queued":
+                self._record_module_state(
+                    module_name,
+                    "queued",
+                    f"Module {module_name} remained queued when the scan terminated.",
+                    reason_code="scan_terminated_before_module_start",
+                )
+
         coverage_report = None
         try:
             coverage_report = self._build_module_coverage_report()
@@ -2789,10 +2803,15 @@ class EthicalSecurityScannerV7:
                     name for name, value in stage_states.items() if value == "failed"
                 ]
                 termination_reason = "Pipeline stage failure: " + ", ".join(failed_stages)
-            else:
+            elif self._module_failures:
                 reason_code = "module_execution_failure"
                 termination_reason = (
                     f"{len(self._module_failures)} module execution failure(s) were recorded."
+                )
+            else:
+                reason_code = "orchestration_failure"
+                termination_reason = (
+                    "The scan orchestration ended with an error status without a retained exception detail."
                 )
         else:
             coverage_is_complete = bool(
