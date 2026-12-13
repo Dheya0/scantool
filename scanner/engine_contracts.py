@@ -20,8 +20,22 @@ PIPELINE_STAGES = (
 )
 
 _PIPELINE_STATUSES = {
-    "pending", "running", "completed", "partial", "failed", "skipped",
+    "pending", "running", "completed", "partial", "failed", "skipped", "cancelled",
 }
+_STAGE_TERMINAL_STATUSES = {"completed", "partial", "failed", "skipped", "cancelled"}
+_STAGE_SUCCESS_STATUSES = {"completed", "partial"}
+_STAGE_DEPENDENCIES = {
+    "discovery": (),
+    "application_graph": ("discovery",),
+    "detection": ("application_graph",),
+    "correlation": ("discovery", "application_graph", "detection"),
+    "verification": ("correlation",),
+}
+
+
+class PipelineTransitionError(ValueError):
+    """Raised when a pipeline stage attempts an invalid or out-of-order transition."""
+
 _MODULE_STATUSES = {
     "completed", "partial", "failed", "skipped", "timed_out",
 }
@@ -37,6 +51,17 @@ def initialize_pipeline(results: dict) -> dict:
         raise TypeError("Scan results must be a dictionary.")
     current = results.get("pipeline")
     if isinstance(current, dict) and current.get("version") == 1:
+        stages = current.setdefault("stages", {})
+        for name in PIPELINE_STAGES:
+            stage = stages.setdefault(name, {})
+            stage.setdefault("status", "pending")
+            stage.setdefault("started_at", None)
+            stage.setdefault("completed_at", None)
+            stage.setdefault("summary", {})
+        current.setdefault("flow", list(PIPELINE_STAGES))
+        current.setdefault("claims", {})
+        current["claims"].setdefault("active_verification_performed", False)
+        current["claims"].setdefault("evidence_integrity_validation_performed", False)
         return current
 
     stages = {
@@ -62,13 +87,34 @@ def initialize_pipeline(results: dict) -> dict:
     return pipeline
 
 
+def _recompute_pipeline_status(pipeline: dict) -> str:
+    statuses = [
+        str(pipeline.get("stages", {}).get(name, {}).get("status") or "pending")
+        for name in PIPELINE_STAGES
+    ]
+    if "failed" in statuses:
+        aggregate = "failed"
+    elif "cancelled" in statuses:
+        aggregate = "cancelled"
+    elif "running" in statuses:
+        aggregate = "running"
+    elif all(value == "completed" for value in statuses):
+        aggregate = "completed"
+    elif any(value in {"partial", "skipped"} for value in statuses):
+        aggregate = "partial"
+    else:
+        aggregate = "pending"
+    pipeline["status"] = aggregate
+    return aggregate
+
+
 def record_pipeline_stage(
     results: dict,
     stage: str,
     status: str,
     summary: dict | None = None,
 ) -> dict:
-    """Record a bounded stage transition and recompute the pipeline status."""
+    """Record a monotonic stage transition and enforce its dependency graph."""
     if stage not in PIPELINE_STAGES:
         raise ValueError(f"Unknown pipeline stage: {stage}")
     normalized_status = str(status or "").strip().lower()
@@ -77,38 +123,100 @@ def record_pipeline_stage(
 
     pipeline = initialize_pipeline(results)
     stage_data = pipeline["stages"][stage]
-    previous_status = stage_data.get("status", "pending")
+    previous_status = str(stage_data.get("status") or "pending")
 
-    # Terminal stages cannot silently be moved backwards to running.
-    if previous_status in {"completed", "partial", "failed", "skipped"} and normalized_status == "running":
+    if previous_status in _STAGE_TERMINAL_STATUSES:
+        if normalized_status != previous_status:
+            raise PipelineTransitionError(
+                f"Stage {stage} is terminal ({previous_status}) and cannot transition to {normalized_status}."
+            )
+        if summary is not None:
+            stage_data["summary"] = summary if isinstance(summary, dict) else {
+                "detail": str(summary)[:240]
+            }
+        _recompute_pipeline_status(pipeline)
         return pipeline
 
-    if normalized_status == "running" and not stage_data.get("started_at"):
-        stage_data["started_at"] = _timestamp()
-    if normalized_status in {"completed", "partial", "failed", "skipped"}:
+    if normalized_status in {"running", "completed", "partial"}:
+        dependencies = _STAGE_DEPENDENCIES.get(stage, ())
+        unsatisfied = [
+            dependency for dependency in dependencies
+            if pipeline["stages"][dependency].get("status") not in _STAGE_SUCCESS_STATUSES
+        ]
+        if unsatisfied:
+            raise PipelineTransitionError(
+                f"Stage {stage} cannot become {normalized_status}; dependencies are not complete: "
+                + ", ".join(unsatisfied)
+            )
+
+    now = _timestamp()
+    if normalized_status == "running":
         if not stage_data.get("started_at"):
-            stage_data["started_at"] = _timestamp()
-        stage_data["completed_at"] = _timestamp()
+            stage_data["started_at"] = now
+    elif normalized_status in _STAGE_TERMINAL_STATUSES:
+        if normalized_status != "skipped" and not stage_data.get("started_at"):
+            stage_data["started_at"] = now
+        stage_data["completed_at"] = now
 
     stage_data["status"] = normalized_status
     if summary is not None:
         stage_data["summary"] = summary if isinstance(summary, dict) else {
             "detail": str(summary)[:240]
         }
-
-    statuses = [item.get("status", "pending") for item in pipeline["stages"].values()]
-    if "failed" in statuses:
-        pipeline["status"] = "failed"
-    elif any(value in {"partial", "skipped"} for value in statuses):
-        pipeline["status"] = "partial"
-    elif all(value == "completed" for value in statuses):
-        pipeline["status"] = "completed"
-    elif "running" in statuses:
-        pipeline["status"] = "running"
-    else:
-        pipeline["status"] = "pending"
+    _recompute_pipeline_status(pipeline)
     return pipeline
 
+
+def finalize_pipeline(
+    results: dict,
+    outcome: str,
+    reason_code: str = "",
+    reason: str = "",
+) -> dict:
+    """Close every pending/running stage so no finalized report advertises live work."""
+    normalized = str(outcome or "").strip().lower()
+    if normalized not in {"completed", "partial", "failed", "cancelled"}:
+        raise ValueError(f"Invalid terminal pipeline outcome: {outcome}")
+
+    pipeline = initialize_pipeline(results)
+    stages = pipeline["stages"]
+    has_incomplete_stage = any(
+        stages[name].get("status") in {"pending", "running"}
+        for name in PIPELINE_STAGES
+    )
+    if normalized == "completed" and has_incomplete_stage:
+        normalized = "partial"
+
+    for name in PIPELINE_STAGES:
+        stage_data = stages[name]
+        current = str(stage_data.get("status") or "pending")
+        if current not in {"pending", "running"}:
+            continue
+        if current == "running":
+            terminal_stage_status = {
+                "completed": "partial",
+                "partial": "partial",
+                "failed": "failed",
+                "cancelled": "cancelled",
+            }[normalized]
+        else:
+            terminal_stage_status = "skipped"
+        summary = stage_data.get("summary")
+        summary = dict(summary) if isinstance(summary, dict) else {}
+        if reason_code:
+            summary.setdefault("termination_reason_code", str(reason_code)[:96])
+        if reason:
+            summary.setdefault("termination_reason", str(reason)[:240])
+        record_pipeline_stage(results, name, terminal_stage_status, summary)
+
+    pipeline["terminal_outcome"] = normalized
+    pipeline["finalized_at"] = _timestamp()
+    if reason_code:
+        pipeline["termination_reason_code"] = str(reason_code)[:96]
+    if reason:
+        pipeline["termination_reason"] = str(reason)[:240]
+    _recompute_pipeline_status(pipeline)
+    return pipeline
 
 def normalize_module_outcome(outcome: Any) -> dict:
     """Normalize current and legacy module return shapes to one stable contract.
