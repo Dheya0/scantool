@@ -186,6 +186,17 @@ def verify_finding_evidence(finding: dict) -> dict:
 
     record_valid = bool(name and severity and isinstance(finding.get("evidence", {}), dict))
     evidence_supported = assessment.get("strength") in {"strong", "moderate"}
+    # Distinct engine names alone are not independent proof. Require multiple
+    # retained observations and machine-checkable supporting evidence as well.
+    independent_observations = max(
+        len(source_modules),
+        max(0, int(assessment.get("observation_count", 0) or 0)),
+    )
+    cross_engine_corroborated = (
+        len(source_modules) >= 2
+        and int(assessment.get("observation_count", 0) or 0) >= 2
+        and evidence_supported
+    )
     verification_status = (
         "invalid_record" if not record_valid
         else "evidence_supported" if evidence_supported
@@ -201,5 +212,14 @@ def verify_finding_evidence(finding: dict) -> dict:
         "missing_signals": list(assessment.get("missing") or [])[:8],
         "observation_count": max(0, int(assessment.get("observation_count", 0) or 0)),
         "source_modules": source_modules,
-        "cross_engine_corroborated": len(source_modules) >= 2,
+        "source_engine_count": len(source_modules),
+        "independent_observation_count": independent_observations,
+        "cross_engine_corroborated": cross_engine_corroborated,
+        "corroboration_status": (
+            "independent_multi_engine"
+            if cross_engine_corroborated
+            else "unverified_multi_source_claim"
+            if len(source_modules) >= 2
+            else "single_engine"
+        ),
     }
