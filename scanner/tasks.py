@@ -475,6 +475,26 @@ def run_scan_job(scan_id: str):
             final_status = scan.status if scan else "error"
 
         _update_critical_route_audit(app, scan_id, options, final_status)
+
+        if getattr(scanner_instance, "_force_worker_exit", False):
+            # The terminal report has been committed by scanner_instance.start().
+            # RQ's Linux worker executes jobs in an isolated workhorse process;
+            # terminate that process so Python threads which ignored cancellation
+            # cannot continue issuing requests after the scan is finalized.
+            logger.critical(
+                "Terminating unresponsive RQ workhorse for scan %s after durable finalization.",
+                scan_id,
+            )
+            if heartbeat_stop is not None:
+                heartbeat_stop.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=2.0)
+            try:
+                connection.delete(payload_key(scan_id))
+            except Exception:
+                logger.exception("Unable to remove encrypted options before hard worker exit for %s.", scan_id)
+            os._exit(70)
+
         return {"scan_id": scan_id, "status": final_status}
 
     except Exception as exc:
