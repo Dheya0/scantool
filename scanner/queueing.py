@@ -236,8 +236,42 @@ def reconcile_scan_state(scan) -> bool:
         # Never invent a worker failure when Redis or RQ cannot be inspected.
         return False
 
-    if job_status in {"queued", "started", "deferred", "scheduled"}:
+    if job_status in {"queued", "deferred", "scheduled"}:
         return False
+
+    heartbeat_expired = False
+    if job_status == "started":
+        # RQ can retain a started job after a worker process dies. Reconcile it
+        # only when a previously published heartbeat proves the worker is stale.
+        try:
+            connection = _redis()
+            worker_state = connection.hgetall(f"scan:{scan.id}") or {}
+            heartbeat_value = worker_state.get("heartbeat_at_epoch")
+            try:
+                heartbeat_epoch = float(heartbeat_value)
+            except (TypeError, ValueError):
+                heartbeat_epoch = 0.0
+
+            if heartbeat_epoch <= 0:
+                return False  # Legacy jobs without heartbeat telemetry remain unknown.
+            try:
+                interval = float(
+                    worker_state.get("heartbeat_interval_seconds")
+                    or os.getenv("SCAN_WORKER_HEARTBEAT_INTERVAL_SECONDS", "15")
+                )
+            except (TypeError, ValueError):
+                interval = 15.0
+            try:
+                grace = float(os.getenv("SCAN_WORKER_HEARTBEAT_GRACE_SECONDS", "180"))
+            except (TypeError, ValueError):
+                grace = 180.0
+            stale_after = min(max(grace, max(30.0, interval * 3.0)), 3600.0)
+            heartbeat_expired = (time.time() - heartbeat_epoch) > stale_after
+        except Exception:
+            # An unreadable heartbeat is not evidence that the worker stopped.
+            return False
+        if not heartbeat_expired:
+            return False
 
     if job_status == "finished":
         # RQ keeps the return value after the worker exits. A finished job is
@@ -303,7 +337,14 @@ def reconcile_scan_state(scan) -> bool:
         # genuinely inconsistent; continue to the fail-closed recovery path.
 
     scan.status = "error"
-    recovery_reason = "No active RQ worker job exists for this scan."
+    recovery_reason_code = (
+        "worker_heartbeat_expired" if heartbeat_expired else "worker_job_missing_or_terminal"
+    )
+    recovery_reason = (
+        "The worker heartbeat expired while the durable RQ job remained started."
+        if heartbeat_expired
+        else "No active RQ worker job exists for this scan."
+    )
     try:
         results = json.loads(scan.results or "{}")
         if not isinstance(results, dict):
@@ -319,7 +360,14 @@ def reconcile_scan_state(scan) -> bool:
     if not isinstance(stats, dict):
         stats = {}
     stats["status"] = "error"
+    stats["terminal_outcome"] = "failed"
+    stats["recovery_reason_code"] = recovery_reason_code
     stats["recovery_reason"] = recovery_reason
+    stats["termination"] = {
+        "reason_code": recovery_reason_code,
+        "reason": recovery_reason,
+        "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
     results["scan_stats"] = stats
     scan.results = json.dumps(results, ensure_ascii=False)
     try:
@@ -332,11 +380,13 @@ def reconcile_scan_state(scan) -> bool:
         connection = _redis()
         connection.hset(f"scan:{scan.id}", mapping={
             "status": "error",
-            "phase": "Worker Job Missing",
+            "phase": "Worker Heartbeat Expired" if heartbeat_expired else "Worker Job Missing",
+            "recovery_reason_code": recovery_reason_code,
+            "finished_at_epoch": time.time(),
         })
         connection.rpush(
             f"scan_log:{scan.id}",
-            "[RECOVERY] The durable worker job is missing or no longer active."
+            f"[RECOVERY] {recovery_reason}"
         )
         connection.ltrim(f"scan_log:{scan.id}", -200, -1)
         # The worker is no longer active and no retry is scheduled; remove the
