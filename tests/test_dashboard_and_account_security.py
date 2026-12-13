@@ -177,7 +177,7 @@ def test_scan_progress_page_reconciles_finished_worker_before_rendering():
 
     assert "reconcile_scan_state(scan)" in route
     assert "db.session.refresh(scan)" in route
-    assert route.index("reconcile_scan_state(scan)") < route.index("if scan.status in ['completed', 'error', 'aborted']")
+    assert route.index("reconcile_scan_state(scan)") < route.index("if scan.status in ['completed', 'partial', 'error', 'aborted']")
 
 
 def test_dashboard_recent_scan_history_is_tenant_scoped_and_bounded():
