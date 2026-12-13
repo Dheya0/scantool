@@ -23,6 +23,7 @@ from .finding_quality import (
 )
 from .finding_intelligence import (
     build_finding_identity, build_evidence_reference, build_response_reference,
+    rebuild_finding_collections,
 )
 from .scan_context import ScanContext
 from .engine_contracts import (
@@ -3310,6 +3311,10 @@ class EthicalSecurityScannerV7:
                             "source_modules": f.get("source_modules", []),
                             "detection_origin": f.get("detection_origin"),
                             "origin_stage": f.get("origin_stage"),
+                            "finding_state": f.get("finding_state", "candidate"),
+                            "finding_state_detail": f.get("finding_state_detail", ""),
+                            "verification_status": f.get("verification_status"),
+                            "corroboration_confidence_adjustment": f.get("corroboration_confidence_adjustment", {}),
                             "observation_origins": f.get("observation_origins", []),
                             "aliases": f.get("aliases", []),
                             "priority_score": f.get("priority_score"),
@@ -3568,11 +3573,50 @@ class EthicalSecurityScannerV7:
             verification = verify_finding_evidence(finding)
             finding["verification"] = verification
             state = verification.get("verification_status", "invalid_record")
+            finding["verification_status"] = state
             counts[state] = counts.get(state, 0) + 1
             corroborated = verification.get("cross_engine_corroborated") is True
             if corroborated:
                 counts["cross_engine_corroborated"] += 1
             sources = finding.get("source_modules", [])
+            try:
+                baseline_confidence = float(
+                    finding.get(
+                        "confidence_before_corroboration",
+                        finding.get("confidence", DEFAULT_CONFIDENCE),
+                    )
+                )
+            except (TypeError, ValueError, OverflowError):
+                baseline_confidence = DEFAULT_CONFIDENCE
+            if not math.isfinite(baseline_confidence) or not 0.0 <= baseline_confidence <= 1.0:
+                baseline_confidence = DEFAULT_CONFIDENCE
+            finding["confidence_before_corroboration"] = round(baseline_confidence, 2)
+            independent_source_count = len(
+                verification.get("corroboration_basis", {}).get("source_modules_with_proof", [])
+                if isinstance(verification.get("corroboration_basis"), dict) else []
+            )
+            confidence_bonus = (
+                min(0.08, 0.04 * max(0, independent_source_count - 1))
+                if corroborated else 0.0
+            )
+            confidence_cap = verification.get(
+                "confidence_cap",
+                (finding.get("evidence_assessment") or {}).get("confidence_cap", 0.45),
+            )
+            try:
+                confidence_cap = min(1.0, max(0.0, float(confidence_cap)))
+            except (TypeError, ValueError, OverflowError):
+                confidence_cap = 0.45
+            finding["confidence"] = round(
+                min(confidence_cap, baseline_confidence + confidence_bonus), 2
+            )
+            finding["corroboration_confidence_adjustment"] = {
+                "base_confidence": round(baseline_confidence, 2),
+                "bonus": round(confidence_bonus, 2),
+                "independent_source_count": independent_source_count,
+                "applied": bool(corroborated and confidence_bonus > 0),
+                "reason": verification.get("corroboration_reason", "not_corroborated"),
+            }
             source_count = len(set(
                 str(item) for item in sources if isinstance(item, str) and item
             )) if isinstance(sources, list) else 0
@@ -3581,12 +3625,32 @@ class EthicalSecurityScannerV7:
                 else "unverified_multi_source_claim" if source_count >= 2
                 else "single_engine"
             )
+            finding["corroboration_reason"] = verification.get(
+                "corroboration_reason", "not_corroborated"
+            )
             correlation = finding.get("correlation", {})
             if isinstance(correlation, dict):
                 correlation["cross_engine_corroborated"] = corroborated
                 correlation["corroboration_status"] = finding[
                     "multi_source_corroboration_status"
                 ]
+
+        finding_summary = rebuild_finding_collections(self.results)
+        for finding in findings:
+            if not isinstance(finding, dict):
+                continue
+            # Confidence changes affect prioritisation; keep the score consistent.
+            severity = self._normalize_severity(finding.get("severity"))
+            weight = {"Info": 10, "Low": 30, "Medium": 55, "High": 80, "Critical": 100}[severity]
+            finding["priority_score"] = round(
+                weight * (0.5 + 0.5 * float(finding.get("confidence", DEFAULT_CONFIDENCE)))
+            )
+            finding["priority_band"] = (
+                "critical" if finding["priority_score"] >= 85
+                else "high" if finding["priority_score"] >= 65
+                else "medium" if finding["priority_score"] >= 40
+                else "low"
+            )
 
         pipeline = initialize_pipeline(self.results)
         claims = pipeline.setdefault("claims", {})
@@ -3622,6 +3686,7 @@ class EthicalSecurityScannerV7:
             ),
             "verification_mode": "offline_evidence_integrity",
             "active_verification_performed": False,
+            "finding_intelligence": finding_summary,
         }
 
     def add_vulnerability(
@@ -3913,6 +3978,7 @@ class EthicalSecurityScannerV7:
                     else origin_stage
                 )
                 existing["last_observed_at"] = observed_at
+                rebuild_finding_collections(self.results)
                 return
 
             detected_at = datetime.now(timezone.utc).isoformat()
@@ -3993,6 +4059,7 @@ class EthicalSecurityScannerV7:
                 }] if source_value else []),
             })
             self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
+            rebuild_finding_collections(self.results)
 
             if redis_client:
                 try:
