@@ -253,6 +253,12 @@ def build_adaptive_test_plan(
                 "due": prior_due,
                 "observation_count": max(0, min(1000000, int(task_memory.get("observation_count", 0) or 0))),
                 "last_tested_at": str(task_memory.get("last_tested_at") or "")[:40] or None,
+                "input_fingerprint": str(task_memory.get("input_fingerprint") or "")[:64],
+                "tested_point_fingerprints": [
+                    str(value)[:64]
+                    for value in (task_memory.get("tested_point_fingerprints", []) or [])[:500]
+                    if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                ],
             },
             "deferred_reason": "recent_clean_assessment_same_fingerprint" if defer_known_clean else None,
             "reasons": list(dict.fromkeys(str(item)[:180] for item in reasons if item))[:_MAX_REASONS],
