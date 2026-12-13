@@ -1716,7 +1716,7 @@ _EXPORT_STATS_FIELDS = (
     "max_network_operations", "urls_discovered", "urls_crawled",
     "modules_selected", "modules_started", "modules_completed",
     "modules_failed", "modules_skipped", "coverage_percent",
-    "resource_budget_exhausted",
+    "resource_budget_exhausted", "terminal_outcome", "module_failure_count",
 )
 
 
@@ -1893,6 +1893,7 @@ def _safe_export_pipeline(pipeline):
     safe = {
         "version": 1,
         "status": pipeline.get("status") if isinstance(pipeline.get("status"), str) and pipeline.get("status") in allowed_statuses else "unknown",
+        "terminal_outcome": pipeline.get("terminal_outcome") if pipeline.get("terminal_outcome") in {"completed", "partial", "failed", "cancelled"} else "unknown",
         "flow": [name for name in pipeline.get("flow", []) if name in stage_names]
         if isinstance(pipeline.get("flow", []), list) else list(stage_names),
         "stages": {},
@@ -1904,6 +1905,7 @@ def _safe_export_pipeline(pipeline):
         "corroborated_by_multiple_engines", "evidence_supported",
         "manual_review_required", "invalid_record", "cross_engine_corroborated",
         "active_verification_performed", "verification_mode", "graph_fingerprint",
+        "reason_code", "reason",
     }
     stages = pipeline.get("stages", {})
     if isinstance(stages, dict):
@@ -1928,6 +1930,16 @@ def _safe_export_pipeline(pipeline):
                         safe_summary[key] = value
                     elif isinstance(value, str) and key in {"verification_mode", "graph_fingerprint"}:
                         safe_summary[key] = value[:96]
+                    elif isinstance(value, str) and key == "reason_code" and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                        safe_summary[key] = value
+                    elif isinstance(value, str) and key == "reason":
+                        safe_summary[key] = redact_sensitive_text(value, max_length=200)
+                    elif key == "prerequisites" and isinstance(value, dict):
+                        safe_summary[key] = {
+                            stage_name: stage_status
+                            for stage_name, stage_status in value.items()
+                            if stage_name in stage_names and stage_status in allowed_statuses
+                        }
                 stage["summary"] = safe_summary
             safe["stages"][name] = stage
     claims = pipeline.get("claims", {})
@@ -1952,7 +1964,10 @@ def _safe_export_coverage(coverage):
         value = coverage.get(field)
         if isinstance(value, str) and value in {"complete", "partial", "unknown"}:
             safe[field] = value
-    for field in ("selected_modules", "scheduled_modules", "auto_enabled_modules", "passive_observers", "unstarted_modules"):
+    for field in (
+        "selected_modules", "scheduled_modules", "auto_enabled_modules",
+        "passive_observers", "executed_modules", "skipped_modules", "unstarted_modules",
+    ):
         values = _safe_export_module_names(coverage.get(field), limit=300)
         if values:
             safe[field] = values
@@ -1997,7 +2012,10 @@ def _safe_export_coverage(coverage):
             if (
                 isinstance(name, str)
                 and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name)
-                and isinstance(state, str) and state in {"completed", "partial", "cached", "skipped", "failed", "timed_out"}
+                and isinstance(state, str) and state in {
+                    "queued", "running", "completed", "partial", "cached",
+                    "skipped", "failed", "timed_out", "cancelled", "unstarted",
+                }
             ):
                 safe_states[name] = state
         if safe_states:
@@ -2022,10 +2040,13 @@ def _safe_export_coverage(coverage):
             if not isinstance(gap, dict):
                 continue
             entry = {}
-            for field in ("category", "reason"):
+            for field in ("category", "reason", "reason_code"):
                 value = gap.get(field)
                 if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
                     entry[field] = value
+            detail = gap.get("detail")
+            if isinstance(detail, str) and detail:
+                entry["detail"] = redact_sensitive_text(detail, max_length=180)
             name = gap.get("name")
             if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name):
                 entry["name"] = name
@@ -2055,6 +2076,20 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
             if value is not None:
                 safe_stats[key] = value
     safe_stats["status"] = status
+    termination = raw_stats.get("termination", {})
+    if isinstance(termination, dict):
+        safe_termination = {}
+        reason_code = termination.get("reason_code")
+        if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+            safe_termination["reason_code"] = reason_code
+        reason = termination.get("reason")
+        if isinstance(reason, str) and reason:
+            safe_termination["reason"] = redact_sensitive_text(reason, max_length=240)
+        recorded_at = termination.get("recorded_at")
+        if isinstance(recorded_at, str):
+            safe_termination["recorded_at"] = recorded_at[:48]
+        if safe_termination:
+            safe_stats["termination"] = safe_termination
 
     created_at = getattr(scan, "created_at", None)
     if hasattr(created_at, "isoformat"):
