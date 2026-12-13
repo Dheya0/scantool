@@ -2856,12 +2856,11 @@ class EthicalSecurityScannerV7:
             source_count = len(set(
                 str(item) for item in sources if isinstance(item, str) and item
             )) if isinstance(sources, list) else 0
-            verification = finding.get("verification", {})
-            verification = verification if isinstance(verification, dict) else {}
-            if verification.get("cross_engine_corroborated") is True:
+            if source_count >= 2:
                 multi_engine += 1
-            elif source_count >= 2:
-                finding["multi_source_unverified"] = True
+                finding["multi_source_corroboration_status"] = "pending_evidence_verification"
+            else:
+                finding["multi_source_corroboration_status"] = "single_engine"
             if endpoint_key:
                 linked += 1
             elif not source_asset:
@@ -2877,7 +2876,8 @@ class EthicalSecurityScannerV7:
             "linked_to_source_assets": source_linked,
             "linked_to_original_requests": request_linked,
             "unmapped_findings": unmapped,
-            "corroborated_by_multiple_engines": multi_engine,
+            "multi_engine_source_candidates": multi_engine,
+            "corroborated_by_multiple_engines": 0,
             "graph_fingerprint": graph_fingerprint,
         }
 
@@ -2899,14 +2899,52 @@ class EthicalSecurityScannerV7:
             finding["verification"] = verification
             state = verification.get("verification_status", "invalid_record")
             counts[state] = counts.get(state, 0) + 1
-            if verification.get("cross_engine_corroborated"):
+            corroborated = verification.get("cross_engine_corroborated") is True
+            if corroborated:
                 counts["cross_engine_corroborated"] += 1
+            sources = finding.get("source_modules", [])
+            source_count = len(set(
+                str(item) for item in sources if isinstance(item, str) and item
+            )) if isinstance(sources, list) else 0
+            finding["multi_source_corroboration_status"] = (
+                "independent_multi_engine" if corroborated
+                else "unverified_multi_source_claim" if source_count >= 2
+                else "single_engine"
+            )
+            correlation = finding.get("correlation", {})
+            if isinstance(correlation, dict):
+                correlation["cross_engine_corroborated"] = corroborated
+                correlation["corroboration_status"] = finding[
+                    "multi_source_corroboration_status"
+                ]
+
+        # Correlation is executed immediately before verification. Update its
+        # summary only after the evidence gate has decided what is corroborated.
+        pipeline = self.results.get("pipeline", {})
+        stages = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
+        correlation_stage = stages.get("correlation", {}) if isinstance(stages, dict) else {}
+        correlation_summary = correlation_stage.get("summary", {}) if isinstance(correlation_stage, dict) else {}
+        if isinstance(correlation_summary, dict):
+            source_candidates = max(
+                0, int(correlation_summary.get("multi_engine_source_candidates", 0) or 0)
+            )
+            correlation_summary["corroborated_by_multiple_engines"] = counts[
+                "cross_engine_corroborated"
+            ]
+            correlation_summary["multi_source_without_independent_proof"] = max(
+                0, source_candidates - counts["cross_engine_corroborated"]
+            )
 
         return {
             "findings_considered": sum(
                 1 for item in findings if isinstance(item, dict)
             ),
             **counts,
+            "multi_source_without_independent_proof": sum(
+                1 for item in findings
+                if isinstance(item, dict)
+                and item.get("multi_source_corroboration_status") == "unverified_multi_source_claim"
+            ),
             "verification_mode": "offline_evidence_integrity",
             "active_verification_performed": False,
         }
