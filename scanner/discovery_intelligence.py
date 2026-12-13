@@ -294,13 +294,21 @@ def record_javascript_analysis(context, analysis: dict):
                 context.set_shared_data("page_script_relationships", records)
     endpoints = analysis.get("endpoints", [])
     if isinstance(endpoints, list):
-        target_set = context.get_shared_data("js_endpoints")
+        getter = getattr(context, "get_shared_data", None)
+        setter = getattr(context, "set_shared_data", None)
+        shared = getattr(context, "shared_data", None)
+        target_set = getter("js_endpoints") if callable(getter) else (
+            shared.get("js_endpoints") if isinstance(shared, dict) else None
+        )
         if target_set is None:
             target_set = set()
         for item in endpoints[:MAX_JS_ENDPOINTS]:
             if isinstance(item, dict) and item.get("url"):
                 target_set.add(item["url"])
-        context.set_shared_data("js_endpoints", target_set)
+        if callable(setter):
+            setter("js_endpoints", target_set)
+        elif isinstance(shared, dict):
+            shared["js_endpoints"] = target_set
 
 
 def javascript_analysis_known(context, script_url: str) -> bool:
