@@ -241,3 +241,99 @@ def test_rq_status_inspection_distinguishes_missing_from_unavailable(monkeypatch
 
     monkeypatch.setattr(queueing, "get_scan_queue", unavailable)
     assert queueing.get_scan_job_status("unknown-scan") == "unavailable"
+
+
+def test_started_job_with_expired_worker_heartbeat_is_reconciled(monkeypatch, tmp_path):
+    import json
+    import time
+    import uuid
+
+    import scanner
+    from scanner.models import Scan, User
+
+    scan_id = str(uuid.uuid4())
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///" + str(tmp_path / "stale-heartbeat.sqlite"))
+    monkeypatch.setenv("SCANNER_ROLE", "worker")
+    monkeypatch.setenv("SCAN_WORKER_HEARTBEAT_GRACE_SECONDS", "30")
+    monkeypatch.setattr(scanner, "redis_client", None)
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {
+                "heartbeat_at_epoch": str(time.time() - 600),
+                "heartbeat_interval_seconds": "15",
+            }
+            self.updates = {}
+            self.logs = []
+
+        def hgetall(self, key):
+            assert key == f"scan:{scan_id}"
+            return dict(self.values)
+
+        def hset(self, key, mapping=None, **kwargs):
+            assert key == f"scan:{scan_id}"
+            self.updates.update(mapping or kwargs)
+
+        def rpush(self, _key, message):
+            self.logs.append(message)
+
+        def ltrim(self, *_args):
+            return None
+
+        def delete(self, _key):
+            return 1
+
+    fake_redis = FakeRedis()
+    app = scanner.create_app()
+    report = {
+        "scan_id": scan_id,
+        "target": "https://authorized.example.test/",
+        "vulnerabilities": [{"name": "Preserved partial finding", "severity": "Low"}],
+        "risk_score": 1,
+        "scan_stats": {"status": "running", "requests_made": 8},
+    }
+
+    with app.app_context():
+        owner = User(
+            username=f"stale-heartbeat-{scan_id[:8]}",
+            email=f"stale-heartbeat-{scan_id[:8]}@example.test",
+            password_hash="not-used",
+        )
+        scanner.db.session.add(owner)
+        scanner.db.session.flush()
+        scan = Scan(
+            id=scan_id,
+            target_url="https://authorized.example.test/",
+            user_id=owner.id,
+            status="running",
+            results=json.dumps(report),
+        )
+        scanner.db.session.add(scan)
+        scanner.db.session.commit()
+
+        class StartedJob:
+            def get_status(self, refresh=True):
+                assert refresh is True
+                return "started"
+
+        class StartedQueue:
+            def fetch_job(self, requested_id):
+                assert requested_id == scan_id
+                return StartedJob()
+
+        monkeypatch.setattr(queueing, "get_scan_queue", lambda: StartedQueue())
+        monkeypatch.setattr(queueing, "_redis", lambda: fake_redis)
+
+        assert queueing.reconcile_scan_state(scan) is True
+        assert scan.status == "error"
+        saved = json.loads(scan.results)
+        assert saved["scan_stats"]["terminal_outcome"] == "failed"
+        assert saved["scan_stats"]["recovery_reason_code"] == "worker_heartbeat_expired"
+        assert saved["vulnerabilities"][0]["name"] == "Preserved partial finding"
+        assert fake_redis.updates["phase"] == "Worker Heartbeat Expired"
+        assert fake_redis.logs
+
+        scanner.db.session.delete(scan)
+        scanner.db.session.delete(owner)
+        scanner.db.session.commit()
