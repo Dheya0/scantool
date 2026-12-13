@@ -2073,9 +2073,8 @@ def _safe_export_coverage(coverage):
             reason_code = record.get("reason_code")
             if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
                 item["reason_code"] = reason_code
-            reason = record.get("reason")
-            if isinstance(reason, str) and reason:
-                item["reason"] = redact_sensitive_text(reason, max_length=180)
+            # Free-form execution reasons remain in the encrypted report; do
+            # not expose them in a portable export because they may contain paths.
             safe_lifecycle[name] = item
         if safe_lifecycle:
             safe["module_execution_records"] = safe_lifecycle
@@ -2104,9 +2103,8 @@ def _safe_export_coverage(coverage):
                 value = gap.get(field)
                 if isinstance(value, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
                     entry[field] = value
-            detail = gap.get("detail")
-            if isinstance(detail, str) and detail:
-                entry["detail"] = redact_sensitive_text(detail, max_length=180)
+            # Free-form module details may contain private endpoint paths or
+            # filesystem locations. Keep only stable reason codes in exports.
             name = gap.get("name")
             if isinstance(name, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", name):
                 entry["name"] = name
@@ -2142,9 +2140,7 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
         reason_code = termination.get("reason_code")
         if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
             safe_termination["reason_code"] = reason_code
-        reason = termination.get("reason")
-        if isinstance(reason, str) and reason:
-            safe_termination["reason"] = redact_sensitive_text(reason, max_length=240)
+        # Export a stable reason code, not free-form exception text or target paths.
         recorded_at = termination.get("recorded_at")
         if isinstance(recorded_at, str):
             safe_termination["recorded_at"] = recorded_at[:48]
