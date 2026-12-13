@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -133,6 +134,49 @@ def _redact_worker_error(message: str) -> str:
     return redact_sensitive_text(message, max_length=500)
 
 
+def _start_worker_heartbeat(connection, scan_id: str):
+    """Publish a lightweight liveness heartbeat while a scan worker is executing."""
+    try:
+        interval = min(max(float(os.getenv("SCAN_WORKER_HEARTBEAT_INTERVAL_SECONDS", "15")), 2.0), 60.0)
+    except (TypeError, ValueError):
+        interval = 15.0
+
+    stop_event = threading.Event()
+    started_at = time.time()
+    try:
+        connection.hsetnx(f"scan:{scan_id}", "worker_started_at_epoch", started_at)
+        connection.hset(f"scan:{scan_id}", mapping={
+            "heartbeat_at_epoch": started_at,
+            "heartbeat_sequence": 0,
+            "worker_pid": os.getpid(),
+            "heartbeat_interval_seconds": interval,
+        })
+    except Exception:
+        logger.warning("Unable to publish initial worker heartbeat for scan %s.", scan_id, exc_info=True)
+
+    def pulse():
+        sequence = 0
+        while not stop_event.wait(interval):
+            sequence += 1
+            try:
+                connection.hset(f"scan:{scan_id}", mapping={
+                    "heartbeat_at_epoch": time.time(),
+                    "heartbeat_sequence": sequence,
+                    "worker_pid": os.getpid(),
+                })
+            except Exception:
+                # A transient telemetry failure must not crash or replay target execution.
+                logger.warning("Worker heartbeat update failed for scan %s.", scan_id, exc_info=True)
+
+    thread = threading.Thread(
+        target=pulse,
+        name=f"scan-heartbeat-{str(scan_id)[:8]}",
+        daemon=True,
+    )
+    thread.start()
+    return stop_event, thread
+
+
 def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, status: str) -> bool:
     """Update the parent consent record with a bounded, evidence-free completion summary."""
     if app is None:
@@ -142,7 +186,7 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
     route_asset_key = str(options.get("critical_route_asset_key") or "")
 
     terminal_status = str(status or "").casefold()
-    if terminal_status not in {"completed", "error", "aborted"}:
+    if terminal_status not in {"completed", "partial", "error", "aborted"}:
         return False
 
     import scanner
@@ -267,6 +311,12 @@ def _set_scan_error(app, scan_id: str, message: str):
                 if not isinstance(stats, dict):
                     stats = {}
                 stats["status"] = "error"
+                stats["terminal_outcome"] = "failed"
+                stats["termination"] = {
+                    "reason_code": "worker_execution_error",
+                    "reason": safe_message[:300],
+                    "recorded_at": datetime.now(timezone.utc).isoformat(),
+                }
                 stats["worker_error"] = safe_message
                 results["scan_stats"] = stats
 
@@ -313,6 +363,8 @@ def run_scan_job(scan_id: str):
     connection = None
     scanner_instance = None
     resource_monitor = None
+    heartbeat_stop = None
+    heartbeat_thread = None
     scan_started = False
     preserve_encrypted_payload = False
     options = {}
@@ -384,6 +436,7 @@ def run_scan_job(scan_id: str):
 
         # From this point onward the scanner may emit target traffic. A failure
         # is terminal for this job and must never replay the scan automatically.
+        heartbeat_stop, heartbeat_thread = _start_worker_heartbeat(connection, scan_id)
         scan_started = True
         scanner_instance.start()
 
@@ -413,6 +466,10 @@ def run_scan_job(scan_id: str):
         raise
 
     finally:
+        if heartbeat_stop is not None:
+            heartbeat_stop.set()
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=2.0)
         if resource_monitor is not None:
             try:
                 resource_monitor.stop()
