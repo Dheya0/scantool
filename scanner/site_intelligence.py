@@ -2097,6 +2097,7 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
             "target_fingerprint": str(item.target_fingerprint or "")[:64],
             "evidence_fingerprint": str(item.evidence_fingerprint or "")[:64],
             "input_fingerprint": str(metadata.get("input_fingerprint") or "")[:64],
+            "behavior_fingerprint": str(metadata.get("behavior_fingerprint") or "")[:64],
             "tested_point_fingerprints": [
                 str(value)[:64]
                 for value in (
@@ -2474,6 +2475,7 @@ def persist_site_intelligence(
                     if value
                 ],
                 "input_fingerprint": str(entry.get("input_fingerprint") or "")[:64],
+                "behavior_fingerprint": str(entry.get("behavior_fingerprint") or "")[:64],
                 "tested_point_fingerprints": [
                     str(value)[:64]
                     for value in (
