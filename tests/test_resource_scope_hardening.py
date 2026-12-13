@@ -143,6 +143,8 @@ def test_shared_forms_remove_values_and_sensitive_body_template_fields():
                 "email": "private@example.test",
                 "displayName": "Example",
                 "website_url": "https://outside.invalid/track?access_token=private",
+                "redirectTarget": "https://outside.invalid/return?token=private",
+                "callback": "https://app.example.test/callback?session=private-session",
             },
         },
     }])
@@ -155,6 +157,8 @@ def test_shared_forms_remove_values_and_sensitive_body_template_fields():
     assert "email" not in form["body_template"]["profile"]
     assert form["body_template"]["profile"]["displayName"] == "Example"
     assert "website_url" not in form["body_template"]["profile"]
+    assert "redirectTarget" not in form["body_template"]["profile"]
+    assert form["body_template"]["profile"]["callback"] == "https://app.example.test/callback"
 
 
 def test_http_response_reader_rejects_oversized_declared_content_length_without_reading():

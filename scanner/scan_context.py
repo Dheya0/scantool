@@ -125,7 +125,15 @@ class _ScopedFormList(list):
                     normalized = "".join(char for char in str(key).casefold() if char.isalnum())
                     if normalized in sensitive or normalized.endswith(("token", "secret", "password", "apikey")):
                         continue
-                    if normalized in {"url", "href", "endpoint", "redirecturl", "callbackurl"} or normalized.endswith(("_url", "_uri")):
+                    looks_like_url = (
+                        isinstance(child, str)
+                        and child.strip().startswith(("http://", "https://", "//"))
+                    )
+                    is_url_field = (
+                        normalized in {"url", "uri", "href", "endpoint", "redirecturl", "callbackurl"}
+                        or normalized.endswith(("_url", "_uri"))
+                    )
+                    if looks_like_url or is_url_field:
                         safe_url = (
                             self._context.normalize_discovery_url(child)
                             if isinstance(child, str) else None
