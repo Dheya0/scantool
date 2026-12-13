@@ -29,6 +29,7 @@
         form: 5, workflow: 5, static_asset: 5, api_operation: 5, rpc_method: 5, rpc_field: 5,
         technology: 6, protocol: 6, api_contract: 6, identity_provider: 6,
         api_type: 6, api_field: 6, rpc_type: 6, message_channel: 6,
+        auth_session_context: 6, authentication_point: 5,
         finding: 7
     };
     const colors = {
@@ -39,7 +40,9 @@
         rpc_method: "#a78bfa", rpc_field: "#a78bfa",
         technology: "#40c98b", protocol: "#40c98b", api_contract: "#40c98b",
         identity_provider: "#54c4a4", api_type: "#54c4a4", api_field: "#54c4a4",
-        rpc_type: "#54c4a4", message_channel: "#54c4a4", finding: "#f08a68"
+        rpc_type: "#54c4a4", message_channel: "#54c4a4",
+        auth_session_context: "#54c4a4", authentication_point: "#e6a23c",
+        finding: "#f08a68"
     };
     const svgNS = "http://www.w3.org/2000/svg";
     const width = 1800;
@@ -134,7 +137,8 @@
             route: "مسارات", api_endpoint: "واجهات API", static_asset: "أصول ثابتة",
             form: "نماذج", technology: "تقنيات", protocol: "بروتوكولات",
             workflow: "مسارات عمل", api_operation: "عمليات API", api_field: "حقول API",
-            rpc_endpoint: "نقاط RPC", rpc_method: "طرق RPC", finding: "نتائج"
+            rpc_endpoint: "نقاط RPC", rpc_method: "طرق RPC", finding: "نتائج",
+            auth_session_context: "سياقات الجلسات", authentication_point: "نقاط المصادقة"
         };
         layers.forEach((layer, index) => {
             if (layer.length <= maxNodesPerLayer) {
