@@ -1195,26 +1195,87 @@ class EthicalSecurityScannerV7:
             except Exception:
                 self.logger.exception("Unable to update Redis error counter.")
 
-    def _record_module_state(self, name: str, state: str, detail: str = ""):
-        terminal = {"completed", "partial", "cached", "failed", "skipped", "timed_out"}
+    def _record_module_state(
+        self, name: str, state: str, detail: str = "", reason_code: str | None = None
+    ):
+        """Persist a monotonic module lifecycle record for audit and recovery."""
+        terminal = {
+            "completed", "partial", "cached", "failed", "skipped", "timed_out", "cancelled"
+        }
+        normalized_state = str(state or "").strip().lower()
+        if normalized_state not in terminal | {"queued", "running"}:
+            normalized_state = "failed"
+            reason_code = reason_code or "invalid_module_state"
+
+        now = datetime.now(timezone.utc).isoformat()
+        safe_detail = redact_sensitive_text(detail, max_length=300) if detail else ""
         with self._module_lock:
-            self._module_states[name] = state
+            states = getattr(self, "_module_states", None)
+            if states is None:
+                self._module_states = {}
+                states = self._module_states
+            previous = states.get(name)
+            if previous in terminal and normalized_state != previous:
+                self.logger.warning(
+                    "Ignoring illegal module state transition for %s: %s -> %s.",
+                    name, previous, normalized_state,
+                )
+                return previous
+
+            records = getattr(self, "_module_execution_records", None)
+            if records is None:
+                self._module_execution_records = {}
+                records = self._module_execution_records
+            record = records.setdefault(name, {
+                "module": str(name)[:96],
+                "status": "pending",
+                "queued_at": None,
+                "started_at": None,
+                "finished_at": None,
+            })
+            if normalized_state == "queued" and not record.get("queued_at"):
+                record["queued_at"] = now
+            elif normalized_state == "running":
+                record["started_at"] = record.get("started_at") or now
+            elif normalized_state in terminal:
+                record["finished_at"] = record.get("finished_at") or now
+                started_at = record.get("started_at")
+                if started_at:
+                    try:
+                        started = datetime.fromisoformat(started_at)
+                        finished = datetime.fromisoformat(now)
+                        record["duration_seconds"] = max(
+                            0.0, round((finished - started).total_seconds(), 3)
+                        )
+                    except (TypeError, ValueError):
+                        record["duration_seconds"] = None
+
+            record["status"] = normalized_state
+            if reason_code:
+                record["reason_code"] = str(reason_code)[:96]
+            if safe_detail:
+                record["reason"] = safe_detail
+            states[name] = normalized_state
+
             details = getattr(self, "_module_state_details", None)
             if details is None:
                 self._module_state_details = {}
                 details = self._module_state_details
-            if detail:
-                details[name] = redact_sensitive_text(detail, max_length=300)
-            states = dict(self._module_states)
+            if safe_detail:
+                details[name] = safe_detail
+
+            safe_states = dict(states)
             safe_details = dict(details)
+            safe_records = {key: dict(value) for key, value in records.items()}
             total = getattr(self, "_module_total", 0)
-            finished = sum(1 for value in states.values() if value in terminal)
+            finished_count = sum(1 for value in states.values() if value in terminal)
             completed = sum(1 for value in states.values() if value == "completed")
             failed = sum(1 for value in states.values() if value in {"failed", "timed_out"})
             partial = sum(1 for value in states.values() if value == "partial")
             cached = sum(1 for value in states.values() if value == "cached")
             active = sum(1 for value in states.values() if value == "running")
-            progress = min(95, 5 + int(90 * finished / max(total, 1)))
+            queued = sum(1 for value in states.values() if value == "queued")
+            progress = min(95, 5 + int(90 * finished_count / max(total, 1)))
 
         if redis_client:
             try:
@@ -1226,13 +1287,15 @@ class EthicalSecurityScannerV7:
                     "modules_partial": partial,
                     "modules_cached": cached,
                     "modules_active": active,
-                    "module_states": json.dumps(states, ensure_ascii=False),
+                    "modules_queued": queued,
+                    "module_states": json.dumps(safe_states, ensure_ascii=False),
                     "module_state_details": json.dumps(safe_details, ensure_ascii=False),
+                    "module_execution_records": json.dumps(safe_records, ensure_ascii=False),
                 })
-                if detail:
+                if safe_detail:
                     pipe.rpush(
                         f"scan_log:{self.scan_id}",
-                        f"[{datetime.now().strftime('%H:%M:%S')}] {detail}"
+                        f"[{datetime.now().strftime('%H:%M:%S')}] {safe_detail}"
                     )
                     pipe.ltrim(f"scan_log:{self.scan_id}", -200, -1)
                 pipe.execute()
@@ -1242,7 +1305,10 @@ class EthicalSecurityScannerV7:
     def _execute_module(self, module_class, origin_stage: str = "detection"):
         name = module_class.__name__
         if self._check_if_aborted():
-            self._record_module_state(name, "skipped", f"Module {name} skipped after cancellation.")
+            self._record_module_state(
+                name, "skipped", f"Module {name} skipped after cancellation.",
+                reason_code="scan_cancelled_before_module_start",
+            )
             return "skipped"
 
         self._record_module_state(name, "running", f"Module {name} started.")
@@ -1259,10 +1325,16 @@ class EthicalSecurityScannerV7:
                 self._record_module_state(
                     name, state,
                     f"Module {name} {state}" + (f": {detail}" if detail else "."),
+                    reason_code=contract.get("reason_code") or state,
                 )
                 return state
             state = "skipped" if self._check_if_aborted() else "completed"
-            self._record_module_state(name, state, f"Module {name} {state}.")
+            self._record_module_state(
+                name,
+                state,
+                f"Module {name} {state}.",
+                reason_code="scan_cancelled_during_module" if state == "skipped" else "module_completed",
+            )
             return state
         except Exception as exc:
             self._module_failures.append({
@@ -1270,7 +1342,12 @@ class EthicalSecurityScannerV7:
                 "error": redact_sensitive_text(exc, max_length=500),
             })
             self._record_runtime_error(name, exc)
-            self._record_module_state(name, "failed", f"Module {name} failed: {type(exc).__name__}.")
+            self._record_module_state(
+                name,
+                "failed",
+                f"Module {name} failed: {type(exc).__name__}.",
+                reason_code="module_execution_exception",
+            )
             self.logger.error(
                 "Module %s failed (%s): %s",
                 name,
