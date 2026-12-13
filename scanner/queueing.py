@@ -14,7 +14,7 @@ from typing import Any, Dict
 
 from cryptography.fernet import Fernet, InvalidToken
 import redis
-from rq import Queue
+from rq import Queue, Worker
 
 import scanner
 
@@ -224,6 +224,78 @@ def cancel_queued_scan(scan_id: str) -> bool:
     return True
 
 
+
+def _queue_worker_available(queue) -> bool | None:
+    """Return whether a live RQ worker is listening to this queue.
+
+    None means worker state could not be inspected safely. Callers must not
+    declare queued jobs orphaned on an indeterminate worker-health read.
+    """
+    try:
+        workers = Worker.all(queue=queue)
+    except Exception:
+        return None
+
+    try:
+        grace = float(os.getenv("SCAN_WORKER_HEARTBEAT_GRACE_SECONDS", "180"))
+    except (TypeError, ValueError):
+        grace = 180.0
+    grace = min(max(grace, 30.0), 3600.0)
+    now = datetime.now(timezone.utc)
+    uncertain = False
+
+    for worker in workers:
+        try:
+            state = rq_status_value(getattr(worker, "state", ""))
+            if state == "suspended":
+                continue
+            if state not in {"started", "busy", "idle"}:
+                uncertain = True
+                continue
+
+            heartbeat = getattr(worker, "last_heartbeat", None)
+            if not isinstance(heartbeat, datetime):
+                uncertain = True
+                continue
+            if heartbeat.tzinfo is None:
+                heartbeat = heartbeat.replace(tzinfo=timezone.utc)
+            age = (now - heartbeat.astimezone(timezone.utc)).total_seconds()
+            if -60.0 <= age <= grace:
+                return True
+        except Exception:
+            uncertain = True
+
+    if uncertain:
+        return None
+    return False
+
+
+def _queued_job_wait_seconds(job, scan) -> float | None:
+    """Calculate queue wait from the durable RQ timestamp or scan creation time."""
+    enqueued_at = getattr(job, "enqueued_at", None)
+    if not isinstance(enqueued_at, datetime):
+        enqueued_at = getattr(scan, "created_at", None)
+    if not isinstance(enqueued_at, datetime):
+        return None
+    if enqueued_at.tzinfo is None:
+        enqueued_at = enqueued_at.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - enqueued_at.astimezone(timezone.utc)).total_seconds())
+
+
+def _queued_job_has_exceeded_start_grace(queue, job, scan) -> bool:
+    """A queued scan is orphaned only when its wait is old and no worker is live."""
+    try:
+        grace = float(os.getenv("SCAN_QUEUE_START_GRACE_SECONDS", "300"))
+    except (TypeError, ValueError):
+        grace = 300.0
+    grace = min(max(grace, 60.0), 3600.0)
+    wait_seconds = _queued_job_wait_seconds(job, scan)
+    if wait_seconds is None or wait_seconds < grace:
+        return False
+
+    worker_available = _queue_worker_available(queue)
+    return worker_available is False
+
 def reconcile_scan_state(scan) -> bool:
     """Mark a queued/running scan as error if its durable RQ job is no longer active."""
     if scan is None or scan.status not in {"queued", "running"}:
@@ -237,7 +309,15 @@ def reconcile_scan_state(scan) -> bool:
         # Never invent a worker failure when Redis or RQ cannot be inspected.
         return False
 
-    if job_status in {"queued", "deferred", "scheduled"}:
+    queue_worker_unavailable = False
+    if job_status == "queued":
+        queue_worker_unavailable = _queued_job_has_exceeded_start_grace(
+            queue, job, scan
+        )
+        if not queue_worker_unavailable:
+            return False
+    elif job_status in {"deferred", "scheduled"}:
+        # Delayed/retry jobs are expected not to be runnable until their due time.
         return False
 
     heartbeat_expired = False
@@ -345,11 +425,20 @@ def reconcile_scan_state(scan) -> bool:
 
     scan.status = "error"
     recovery_reason_code = (
-        "worker_heartbeat_expired" if heartbeat_expired else "worker_job_missing_or_terminal"
+        "worker_heartbeat_expired"
+        if heartbeat_expired
+        else "worker_unavailable_before_start"
+        if queue_worker_unavailable
+        else "worker_job_missing_or_terminal"
     )
     recovery_reason = (
         "The worker heartbeat expired while the durable RQ job remained started."
         if heartbeat_expired
+        else (
+            f"No live RQ worker was available for queue '{queue.name}' "
+            "after the configured queue-start grace period."
+        )
+        if queue_worker_unavailable
         else "No active RQ worker job exists for this scan."
     )
     try:
@@ -402,7 +491,13 @@ def reconcile_scan_state(scan) -> bool:
         connection = _redis()
         connection.hset(f"scan:{scan.id}", mapping={
             "status": "error",
-            "phase": "Worker Heartbeat Expired" if heartbeat_expired else "Worker Job Missing",
+            "phase": (
+                "Worker Heartbeat Expired"
+                if heartbeat_expired
+                else "Worker Unavailable Before Start"
+                if queue_worker_unavailable
+                else "Worker Job Missing"
+            ),
             "recovery_reason_code": recovery_reason_code,
             "finished_at_epoch": time.time(),
         })
