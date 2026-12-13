@@ -2751,6 +2751,8 @@ class EthicalSecurityScannerV7:
                 )
                 if isinstance(evidence.get(key), str) and evidence.get(key).strip()
             ), "")
+            if not raw_request and finding.get("request_reference"):
+                raw_request = str(finding.get("request_locator") or "")
             safe_request = safe_locator(raw_request)
             request_locator = str((safe_request or {}).get("locator") or "")
             endpoint_candidates = endpoints_by_locator.get(request_locator, [])
@@ -2988,6 +2990,8 @@ class EthicalSecurityScannerV7:
                         "finding_id": legacy_identity["finding_id"],
                         "identity_components": legacy_identity["identity_components"],
                         "asset_locator": legacy_identity["asset_locator"],
+                        "request_locator": legacy_identity["request_locator"],
+                        "source_locator": legacy_identity["source_locator"],
                         "request_reference": legacy_identity["request_reference"],
                         "request_method": legacy_identity["request_method"],
                         "parameter": legacy_identity["parameter"],
@@ -3137,6 +3141,8 @@ class EthicalSecurityScannerV7:
                 "finding_id": finding_id,
                 "identity_components": identity["identity_components"],
                 "asset_locator": identity["asset_locator"],
+                "request_locator": identity["request_locator"],
+                "source_locator": identity["source_locator"],
                 "request_reference": identity["request_reference"],
                 "request_method": identity["request_method"],
                 "parameter": identity["parameter"],
