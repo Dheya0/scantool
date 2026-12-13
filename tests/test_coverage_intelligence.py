@@ -189,3 +189,27 @@ def test_unknown_or_inventory_only_assets_do_not_inflate_coverage_denominator():
     assert report["counts"]["testable_assets"] == 0
     assert report["counts"]["inventory_only_assets"] == 2
     assert report["coverage_percent"] is None
+
+
+
+def test_form_and_input_coverage_respects_inherited_http_method():
+    observations = [{
+        "asset_locator": TARGET,
+        "module": "SQLInjectionModuleV5",
+        "stage": "detection",
+        "method": "POST",
+        "authentication_context": "unauthenticated",
+        "outcome": "response_received",
+        "status_code": 200,
+        "input_names": [{"name": "q", "location": "query"}],
+    }]
+
+    report = build_asset_coverage(_graph(), observations, _module_coverage())
+    by_key = {item["asset_key"]: item for item in report["assets"]}
+
+    # The generic route was reached, but the GET form/input was not exercised
+    # by an unrelated POST request to the same URL.
+    assert by_key["route-key"]["coverage_state"] == "tested"
+    assert by_key["form-key"]["coverage_state"] == "not_tested"
+    assert by_key["field-key"]["coverage_state"] == "not_tested"
+    assert report["status"] == "partial"
