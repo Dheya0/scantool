@@ -1,0 +1,289 @@
+"""P2/P3 regression tests for stable findings and adaptive coverage memory."""
+
+import hashlib
+
+from scanner.adaptive_test_planner import build_adaptive_test_plan
+from scanner.finding_intelligence import (
+    build_evidence_reference,
+    build_finding_identity,
+    canonicalize_locator,
+)
+from scanner.finding_quality import assess_evidence
+from scanner.modules.AdaptiveBehaviorModule import AdaptiveBehaviorModule
+
+
+def _input_fingerprint(points):
+    values = sorted({
+        AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+        for point in points
+    })
+    return hashlib.sha256("|".join(values).encode("utf-8", "replace")).hexdigest()
+
+
+def _point(parameter="q", method="get", path="/search"):
+    return {
+        "url": f"https://target.example.test{path}",
+        "method": method,
+        "param": parameter,
+        "input_location": "query",
+        "body_kind": "none",
+        "context": {},
+    }
+
+
+def _adaptive_task(decision="read_only_candidate", *, memory=None):
+    return {
+        "id": "adaptive-task-0001",
+        "family": "api_input_contract_review",
+        "target_asset_key": "asset-123",
+        "target_fingerprint": "a" * 64,
+        "evidence_fingerprint": "b" * 64,
+        "target_locator": "https://target.example.test/search",
+        "method": "GET",
+        "priority_score": 70,
+        "decision": decision,
+        "execution_performed": False,
+        "candidate_modules": ["AdaptiveBehaviorModule"],
+        "memory": memory or {},
+    }
+
+
+def test_finding_identity_ignores_titles_query_values_and_default_ports():
+    left = build_finding_identity(
+        "Potential SQL Injection",
+        "CWE-089",
+        {
+            "url": "https://user:secret@target.example.test:443/search?q=private-value#result",
+            "method": "GET",
+            "parameter": "q",
+            "input_location": "query",
+        },
+        "SQLInjectionModule",
+    )
+    right = build_finding_identity(
+        "SQLi detected",
+        "89",
+        {
+            "url": "https://target.example.test/search?other=changed",
+            "method": "get",
+            "parameter": "q",
+            "input_location": "query",
+        },
+        "AnotherDetectionEngine",
+    )
+
+    assert left["identity_key"] == right["identity_key"]
+    assert left["finding_id"] == right["finding_id"]
+    assert left["asset_locator"] == "https://target.example.test/search"
+    assert "secret" not in str(left)
+    assert "private-value" not in str(left)
+    assert canonicalize_locator("https://target.example.test/search?a=1") == (
+        "https://target.example.test/search"
+    )
+
+
+def test_finding_identity_keeps_distinct_methods_parameters_and_locations_separate():
+    base = {
+        "url": "https://target.example.test/items?id=1",
+        "parameter": "id",
+        "input_location": "query",
+    }
+    original = build_finding_identity("SQL Injection", "CWE-89", base)
+    post = build_finding_identity(
+        "SQL Injection", "CWE-89", {**base, "method": "POST"}
+    )
+    other_param = build_finding_identity(
+        "SQL Injection", "CWE-89", {**base, "parameter": "item_id"}
+    )
+    body = build_finding_identity(
+        "SQL Injection", "CWE-89", {**base, "input_location": "body"}
+    )
+    other_weakness = build_finding_identity("SQL Injection", "CWE-943", base)
+
+    assert len({
+        original["identity_key"], post["identity_key"],
+        other_param["identity_key"], body["identity_key"],
+        other_weakness["identity_key"],
+    }) == 5
+
+
+def test_unlocated_observations_from_different_engines_are_not_assumed_same_asset():
+    left = build_finding_identity("Unexpected behavior", None, {}, "EngineA")
+    right = build_finding_identity("Unexpected behavior", None, {}, "EngineB")
+    assert left["identity_key"] != right["identity_key"]
+
+
+def test_evidence_reference_contains_a_pointer_not_raw_request_data():
+    reference = build_evidence_reference(
+        "FND-1234567890abcdef12345678",
+        "SQLInjectionModule",
+        "a" * 64,
+        "2026-12-13T10:00:00+00:00",
+    )
+    assert reference["id"].startswith("EVD-")
+    assert reference["fingerprint"] == "a" * 64
+    assert "payload" not in str(reference).lower()
+    assert "request_body" not in str(reference).lower()
+
+
+def test_status_code_and_latency_alone_do_not_upgrade_evidence():
+    assessment = assess_evidence({
+        "url": "https://target.example.test/search",
+        "parameter": "q",
+        "payload_sent": "probe",
+        "status_code": 200,
+        "response_time_ms": 120,
+        "measured_latency": 120,
+    })
+    assert assessment["level"] == "location_only"
+    assert assessment["strength"] == "limited"
+    assert assessment["confidence_cap"] == 0.60
+
+
+def test_equal_baseline_and_probe_are_not_a_differential_result():
+    assessment = assess_evidence({
+        "url": "https://target.example.test/search",
+        "parameter": "q",
+        "payload_sent": "probe",
+        "baseline_status": 200,
+        "probe_status": 200,
+        "baseline_length": 1200,
+        "probe_length": 1200,
+        "baseline_latency": 100,
+        "probe_latency": 101,
+    })
+    assert assessment["level"] == "location_only"
+    assert assessment["confidence_cap"] == 0.60
+
+
+def test_material_baseline_probe_difference_is_differential_evidence():
+    assessment = assess_evidence({
+        "url": "https://target.example.test/search",
+        "parameter": "q",
+        "payload_sent": "probe",
+        "baseline_status": 200,
+        "probe_status": 500,
+    })
+    assert assessment["level"] == "differential_response"
+    assert assessment["strength"] == "strong"
+
+
+def test_task_cannot_be_marked_clean_when_matched_points_exceed_selected_points():
+    fingerprints = [f"{index:064x}" for index in range(25)]
+    task = {
+        "task_id": "t-1",
+        "matched_points": 25,
+        "selected_points": 20,
+        "tested_points": 20,
+        "point_fingerprints": fingerprints,
+        "prior_tested_point_fingerprints": [],
+        "tested_point_fingerprints": fingerprints[:20],
+        "tracking_truncated": False,
+        "outcomes": [],
+    }
+    result = AdaptiveBehaviorModule._finalize_task_execution_ledger({"t-1": task})[0]
+    assert result["result_state"] == "partially_assessed"
+    assert result["coverage_complete"] is False
+
+
+def test_task_becomes_clean_after_prior_and_current_runs_cover_every_point():
+    fingerprints = [f"{index:064x}" for index in range(25)]
+    task = {
+        "task_id": "t-1",
+        "matched_points": 25,
+        "selected_points": 5,
+        "tested_points": 5,
+        "point_fingerprints": fingerprints,
+        "prior_tested_point_fingerprints": fingerprints[:20],
+        "tested_point_fingerprints": fingerprints[20:],
+        "tracking_truncated": False,
+        "input_fingerprint": "c" * 64,
+        "outcomes": [],
+    }
+    result = AdaptiveBehaviorModule._finalize_task_execution_ledger({"t-1": task})[0]
+    assert result["result_state"] == "assessed_no_anomaly"
+    assert result["coverage_complete"] is True
+    assert len(result["tested_point_fingerprints"]) == 25
+    assert result["input_fingerprint"] == "c" * 64
+
+
+def test_partially_assessed_task_skips_clean_points_and_selects_new_inputs():
+    point_a = _point("q")
+    point_b = _point("page")
+    fingerprint_a = AdaptiveBehaviorModule._adaptive_point_fingerprint(point_a)
+    plan = {
+        "status": "ready",
+        "tasks": [_adaptive_task(memory={
+            "same_target_fingerprint": True,
+            "same_evidence_fingerprint": True,
+            "tested_point_fingerprints": [fingerprint_a],
+        })],
+    }
+
+    ordered, metrics = AdaptiveBehaviorModule._prioritize_points_with_plan(
+        [point_a, point_b], plan
+    )
+    by_parameter = {item["param"]: item for item in ordered}
+
+    assert by_parameter["q"].get("_adaptive_test_deferred")
+    assert by_parameter["q"]["_adaptive_test_plan"]["task_ids"] == []
+    assert by_parameter["page"]["_adaptive_test_plan"]["task_ids"] == ["adaptive-task-0001"]
+    assert metrics["previously_tested_points_skipped"] == 1
+
+
+def test_asset_change_invalidates_previous_per_input_test_hashes():
+    point = _point("q")
+    fingerprint = AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+    plan = {
+        "status": "ready",
+        "tasks": [_adaptive_task(memory={
+            "same_target_fingerprint": False,
+            "same_evidence_fingerprint": False,
+            "tested_point_fingerprints": [fingerprint],
+        })],
+    }
+    ordered, _ = AdaptiveBehaviorModule._prioritize_points_with_plan([point], plan)
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["adaptive-task-0001"]
+    assert not ordered[0].get("_adaptive_test_deferred")
+
+
+def test_deferred_clean_task_is_reopened_when_input_set_changes():
+    old_point = _point("old")
+    current_point = _point("new")
+    plan = {
+        "status": "ready",
+        "tasks": [_adaptive_task("deferred_known_clean", memory={
+            "input_fingerprint": _input_fingerprint([old_point]),
+            "same_target_fingerprint": True,
+            "same_evidence_fingerprint": True,
+            "tested_point_fingerprints": [
+                AdaptiveBehaviorModule._adaptive_point_fingerprint(old_point)
+            ],
+        })],
+    }
+
+    ordered, metrics = AdaptiveBehaviorModule._prioritize_points_with_plan(
+        [current_point], plan
+    )
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["adaptive-task-0001"]
+    assert not ordered[0].get("_adaptive_test_deferred")
+    assert metrics["adaptive_plan_revalidated_tasks"] == 1
+
+
+def test_deferred_clean_task_stays_deferred_only_when_input_set_matches():
+    point = _point("q")
+    plan = {
+        "status": "ready",
+        "tasks": [_adaptive_task("deferred_known_clean", memory={
+            "input_fingerprint": _input_fingerprint([point]),
+            "same_target_fingerprint": True,
+            "same_evidence_fingerprint": True,
+            "tested_point_fingerprints": [
+                AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+            ],
+        })],
+    }
+
+    ordered, metrics = AdaptiveBehaviorModule._prioritize_points_with_plan([point], plan)
+    assert ordered[0].get("_adaptive_test_deferred")
+    assert metrics["adaptive_plan_deferred_tasks"] == 1
