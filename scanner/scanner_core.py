@@ -3,6 +3,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 import threading
 import time
 import uuid
@@ -2941,12 +2942,13 @@ class EthicalSecurityScannerV7:
         asset_coverage["application_graph_stage_status"] = graph_stage_status or "not_recorded"
         if graph_stage_status in {"failed", "skipped", "pending", "running"}:
             asset_coverage["status"] = "unavailable"
-        elif graph_stage_status == "partial" and asset_coverage.get("status") == "complete":
+        elif graph_stage_status == "partial" and asset_coverage.get("status") in {"complete", "not_assessed"}:
             asset_coverage["status"] = "partial"
         asset_coverage_completeness = str(asset_coverage.get("status") or "unavailable")
         if asset_coverage_completeness not in {"complete", "not_assessed"}:
             gaps.append({
                 "category": "asset_test_coverage",
+                "name": "AssetCoverage",
                 "reason": "discovered_assets_not_fully_tested",
                 "reason_code": "asset_test_coverage_incomplete",
                 "detail": "Review scan_coverage.asset_coverage.assets for untested assets, input fields, authentication contexts, and module gaps.",
@@ -2999,10 +3001,6 @@ class EthicalSecurityScannerV7:
             "surface_route_gaps": surface_route_gaps,
             "asset_coverage": asset_coverage,
             "asset_coverage_completeness": asset_coverage_completeness,
-            "request_test_observations": [
-                item for item in self.results.get("request_test_observations", [])
-                if isinstance(item, dict)
-            ][:5000],
             "coverage_gaps": gaps,
             "module_execution_completeness": module_execution_completeness,
             "surface_coverage_completeness": surface_coverage_completeness,
