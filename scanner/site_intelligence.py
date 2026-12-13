@@ -2058,6 +2058,16 @@ def load_site_baseline(owner_id: int, target_url: str, options: dict | None = No
             "result_state": str(item.result_state or "")[:32],
             "target_fingerprint": str(item.target_fingerprint or "")[:64],
             "evidence_fingerprint": str(item.evidence_fingerprint or "")[:64],
+            "input_fingerprint": str(metadata.get("input_fingerprint") or "")[:64],
+            "tested_point_fingerprints": [
+                str(value)[:64]
+                for value in (
+                    metadata.get("tested_point_fingerprints", [])
+                    if isinstance(metadata.get("tested_point_fingerprints", []), list)
+                    else []
+                )[:500]
+                if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+            ],
             "observation_count": max(0, int(item.observation_count or 0)),
             "last_tested_at": item.last_seen.isoformat() if item.last_seen else None,
             "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None,
@@ -2412,6 +2422,17 @@ def persist_site_intelligence(
                     if value
                 ],
                 "input_fingerprint": str(entry.get("input_fingerprint") or "")[:64],
+                "tested_point_fingerprints": [
+                    str(value)[:64]
+                    for value in (
+                        entry.get("tested_point_fingerprints", [])
+                        if isinstance(entry.get("tested_point_fingerprints", []), list)
+                        else []
+                    )[:500]
+                    if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                ],
+                "coverage_complete": bool(entry.get("coverage_complete", False)),
+                "tracking_truncated": bool(entry.get("tracking_truncated", False)),
             }
             _upsert_memory(profile.id, scan_id, memory_key, {
                 "memory_type": "adaptive_task",
