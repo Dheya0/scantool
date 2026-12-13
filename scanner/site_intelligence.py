@@ -1847,30 +1847,65 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "confirmed_vulnerability": False,
         })
 
-    # Findings become graph nodes with metadata only; proof strings/payloads are excluded.
+    # Findings use their stable cross-engine ID; source/proof strings stay out of graph labels.
+    finding_node_keys = {}
     for finding in _items(results.get("vulnerabilities", []))[:500]:
         if not isinstance(finding, dict):
             continue
         evidence = finding.get("evidence", {})
         evidence = evidence if isinstance(evidence, dict) else {}
-        safe = safe_url(str(evidence.get("url") or evidence.get("vulnerable_url") or ""))
+        asset_linkage = finding.get("asset_linkage", {})
+        asset_linkage = asset_linkage if isinstance(asset_linkage, dict) else {}
+        raw_locator = (
+            asset_linkage.get("locator")
+            or finding.get("asset_locator")
+            or evidence.get("url")
+            or evidence.get("vulnerable_url")
+            or evidence.get("endpoint_url")
+            or ""
+        )
+        safe = safe_url(str(raw_locator or ""))
         locator = safe["locator"] if safe else origin
         severity = str(finding.get("severity", "Info"))[:20]
         cwe = str(finding.get("cwe") or "")[:20]
         name = str(finding.get("name") or "Finding")[:120]
+        finding_id = str(finding.get("finding_id") or "")[:40]
+        identity_key = str(finding.get("identity_key") or "")[:64]
         confidence = None
         try:
             confidence = round(float(finding.get("confidence")), 3)
         except (TypeError, ValueError):
             pass
-        key = add_node("finding", f"{locator}|{cwe}|{name}", name, {
+        stable_identity = finding_id or f"{locator}|{cwe}|{name}"
+        key = add_node("finding", stable_identity, name, {
+            "finding_id": finding_id or None,
+            "identity_key": identity_key or None,
             "severity": severity,
             "cwe": cwe,
             "confidence": confidence,
             "endpoint_locator": locator,
+            "request_reference": str(finding.get("request_reference") or "")[:40] or None,
+            "request_method": str(finding.get("request_method") or "")[:12] or None,
+            "input_location": str(finding.get("input_location") or "")[:24] or None,
+            "source_modules": sorted({
+                str(value)[:96] for value in (
+                    finding.get("source_modules", [])
+                    if isinstance(finding.get("source_modules", []), list) else []
+                ) if isinstance(value, str) and value.strip()
+            })[:12],
         })
-        endpoint_key = endpoint_nodes.get(locator, site_key)
-        add_edge(endpoint_key, key, "has_finding")
+        finding_node_keys[finding_id] = key if finding_id else key
+
+        linked_endpoint_key = str(asset_linkage.get("asset_key") or "")
+        if linked_endpoint_key not in nodes:
+            linked_endpoint_key = endpoint_nodes.get(locator, site_key)
+        add_edge(linked_endpoint_key, key, "has_finding")
+
+        provenance = finding.get("evidence_provenance", {})
+        provenance = provenance if isinstance(provenance, dict) else {}
+        source_asset_key = str(provenance.get("source_asset_key") or "")
+        if source_asset_key and source_asset_key in nodes:
+            add_edge(source_asset_key, key, "source_supports_finding")
 
     node_list = sorted(nodes.values(), key=lambda item: (item["type"], item["label"].casefold()))
     edge_list = sorted(edges.values(), key=lambda item: (item["type"], item["source"], item["target"]))
@@ -2339,6 +2374,7 @@ def persist_site_intelligence(
         })
 
     finding_nodes_by_identity = {}
+    finding_nodes_by_id = {}
     for node in graph["nodes"]:
         if not isinstance(node, dict) or node.get("type") != "finding":
             continue
@@ -2351,6 +2387,9 @@ def persist_site_intelligence(
             str(node.get("label") or "").casefold(),
         )
         finding_nodes_by_identity[finding_identity] = node
+        finding_id = str(attributes.get("finding_id") or "")
+        if finding_id:
+            finding_nodes_by_id[finding_id] = node
 
     # Persist task-level feedback without request data or submitted input values.
     context_results = results.get("context", {})
@@ -2450,8 +2489,18 @@ def persist_site_intelligence(
             continue
         evidence = finding.get("evidence", {})
         evidence = evidence if isinstance(evidence, dict) else {}
+        asset_linkage = finding.get("asset_linkage", {})
+        asset_linkage = asset_linkage if isinstance(asset_linkage, dict) else {}
+        raw_locator = (
+            asset_linkage.get("locator")
+            or finding.get("asset_locator")
+            or evidence.get("url")
+            or evidence.get("vulnerable_url")
+            or evidence.get("endpoint_url")
+            or ""
+        )
         safe = sanitise_url(
-            str(evidence.get("url") or evidence.get("vulnerable_url") or ""),
+            str(raw_locator or ""),
             target_url,
             identity["scope_hosts"],
             _scope_ports(target_url, options or {}),
@@ -2459,7 +2508,10 @@ def persist_site_intelligence(
         name = str(finding.get("name") or "Finding")[:120]
         cwe = str(finding.get("cwe") or "")[:20]
         locator = safe["locator"] if safe else identity["canonical_origin"] + "/"
-        asset = finding_nodes_by_identity.get((locator, cwe, name.casefold()))
+        finding_id = str(finding.get("finding_id") or "")[:40]
+        asset = finding_nodes_by_id.get(finding_id) if finding_id else None
+        if asset is None:
+            asset = finding_nodes_by_identity.get((locator, cwe, name.casefold()))
         asset_key = asset["key"] if asset else ""
         severity = str(finding.get("severity") or "Info")[:20]
         try:
@@ -2480,7 +2532,11 @@ def persist_site_intelligence(
             and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,95}", value.strip())
         })[:12]
         primary_source = source_modules[0] if source_modules else ""
-        memory_key = _hash(f"finding|{cwe}|{name.casefold()}|{asset_key}")
+        identity_key = str(finding.get("identity_key") or finding_id or "")[:64]
+        memory_key = _hash(
+            f"finding|{identity_key}"
+            if identity_key else f"finding|{cwe}|{name.casefold()}|{asset_key}"
+        )
         evidence_fingerprint = _hash({
             "name": name,
             "cwe": cwe,
@@ -2501,6 +2557,13 @@ def persist_site_intelligence(
             "next_review_at": now + timedelta(days=7 if severity in {"Critical", "High"} else 14),
             "metadata_json": _json({
                 "name": name,
+                "finding_id": finding_id or None,
+                "identity_key": identity_key or None,
+                "request_reference": str(finding.get("request_reference") or "")[:40] or None,
+                "evidence_refs": [
+                    item for item in (finding.get("evidence_refs", []) or [])
+                    if isinstance(item, dict)
+                ][:20],
                 "cwe": cwe,
                 "severity": severity,
                 "confidence": confidence,
