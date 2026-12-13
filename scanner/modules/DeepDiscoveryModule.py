@@ -52,16 +52,25 @@ class DeepDiscoveryModule(ScannerModule):
             self.context.set_shared_data('urls_found', urls)
         return urls
 
+    def _safe_url(self, url: str, base_url: str | None = None):
+        normalizer = getattr(self.context, "normalize_discovery_url", None)
+        if callable(normalizer):
+            return normalizer(url, base_url or self.context.target_url)
+        try:
+            candidate = urljoin(base_url or self.context.target_url, str(url or ""))
+            return candidate if self.context.is_in_scope(candidate) else None
+        except Exception:
+            return None
+
     def _add_url(self, url: str) -> bool:
-        """يضيف رابطاً فقط لو كان داخل النطاق ولم يتجاوز السقف. يعيد True لو أُضيف."""
-        if not url:
-            return False
-        if not self.context.is_in_scope(url):
+        """Add only sanitized, syntactically in-scope discovery candidates."""
+        safe_url = self._safe_url(url)
+        if not safe_url:
             return False
         urls = self._urls_container()
-        if url in urls or len(urls) >= self.MAX_NEW_URLS + 500:
+        if safe_url in urls or len(urls) >= self.MAX_NEW_URLS + 500:
             return False
-        urls.add(url)
+        urls.add(safe_url)
         return True
 
     def _report(self, name: str, description: str, evidence: dict, severity='Info', cwe='CWE-200',
@@ -98,14 +107,13 @@ class DeepDiscoveryModule(ScannerModule):
             if self._add_url(full):
                 added += 1
 
-        if disallowed:
-            self._report(
-                name="robots.txt Reveals Sensitive Paths",
-                description=f"robots.txt discloses {len(disallowed)} disallowed path(s); "
-                            f"{added} added to the scan surface.",
-                evidence={'url': robots_url, 'paths_found': disallowed[:20],
-                          'proof_of_concept': f"{len(disallowed)} Disallow entries parsed."}
-            )
+        safe_paths = []
+        for path in disallowed[:self.MAX_ROBOTS_PATHS]:
+            safe_url = self._safe_url(urljoin(self.context.target_url, path))
+            if safe_url:
+                safe_paths.append(urlparse(safe_url).path)
+        # robots.txt is discovery metadata, not a vulnerability by itself.
+        self.context.set_shared_data("robots_discovered_paths", sorted(set(safe_paths))[:80])
         return sitemaps
 
     # ---------------------------------------------------------- 2) sitemap
@@ -118,17 +126,14 @@ class DeepDiscoveryModule(ScannerModule):
 
         locs = re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', resp.text, re.I)
         added = 0
+        safe_locs = []
         for loc in locs[:200]:
-            if self._add_url(loc):
-                added += 1
-
-        if locs:
-            self._report(
-                name="Sitemap Exposes Site Structure",
-                description=f"sitemap.xml lists {len(locs)} URLs; {added} were added to the crawl surface.",
-                evidence={'url': candidates[0], 'urls_found': locs[:20],
-                          'proof_of_concept': f"{len(locs)} <loc> entries parsed."}
-            )
+            safe_url = self._safe_url(loc)
+            if safe_url:
+                safe_locs.append(safe_url)
+                if self._add_url(safe_url):
+                    added += 1
+        self.context.set_shared_data("sitemap_discovered_urls", sorted(set(safe_locs))[:200])
 
     # ---------------------------------------------------------- 3) تعدين JS
 
@@ -154,8 +159,10 @@ class DeepDiscoveryModule(ScannerModule):
                 if match.endswith(('.css', '.png', '.jpg', '.svg', '.woff', '.woff2', '.ico')):
                     continue
                 if '/api' in match or '/v1' in match or '/v2' in match or 'graphql' in match.lower():
-                    discovered_paths.add(match)
-                    js_endpoints.add(urljoin(self.context.target_url, match))
+                    candidate = self._safe_url(urljoin(self.context.target_url, match))
+                    if candidate:
+                        discovered_paths.add(urlparse(candidate).path)
+                        js_endpoints.add(candidate)
 
             for match in self._GRAPHQL_HINT.findall(body):
                 graphql_hints.add(match[:120])
@@ -175,13 +182,22 @@ class DeepDiscoveryModule(ScannerModule):
             for hint in list(graphql_hints)[:5]:
                 if hint.startswith(('http', '/')):
                     full = hint if hint.startswith('http') else urljoin(self.context.target_url, hint)
-                    if self.context.is_in_scope(full):
-                        js_endpoints.add(full)
+                    safe_full = self._safe_url(full)
+                    if safe_full:
+                        js_endpoints.add(safe_full)
+            safe_hints = []
+            for hint in sorted(graphql_hints)[:20]:
+                if not hint.startswith(("http://", "https://", "/")):
+                    continue
+                full = hint if hint.startswith(("http://", "https://")) else urljoin(self.context.target_url, hint)
+                safe = self._safe_url(full)
+                if safe:
+                    safe_hints.append(safe)
             self._report(
                 name="GraphQL Endpoint Hinted in JavaScript",
                 description=f"JS analysis found {len(graphql_hints)} GraphQL reference(s); "
-                            "added as candidates for the GraphQL security module.",
-                evidence={'hints': sorted(graphql_hints)[:10],
+                            "added safe candidates for the GraphQL security module.",
+                evidence={'hint_count': len(graphql_hints), 'safe_hints': safe_hints[:10],
                           'proof_of_concept': 'GraphQL strings present in shipped JS.'}
             )
 
@@ -199,11 +215,6 @@ class DeepDiscoveryModule(ScannerModule):
             if got_response(resp) and resp.status_code == 200 and resp.text and len(resp.text) > 50:
                 body_low = resp.text[:2000].lower()
                 if 'graphql' in body_low or 'openapi' in body_low or 'swagger' in body_low:
-                    apis.add(full)
-                    self._report(
-                        name=f"Exposed API Document: {path}",
-                        description=f"The path '{path}' returns a live API/document surface (200 with content).",
-                        evidence={'url': full, 'status': resp.status_code,
-                                  'proof_of_concept': f"GET {path} → 200 with API-shaped content."},
-                        severity='Low', cwe='CWE-200'
-                    )
+                    safe_full = self._safe_url(full)
+                    if safe_full:
+                        apis.add(safe_full)

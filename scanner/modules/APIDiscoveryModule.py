@@ -67,6 +67,19 @@ class APIDiscoveryModule(ScannerModule):
         # [مهم] قفل محلي لحماية قوائم البيانات المشتركة أثناء التحديث المتوازي
         self._data_lock = threading.Lock()
 
+    def _safe_discovery_url(self, url: str):
+        normalizer = getattr(self.context, "normalize_discovery_url", None)
+        if callable(normalizer):
+            return normalizer(url)
+        try:
+            candidate = urljoin(self.context.target_url, str(url or ""))
+            checker = getattr(self.context, "is_in_scope", None)
+            if callable(checker):
+                return candidate if checker(candidate) else None
+            return None
+        except Exception:
+            return None
+
     def run(self):
         self.logger.info("Starting concurrent API specification discovery...")
 

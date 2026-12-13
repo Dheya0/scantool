@@ -11,10 +11,11 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import os
+import re
 import socket
 from dataclasses import dataclass
 from typing import Callable, Iterable, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 
 class ScopeViolation(ValueError):
@@ -42,6 +43,38 @@ def _normalise_host(host: str) -> str:
             raise ScopeViolation("Target hostname is not valid IDNA.") from exc
 
 
+_SENSITIVE_QUERY_KEYS = frozenset({
+    "password", "passwd", "pwd", "token", "accesstoken", "refreshtoken",
+    "idtoken", "authtoken", "authorization", "proxyauthorization",
+    "apikey", "accesskey", "privatekey", "secretkey", "sharedsecret", "clientsecret", "secret", "session", "sessionid",
+    "cookie", "csrf", "csrftoken", "xsrf", "signature", "credential",
+    "otp", "totp", "mfa", "email", "phone", "address", "dob", "ssn",
+    "authcode", "verificationcode", "oauthstate", "state", "code", "ticket", "assertion", "samlresponse",
+})
+_SECRET_VALUE_PATTERNS = (
+    re.compile(r"(?i)^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$"),
+    re.compile(r"(?i)^(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})$"),
+    re.compile(r"(?i)^(?:bearer|basic)\s+\S{8,}$"),
+)
+
+
+def _is_sensitive_query_key(name: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", str(name or "").casefold())
+    if normalized in _SENSITIVE_QUERY_KEYS:
+        return True
+    return normalized.endswith((
+        "password", "passwd", "token", "secret", "apikey", "credential",
+        "authorization", "sessionid", "csrftoken", "signature",
+    ))
+
+
+def _looks_like_secret_value(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    return any(pattern.fullmatch(text) for pattern in _SECRET_VALUE_PATTERNS)
+
+
 class NetworkScopePolicy:
     """One policy object shared by HTTP, crawler, browser and raw-socket modules."""
 
@@ -59,10 +92,17 @@ class NetworkScopePolicy:
         parsed = urlsplit(target_url)
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise ScopeViolation("The scan target must be an absolute HTTP or HTTPS URL.")
+        if parsed.username is not None or parsed.password is not None:
+            raise ScopeViolation("The scan target must not contain embedded credentials.")
+
+        try:
+            target_port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        except ValueError as exc:
+            raise ScopeViolation("The scan target contains an invalid port.") from exc
 
         self.target_url = target_url
         self.target_host = _normalise_host(parsed.hostname)
-        self.target_port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        self.target_port = target_port
         self.allowed_hosts = {_normalise_host(host) for host in allowed_hosts if host}
         self.allowed_hosts.add(self.target_host)
         self.scope_ports = {int(port) for port in scope_ports}
@@ -197,6 +237,77 @@ class NetworkScopePolicy:
             raise ScopeViolation("Target URL contains an invalid port.") from exc
 
         return self.resolve_endpoint(hostname, port, scheme=scheme)
+
+    def sanitize_discovery_url(
+        self, url: str, base_url: str | None = None, _depth: int = 0
+    ) -> str | None:
+        """Return a safe, syntactically in-scope URL for sharing with scan engines.
+
+        This is deliberately a no-network gate: DNS and pinned-IP validation still
+        happen at the actual connection boundary. Embedded credentials and
+        credential/PII-bearing query values are never propagated to shared state.
+        """
+        if _depth > 3 or not isinstance(url, str) or not url or len(url) > 4096:
+            return None
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+            return None
+        try:
+            absolute = urljoin(base_url or self.target_url, url.strip())
+            parsed = urlsplit(absolute)
+            scheme = parsed.scheme.lower()
+            if scheme not in {"http", "https"} or not parsed.hostname:
+                return None
+            if parsed.username is not None or parsed.password is not None:
+                return None
+            if "\\" in (parsed.path or ""):
+                return None
+            host = _normalise_host(parsed.hostname)
+            if not self.host_is_allowed(host):
+                return None
+            port = parsed.port or (443 if scheme == "https" else 80)
+            if port not in self.allowed_http_ports:
+                return None
+            path = parsed.path or "/"
+            if self.scope_paths and path not in self.scope_paths:
+                return None
+
+            # Tokens embedded in path segments are not useful discovery metadata.
+            for segment in path.split("/"):
+                if _looks_like_secret_value(unquote(segment)):
+                    return None
+
+            try:
+                query_items = parse_qsl(
+                    parsed.query,
+                    keep_blank_values=True,
+                    strict_parsing=False,
+                    max_num_fields=100,
+                )
+            except ValueError:
+                return None
+            safe_query = []
+            for key, value in query_items:
+                if _is_sensitive_query_key(key) or _looks_like_secret_value(value):
+                    continue
+                nested_value = str(value or "").strip()
+                if (
+                    nested_value.startswith(("http://", "https://", "//"))
+                    or (nested_value.startswith("/") and "?" in nested_value)
+                ):
+                    nested_safe = self.sanitize_discovery_url(
+                        nested_value, absolute, _depth=_depth + 1
+                    )
+                    if not nested_safe:
+                        continue
+                    value = nested_safe
+                safe_query.append((key, value))
+
+            display_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            default_port = 443 if scheme == "https" else 80
+            netloc = display_host if port == default_port else f"{display_host}:{port}"
+            return urlunsplit((scheme, netloc, path, urlencode(safe_query, doseq=True), ""))
+        except (ScopeViolation, TypeError, ValueError, UnicodeError):
+            return None
 
     def is_url_allowed(self, url: str) -> bool:
         try:

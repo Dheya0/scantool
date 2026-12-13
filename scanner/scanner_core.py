@@ -9,7 +9,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 import urllib3
@@ -43,6 +43,11 @@ from .safe_assessment import (
 SCANNER_DIR = os.path.dirname(os.path.abspath(__file__))
 PAYLOADS_FILE = os.path.join(SCANNER_DIR, '..', 'payloads', 'payloads.json')
 SEVERITY_SCORES = {'Critical': 15, 'High': 10, 'Medium': 5, 'Low': 2, 'Info': 0}
+HTTP_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+DEFAULT_HTTP_RESPONSE_MAX_BYTES = 2 * 1024 * 1024
+HTTP_JS_RESPONSE_MAX_BYTES = 1024 * 1024
+HARD_HTTP_RESPONSE_MAX_BYTES = 8 * 1024 * 1024
+HTTP_RESPONSE_CHUNK_BYTES = 64 * 1024
 
 # [V8 — تقدير كمي] قيم CVSS تقريبية مشتقة من درجة الخطورة، تُرفق بكل ثغرة
 # (في RBVM والتقارير) إلى أن يُدمج حاسِب CVSS v3.1 كامل في موجة لاحقة.
@@ -91,11 +96,36 @@ return {1, 0}
 class _ScopedSession(requests.Session):
     """Session that enforces scope and accounts for every followed redirect."""
 
-    def __init__(self, is_in_scope, consume_operation=None, record_blocked=None):
+    def __init__(
+        self, is_in_scope, consume_operation=None, record_blocked=None,
+        redirect_permitted=None, response_buffer=None, request_permitted=None,
+        consume_request=None,
+    ):
         super().__init__()
         self._scope_check = is_in_scope
         self._consume_operation = consume_operation
         self._record_blocked = record_blocked
+        self._redirect_permitted = redirect_permitted
+        self._response_buffer = response_buffer
+        self._request_permitted = request_permitted
+        self._consume_request = consume_request
+        self.max_redirects = 8
+
+    def request(self, method, url, **kwargs):
+        """Low-level sessions never auto-follow; returned bodies are streamed and bounded."""
+        skip_buffer = bool(kwargs.pop("_scoped_skip_buffer", False))
+        internal_request = bool(kwargs.pop("_scoped_internal", False))
+        kwargs["allow_redirects"] = False
+        kwargs["stream"] = True
+        if not internal_request:
+            if self._request_permitted and not self._request_permitted(method, url, kwargs):
+                return None
+            if self._consume_request and not self._consume_request("session_http"):
+                return None
+        response = super().request(method, url, **kwargs)
+        if not skip_buffer and self._response_buffer:
+            return self._response_buffer(response, method)
+        return response
 
     def get_redirect_target(self, resp):
         target = super().get_redirect_target(resp)
@@ -103,6 +133,11 @@ class _ScopedSession(requests.Session):
             return None
         absolute_target = urljoin(resp.url, target)
         if not self._scope_check(absolute_target):
+            if self._record_blocked:
+                self._record_blocked()
+            return None
+        method = str(getattr(getattr(resp, "request", None), "method", "GET") or "GET").upper()
+        if self._redirect_permitted and not self._redirect_permitted(method, absolute_target):
             if self._record_blocked:
                 self._record_blocked()
             return None
@@ -661,6 +696,10 @@ class EthicalSecurityScannerV7:
             self._is_in_scope,
             self.consume_http_redirect,
             self._record_blocked_redirect,
+            self._redirect_request_permitted,
+            self._buffer_http_response,
+            self._safe_request_permitted,
+            self.consume_network_operation,
         )
         session.trust_env = False
         adapter = PinnedScopeHTTPAdapter(
@@ -1795,6 +1834,292 @@ class EthicalSecurityScannerV7:
         )
         return False
 
+    def _redirect_request_permitted(self, method: str, url: str) -> bool:
+        """Reapply active route and assessment policy to redirects from any scoped session."""
+        return self._safe_request_permitted(method, url, {})
+
+    def _response_size_limit(self, response) -> int:
+        """Choose a bounded decoded-body ceiling; operator settings can only lower/raise to hard cap."""
+        requested = self.options.get("max_http_response_bytes", DEFAULT_HTTP_RESPONSE_MAX_BYTES)
+        try:
+            configured = int(requested)
+        except (TypeError, ValueError, OverflowError):
+            configured = DEFAULT_HTTP_RESPONSE_MAX_BYTES
+        limit = max(16 * 1024, min(configured, HARD_HTTP_RESPONSE_MAX_BYTES))
+        headers = getattr(response, "headers", {}) or {}
+        content_type = str(headers.get("Content-Type", headers.get("content-type", ""))).split(";", 1)[0].strip().lower()
+        textual = (
+            content_type.startswith("text/")
+            or content_type in {
+                "application/javascript", "application/x-javascript", "application/json",
+                "application/xml", "application/graphql", "application/yaml",
+            }
+            or content_type.endswith(("+json", "+xml", "+yaml"))
+        )
+        response_url = str(getattr(response, "url", "") or "").lower().split("?", 1)[0]
+        if "javascript" in content_type or response_url.endswith((".js", ".mjs", ".cjs")):
+            limit = min(limit, HTTP_JS_RESPONSE_MAX_BYTES)
+        elif not textual:
+            limit = min(limit, 1024 * 1024)
+        return limit
+
+    def _record_response_size_limit(self, limit: int):
+        with self.vulnerability_lock:
+            stats = self.results.setdefault("scan_stats", {})
+            stats["responses_size_limited"] = stats.get("responses_size_limited", 0) + 1
+            stats["max_http_response_bytes"] = limit
+
+    def _sanitize_response_url_metadata(self, response):
+        """Redact sensitive URL values from responses before modules/reporting can observe them."""
+        sanitizer = getattr(getattr(self, "network_policy", None), "sanitize_discovery_url", None)
+        if not callable(sanitizer) or response is None:
+            return
+        fallback = sanitizer(str(getattr(self, "target_url", "") or "")) or ""
+        response_url = str(getattr(response, "url", "") or "")
+        safe_response_url = sanitizer(response_url) if response_url else None
+        response.url = safe_response_url or fallback
+        request = getattr(response, "request", None)
+        request_url = str(getattr(request, "url", "") or "")
+        safe_request_url = sanitizer(request_url) if request_url else None
+        if request is not None:
+            try:
+                request.url = safe_request_url or safe_response_url or fallback
+            except Exception:
+                pass
+
+    def _buffer_http_response(self, response, method: str = "GET"):
+        """Consume a response incrementally, cap decoded bytes, then expose a buffered Requests response."""
+        if response is None:
+            return None
+        limit = self._response_size_limit(response)
+        headers = getattr(response, "headers", {}) or {}
+        try:
+            declared = int(headers.get("Content-Length", headers.get("content-length", "0")) or "0")
+        except (TypeError, ValueError, OverflowError):
+            declared = 0
+        if declared > limit:
+            try:
+                response.close()
+            except Exception:
+                pass
+            self._record_response_size_limit(limit)
+            return None
+
+        body = bytearray()
+        try:
+            status = int(getattr(response, "status_code", 0) or 0)
+            if str(method).upper() != "HEAD" and status not in {204, 304}:
+                iterator = getattr(response, "iter_content", None)
+                if callable(iterator):
+                    for chunk in iterator(chunk_size=HTTP_RESPONSE_CHUNK_BYTES):
+                        if not chunk:
+                            continue
+                        if len(body) + len(chunk) > limit:
+                            try:
+                                response.close()
+                            except Exception:
+                                pass
+                            self._record_response_size_limit(limit)
+                            return None
+                        body.extend(chunk)
+                else:
+                    raw = getattr(response, "content", None)
+                    if raw is None:
+                        raw = str(getattr(response, "text", "") or "").encode("utf-8", "replace")
+                    raw = bytes(raw)
+                    if len(raw) > limit:
+                        try:
+                            response.close()
+                        except Exception:
+                            pass
+                        self._record_response_size_limit(limit)
+                        return None
+                    body.extend(raw)
+
+            response._content = bytes(body)
+            response._content_consumed = True
+
+            # URLs are consumed by modules and reports; expose sanitized metadata only.
+            self._sanitize_response_url_metadata(response)
+
+            try:
+                response.close()
+            except Exception:
+                pass
+            return response
+        except (requests.RequestException, OSError, ValueError, TypeError) as exc:
+            try:
+                response.close()
+            except Exception:
+                pass
+            self._record_runtime_error("http_response_read", exc)
+            return None
+
+    def _discard_redirect_response(self, response, history, safe_location=None):
+        """Close a redirect without reading its body and redact its Location metadata."""
+        try:
+            response.close()
+        except Exception:
+            pass
+        try:
+            response._content = b""
+            response._content_consumed = True
+            if safe_location:
+                response.headers["Location"] = safe_location
+            else:
+                response.headers.pop("Location", None)
+            response.history = list(history)
+            self._sanitize_response_url_metadata(response)
+        except Exception:
+            pass
+        return response
+
+    @staticmethod
+    def _session_has_credentials_for_url(session, method: str, url: str) -> bool:
+        """Fail closed when session-level auth or cookies would cross an origin boundary."""
+        if getattr(session, "auth", None) is not None:
+            return True
+        headers = getattr(session, "headers", {}) or {}
+        if any(
+            str(key).casefold() in {"authorization", "proxy-authorization", "cookie"}
+            and value
+            for key, value in headers.items()
+        ):
+            return True
+        cookie_jar = getattr(session, "cookies", None)
+        if cookie_jar is None:
+            return False
+        try:
+            prepared = requests.Request(str(method).upper(), url).prepare()
+            cookie_header = requests.cookies.get_cookie_header(cookie_jar, prepared)
+            return bool(cookie_header)
+        except Exception:
+            # If cookie applicability cannot be established, do not forward it.
+            return True
+
+    def _request_with_scoped_redirects(
+        self, session, method: str, url: str, kwargs: dict, *,
+        assessment_read_only: bool = False,
+        assessment_probe_kind: str | None = None,
+        assessment_oast_host: str | None = None,
+        assessment_read_only_explicit: bool = False,
+    ):
+        """Follow redirects manually so redirect bodies are never drained unboundedly."""
+        follow_redirects = bool(kwargs.pop("allow_redirects", True))
+        try:
+            requested_redirects = int(self.options.get("max_http_redirects", 8))
+        except (TypeError, ValueError, OverflowError):
+            requested_redirects = 8
+        max_redirects = min(max(0, requested_redirects), 10)
+        current_method = str(method).upper()
+        current_url = str(url)
+        current_kwargs = dict(kwargs)
+        current_kwargs["stream"] = True
+        history = []
+
+        for hop in range(max_redirects + 1):
+            request_kwargs = dict(current_kwargs)
+            request_kwargs["allow_redirects"] = False
+            if isinstance(session, _ScopedSession):
+                request_kwargs["_scoped_skip_buffer"] = True
+                request_kwargs["_scoped_internal"] = True
+            response = session.request(current_method, current_url, **request_kwargs)
+            if response is None:
+                return None
+
+            status = int(getattr(response, "status_code", 0) or 0)
+            if not follow_redirects or status not in HTTP_REDIRECT_STATUSES:
+                response.history = list(history)
+                return self._buffer_http_response(response, current_method)
+
+            location = str((getattr(response, "headers", {}) or {}).get("Location", "") or "").strip()
+            if not location:
+                response.history = list(history)
+                return self._buffer_http_response(response, current_method)
+
+            response_url = str(getattr(response, "url", "") or current_url)
+            candidate = urljoin(response_url, location)
+            safe_candidate = self.network_policy.sanitize_discovery_url(candidate, response_url)
+
+            if hop >= max_redirects:
+                self._record_blocked_redirect()
+                return self._discard_redirect_response(response, history, safe_candidate)
+
+            # Scope/DNS authorization and route safety are re-evaluated at each hop.
+            old_scheme = urlsplit(current_url).scheme.lower()
+            new_scheme = urlsplit(candidate).scheme.lower()
+            if old_scheme == "https" and new_scheme != "https":
+                self._record_blocked_redirect()
+                return self._discard_redirect_response(response, history, safe_candidate)
+            if not self._is_in_scope(candidate):
+                self._record_blocked_redirect()
+                return self._discard_redirect_response(response, history, safe_candidate)
+
+            next_method = current_method
+            if status in {302, 303} and current_method != "HEAD":
+                next_method = "GET"
+            elif status == 301 and current_method == "POST":
+                next_method = "GET"
+
+            next_kwargs = dict(current_kwargs)
+            if not self._safe_request_permitted(
+                next_method,
+                candidate,
+                next_kwargs,
+                assessment_read_only=assessment_read_only,
+                assessment_probe_kind=assessment_probe_kind,
+                assessment_oast_host=assessment_oast_host,
+                assessment_read_only_explicit=assessment_read_only_explicit,
+            ):
+                return self._discard_redirect_response(response, history, safe_candidate)
+
+            old_parts = urlsplit(current_url)
+            new_parts = urlsplit(candidate)
+            old_origin = (old_parts.scheme.lower(), (old_parts.hostname or "").lower(), old_parts.port)
+            new_origin = (new_parts.scheme.lower(), (new_parts.hostname or "").lower(), new_parts.port)
+            cross_origin = old_origin != new_origin
+            # Never forward credential-bearing auth/cookie/param objects across
+            # origins; do not relay non-safe request bodies to a different host.
+            if cross_origin and (
+                next_method not in {"GET", "HEAD"}
+                or self._session_has_credentials_for_url(session, next_method, candidate)
+            ):
+                self._record_blocked_redirect()
+                return self._discard_redirect_response(response, history, safe_candidate)
+            if not self.consume_http_redirect():
+                return self._discard_redirect_response(response, history, safe_candidate)
+
+            if cross_origin:
+                headers = dict(next_kwargs.get("headers") or {})
+                for key in list(headers):
+                    if str(key).casefold() in {"authorization", "proxy-authorization", "cookie", "host"}:
+                        headers.pop(key, None)
+                if headers:
+                    next_kwargs["headers"] = headers
+                else:
+                    next_kwargs.pop("headers", None)
+                for key in ("auth", "cookies", "params"):
+                    next_kwargs.pop(key, None)
+
+            if next_method != current_method:
+                for key in ("data", "json", "files"):
+                    next_kwargs.pop(key, None)
+                headers = dict(next_kwargs.get("headers") or {})
+                for key in list(headers):
+                    if str(key).casefold() in {"content-length", "content-type", "transfer-encoding"}:
+                        headers.pop(key, None)
+                if headers:
+                    next_kwargs["headers"] = headers
+                else:
+                    next_kwargs.pop("headers", None)
+
+            history.append(self._discard_redirect_response(response, history, safe_candidate))
+            current_url = candidate
+            current_method = next_method
+            current_kwargs = next_kwargs
+
+        return None
+
     def make_scoped_session_request(self, session: requests.Session, method: str,
                                     url: str, **kwargs) -> Optional[requests.Response]:
         """Run an isolated-auth request through scan accounting and the pinned adapter."""
@@ -1823,9 +2148,15 @@ class EthicalSecurityScannerV7:
                 self.logger.exception("Unable to update Redis request counter.")
         try:
             kwargs['timeout'] = self._bounded_http_timeout(kwargs.get('timeout'))
-            kwargs.setdefault('allow_redirects', False)
-            response = session.request(method.upper(), url, **kwargs)
-            self._observe_response(response)
+            response = self._request_with_scoped_redirects(
+                session, method, url, kwargs,
+                assessment_read_only=assessment_read_only,
+                assessment_probe_kind=assessment_probe_kind,
+                assessment_oast_host=assessment_oast_host,
+                assessment_read_only_explicit=assessment_read_only_explicit,
+            )
+            if response is not None:
+                self._observe_response(response)
             return response
         except ScopeViolation as exc:
             with self.vulnerability_lock:
@@ -1882,8 +2213,15 @@ class EthicalSecurityScannerV7:
 
         try:
             timeout = self._bounded_http_timeout(kwargs.pop('timeout', None))
-            response = self.session.request(method.upper(), url, timeout=timeout, **kwargs)
-            if observe_passive:
+            kwargs["timeout"] = timeout
+            response = self._request_with_scoped_redirects(
+                self.session, method, url, kwargs,
+                assessment_read_only=assessment_read_only,
+                assessment_probe_kind=assessment_probe_kind,
+                assessment_oast_host=assessment_oast_host,
+                assessment_read_only_explicit=assessment_read_only_explicit,
+            )
+            if observe_passive and response is not None:
                 self._observe_response(response)
             return response
         except ScopeViolation as exc:
@@ -1894,11 +2232,17 @@ class EthicalSecurityScannerV7:
                     redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
                 except Exception:
                     self.logger.exception("Unable to update Redis blocked-request counter.")
-            self.logger.warning("Blocked out-of-scope request to %s: %s", url, exc)
+            parsed = urlparse(str(url or ""))
+            safe_location = f"{parsed.netloc}{parsed.path or '/'}"
+            self.logger.warning("Blocked out-of-scope request to %s: %s", safe_location, exc)
             return None
         except requests.RequestException as exc:
             self._record_runtime_error("http_request", exc)
-            self.logger.debug("HTTP request failed for %s: %s", url, exc)
+            parsed = urlparse(str(url or ""))
+            self.logger.debug(
+                "HTTP request failed for %s%s: %s",
+                parsed.netloc, parsed.path or "/", type(exc).__name__,
+            )
             return None
 
     def _snapshot_results(self):

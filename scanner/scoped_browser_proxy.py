@@ -24,6 +24,9 @@ class ScopedBrowserProxy:
 
     _MAX_HTTP_BODY = 8 * 1024 * 1024
     _MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024
+    # HTTPS CONNECT payloads are opaque to this non-MITM proxy. Bound the
+    # cumulative tunnel traffic even though response MIME/length cannot be inspected.
+    _MAX_TUNNEL_BYTES = 32 * 1024 * 1024
     _RELAY_BUFFER_LIMIT = 1024 * 1024
 
     def __init__(self, scanner):
@@ -264,6 +267,7 @@ class ScopedBrowserProxy:
                     0.0,
                     float(owner.scanner.remaining_scan_seconds()),
                 )
+                transferred_bytes = 0
 
                 while not (
                     eof[client] and eof[upstream]
@@ -304,6 +308,13 @@ class ScopedBrowserProxy:
                         if not chunk:
                             eof[source] = True
                         else:
+                            transferred_bytes += len(chunk)
+                            if transferred_bytes > owner._MAX_TUNNEL_BYTES:
+                                eof[client] = True
+                                eof[upstream] = True
+                                buffers[client].clear()
+                                buffers[upstream].clear()
+                                break
                             buffers[destination].extend(chunk)
 
                     for destination in ready_write:
