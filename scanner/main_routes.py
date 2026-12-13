@@ -1588,7 +1588,7 @@ def scan_progress_route(scan_id):
     reconcile_scan_state(scan)
     db.session.refresh(scan)
 
-    if scan.status in ['completed', 'error', 'aborted']:
+    if scan.status in ['completed', 'partial', 'error', 'aborted']:
         return redirect(url_for('main.results_route', scan_id=scan_id))
 
     initial_status = scan.status
