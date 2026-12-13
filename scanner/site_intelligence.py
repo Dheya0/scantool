@@ -1884,6 +1884,12 @@ def build_application_graph(target_url: str, options: dict, results: dict):
             "severity": severity,
             "cwe": cwe,
             "confidence": confidence,
+            "detection_origin": str(finding.get("detection_origin") or "detection_engine")[:48],
+            "origin_stage": str(finding.get("origin_stage") or "detection")[:32],
+            "observation_origins": [
+                item for item in (finding.get("observation_origins", []) or [])
+                if isinstance(item, dict)
+            ][:20],
             "endpoint_locator": locator,
             "source_locator": str(finding.get("source_locator") or "")[:2048] or None,
             "request_locator": str(finding.get("request_locator") or "")[:2048] or None,
