@@ -86,7 +86,7 @@ def test_distinct_engine_names_without_independent_evidence_are_not_corroboratio
 
     result = verify_finding_evidence(finding)
     assert result["source_engine_count"] == 2
-    assert result["independent_observation_count"] == 1
+    assert result["independent_observation_count"] == 0
     assert result["cross_engine_corroborated"] is False
     assert result["corroboration_status"] == "unverified_multi_source_claim"
 
@@ -117,3 +117,25 @@ def test_cross_engine_corroboration_requires_distinct_supported_observations():
     assert result["independent_observation_count"] == 2
     assert result["cross_engine_corroborated"] is True
     assert result["corroboration_status"] == "independent_multi_engine"
+
+
+
+def test_empty_secondary_observation_does_not_count_as_independent_proof():
+    finding = {
+        "name": "Reflected input",
+        "severity": "High",
+        "evidence": {
+            "url": "https://app.example.test/search",
+            "parameter": "q",
+            "payload_sent": "probe",
+            "response_marker": "marker",
+            "reflected": True,
+            "corroborating_observations": [{}],
+        },
+        "source_modules": ["EngineA", "EngineB"],
+    }
+
+    result = verify_finding_evidence(finding)
+    assert result["evidence_strength"] == "strong"
+    assert result["independent_observation_count"] == 1
+    assert result["cross_engine_corroborated"] is False
