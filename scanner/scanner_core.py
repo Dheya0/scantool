@@ -2672,25 +2672,65 @@ class EthicalSecurityScannerV7:
             self.logger.exception("Unable to clear transient browser replay data during finalization.")
 
         self._finalize_passive()
-        try:
-            record_pipeline_stage(self.results, "correlation", "running")
-            correlation_summary = self._correlate_findings_with_application_graph()
-            record_pipeline_stage(self.results, "correlation", "completed", correlation_summary)
-        except Exception as correlation_error:
-            self.logger.exception("Finding correlation stage failed.")
-            record_pipeline_stage(self.results, "correlation", "partial", {
-                "error_type": type(correlation_error).__name__,
+
+        pipeline = initialize_pipeline(self.results)
+        stage_ledger = pipeline.get("stages", {})
+        required_correlation_stages = ("discovery", "application_graph", "detection")
+        correlation_prerequisites = {
+            name: str(stage_ledger.get(name, {}).get("status") or "pending")
+            for name in required_correlation_stages
+        }
+        correlation_ready = all(
+            value in {"completed", "partial"}
+            for value in correlation_prerequisites.values()
+        )
+
+        if correlation_ready:
+            try:
+                record_pipeline_stage(self.results, "correlation", "running", {
+                    "prerequisites": correlation_prerequisites,
+                })
+                correlation_summary = self._correlate_findings_with_application_graph()
+                record_pipeline_stage(
+                    self.results, "correlation", "completed", correlation_summary
+                )
+            except Exception as correlation_error:
+                self.logger.exception("Finding correlation stage failed.")
+                record_pipeline_stage(self.results, "correlation", "partial", {
+                    "error_type": type(correlation_error).__name__,
+                    "reason_code": "correlation_execution_error",
+                })
+        else:
+            record_pipeline_stage(self.results, "correlation", "skipped", {
+                "reason_code": "upstream_stage_incomplete",
+                "reason": "Correlation was not run because discovery, application graph, and detection were not all completed or partial.",
+                "prerequisites": correlation_prerequisites,
             })
 
-        try:
-            record_pipeline_stage(self.results, "verification", "running")
-            verification_summary = self._verify_findings()
-            record_pipeline_stage(self.results, "verification", "completed", verification_summary)
-        except Exception as verification_error:
-            self.logger.exception("Finding evidence verification stage failed.")
-            record_pipeline_stage(self.results, "verification", "partial", {
-                "error_type": type(verification_error).__name__,
-                "active_verification_performed": False,
+        correlation_status = str(
+            initialize_pipeline(self.results)["stages"]["correlation"].get("status") or "pending"
+        )
+        if correlation_status in {"completed", "partial"}:
+            try:
+                record_pipeline_stage(self.results, "verification", "running", {
+                    "correlation_status": correlation_status,
+                })
+                verification_summary = self._verify_findings()
+                record_pipeline_stage(
+                    self.results, "verification", "completed", verification_summary
+                )
+            except Exception as verification_error:
+                self.logger.exception("Finding evidence verification stage failed.")
+                record_pipeline_stage(self.results, "verification", "partial", {
+                    "error_type": type(verification_error).__name__,
+                    "reason_code": "evidence_integrity_validation_error",
+                    "active_verification_performed": False,
+                })
+        else:
+            record_pipeline_stage(self.results, "verification", "skipped", {
+                "reason_code": "correlation_not_completed",
+                "reason": "Evidence integrity validation was not run because correlation did not complete.",
+                "correlation_status": correlation_status,
             })
 
         try:
