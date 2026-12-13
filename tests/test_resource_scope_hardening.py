@@ -376,8 +376,12 @@ def test_scoped_redirects_reject_https_downgrade():
     assert blocked == [True]
 
 
-def test_sync_crawler_blocks_out_of_scope_redirects():
-    from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
+def test_sync_crawler_blocks_out_of_scope_redirects(monkeypatch):
+    import importlib
+    crawler_module = importlib.import_module("scanner.modules.UniversalCrawlerModule")
+    UniversalCrawlerModule = crawler_module.UniversalCrawlerModule
+    monkeypatch.setattr(crawler_module, "is_stateful_request_target", lambda _url: False)
+    monkeypatch.setattr(crawler_module, "is_critical_route_active_test_allowed", lambda *_args: True)
 
     class FakeContext:
         target_url = "https://app.example.test/"
@@ -411,7 +415,7 @@ def test_sync_crawler_blocks_out_of_scope_redirects():
         if context.is_in_scope(urljoin(current, location)) else None
     )
 
-    assert crawler._fetch_sync("https://app.example.test/start") is None
+    assert crawler._fetch_sync("https://app.example.test/catalog") is None
     assert len(context.calls) == 1
     assert context.calls[0][2]["allow_redirects"] is False
 

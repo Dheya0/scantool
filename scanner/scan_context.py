@@ -199,21 +199,34 @@ class ScanContext:
         if callable(sanitizer):
             return sanitizer(url, base_url or getattr(self._scanner, "target_url", None))
 
-        # Lightweight fallback for isolated legacy fixtures. Production scanners
-        # always have NetworkScopePolicy and therefore take the strict path above.
+        # Lightweight fallback is only for isolated legacy fixtures. Production
+        # scanners always have NetworkScopePolicy and take the strict path above.
         if not isinstance(url, str) or not url or len(url) > 4096:
             return None
+        value = url.strip()
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+            return None
         try:
-            absolute = urljoin(base_url or getattr(self._scanner, "target_url", ""), url.strip())
-            parsed = urlsplit(absolute)
-            if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-                return None
-            if parsed.username is not None or parsed.password is not None:
-                return None
+            target = base_url or getattr(self._scanner, "target_url", "")
             scope_check = getattr(self._scanner, "_is_in_scope", None)
-            if callable(scope_check) and not scope_check(absolute):
+            absolute = urljoin(target, value) if target else value
+            parsed = urlsplit(absolute)
+            if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+                if parsed.username is not None or parsed.password is not None:
+                    return None
+                if callable(scope_check) and not scope_check(absolute):
+                    return None
+                # Without a production policy, accept only query-free fixture URLs.
+                if parsed.query:
+                    return None
+                return urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", "", ""))
+            if parsed.scheme or parsed.netloc:
                 return None
-            return urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", parsed.query, ""))
+            # Unit fixtures without a scanner target historically use opaque URL
+            # tokens and relative form actions; they cannot be used by production scans.
+            if not target and not callable(scope_check):
+                return value
+            return absolute if callable(scope_check) and scope_check(absolute) else None
         except (TypeError, ValueError):
             return None
 

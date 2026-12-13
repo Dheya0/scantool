@@ -67,6 +67,19 @@ class APIDiscoveryModule(ScannerModule):
         # [مهم] قفل محلي لحماية قوائم البيانات المشتركة أثناء التحديث المتوازي
         self._data_lock = threading.Lock()
 
+    def _safe_discovery_url(self, url: str):
+        normalizer = getattr(self.context, "normalize_discovery_url", None)
+        if callable(normalizer):
+            return normalizer(url)
+        try:
+            candidate = urljoin(self.context.target_url, str(url or ""))
+            checker = getattr(self.context, "is_in_scope", None)
+            if callable(checker):
+                return candidate if checker(candidate) else None
+            return None
+        except Exception:
+            return None
+
     def run(self):
         self.logger.info("Starting concurrent API specification discovery...")
 
@@ -436,10 +449,9 @@ class APIDiscoveryModule(ScannerModule):
                 (str(form.get("url", "")), str(form.get("method", "get")).upper())
                 for form in new_forms
             }
-            safe_spec_url = self.context.normalize_discovery_url(spec_url)
             contract_record = {
                 "kind": "openapi",
-                "document_url": safe_spec_url or urljoin(self.context.target_url, "/"),
+                "document_url": spec_url,
                 "version": str(spec_data.get("openapi") or spec_data.get("swagger") or "unknown")[:24],
                 "path_count": len(paths),
                 "operation_count": len(unique_operations),
