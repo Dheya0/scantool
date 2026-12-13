@@ -32,7 +32,7 @@ Evidence is classified by what is present, not by a module's title or confidence
 
 Confidence is capped by evidence strength. Critical and High claims with insufficient evidence remain visible but require review. Severity labels are normalized; duplicate reports can escalate severity, but risk is not double-counted. The report also includes a severity/confidence priority score and a priority band. The CVSS value remains explicitly labeled as a severity-bucket estimate, not an official CVSS calculation.
 
-A multi-engine claim is corroborated only when at least two distinct engines and at least two independently supporting evidence observations exist. Different engine names with one weak or empty observation are shown as multi-source but not independently corroborated.
+A multi-engine claim is corroborated only when at least two distinct engines, at least two independently supporting evidence observations, and distinct evidence-reference fingerprints attributed to those engines exist. Repeated or copied proof samples do not count as independent corroboration. Different engine names with one weak, empty, or duplicated observation are shown as multi-source but not independently corroborated.
 
 ## Asset, request, and evidence references
 
