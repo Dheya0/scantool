@@ -328,7 +328,14 @@ class ScanContext:
         return self._scanner.remaining_scan_seconds()
 
     def create_scoped_session(self) -> requests.Session:
-        return self._scanner.create_scoped_session()
+        session = self._scanner.create_scoped_session()
+        try:
+            session._scanner_auth_context = str(
+                getattr(self._scanner, "_authentication_context_state", "unknown")
+            )[:64]
+        except Exception:
+            pass
+        return session
 
     def make_scoped_session_request(
         self, session: requests.Session, method: str, url: str, **kwargs
