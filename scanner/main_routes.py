@@ -750,8 +750,8 @@ def _safe_scan_status_module_names(values):
 def _safe_scan_status_module_states(values):
     """Only expose known engine lifecycle states and bounded class identifiers."""
     allowed_states = {
-        "running", "completed", "partial", "cached", "failed",
-        "skipped", "timed_out", "unstarted",
+        "queued", "running", "completed", "partial", "cached", "failed",
+        "skipped", "timed_out", "cancelled", "unstarted",
     }
     if not isinstance(values, dict):
         return {}
