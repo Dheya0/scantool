@@ -104,6 +104,7 @@ def build_asset_coverage(
     }
 
     tests_by_locator: dict[str, list[dict]] = defaultdict(list)
+    attempts_by_locator: dict[str, list[dict]] = defaultdict(list)
     discovery_by_locator: dict[str, list[dict]] = defaultdict(list)
     for record in request_observations if isinstance(request_observations, list) else []:
         if not isinstance(record, dict):
@@ -129,7 +130,12 @@ def build_asset_coverage(
             "observed_at": _safe_text(record.get("observed_at"), 40) or None,
         }
         if safe_record["stage"] == "detection":
-            tests_by_locator[locator].append(safe_record)
+            attempts_by_locator[locator].append(safe_record)
+            # A response, including a controlled 4xx/5xx response, proves that
+            # the target received the test request. A local block or transport
+            # failure is recorded as an attempt, never as completed coverage.
+            if safe_record["outcome"] == "response_received" and safe_record["status_code"] is not None:
+                tests_by_locator[locator].append(safe_record)
         else:
             discovery_by_locator[locator].append(safe_record)
 
@@ -206,6 +212,7 @@ def build_asset_coverage(
         )
         observations = list(tests_by_locator.get(endpoint_locator, [])) if endpoint_locator else []
         discovery_observations = list(discovery_by_locator.get(endpoint_locator, [])) if endpoint_locator else []
+        attempted_observations = list(attempts_by_locator.get(endpoint_locator, [])) if endpoint_locator else []
 
         method = _safe_text(attributes.get("method"), 12).upper()
         if method and method not in {"ANY", "UNKNOWN"}:
@@ -327,6 +334,10 @@ def build_asset_coverage(
             })[:8],
             "test_observations": unique_tests[:_MAX_TESTS_PER_ASSET],
             "discovery_request_count": len(discovery_observations),
+            "failed_or_blocked_attempt_count": sum(
+                1 for item in attempted_observations
+                if item["outcome"] != "response_received"
+            ),
             "relevant_module_gaps": module_gaps[:_MAX_MODULE_GAPS] if state != "tested" else [],
         })
 
