@@ -495,7 +495,8 @@ class AdaptiveBehaviorModule(ScannerModule):
                 resumed["decision"] = "read_only_candidate"
                 resumed["revalidation_reason"] = "input_shape_changed_or_unverifiable"
                 resumed_memory = dict(memory)
-                resumed_memory["tested_point_fingerprints"] = []
+                # Structural identity is still valid; retain only prior clean
+                # point hashes so unchanged inputs are not needlessly replayed.
                 resumed_memory["input_fingerprint"] = current_input_fingerprint
                 resumed["memory"] = resumed_memory
                 revalidated_deferred.append(resumed)
@@ -520,10 +521,14 @@ class AdaptiveBehaviorModule(ScannerModule):
                     memory = task.get("memory", {})
                     memory = memory if isinstance(memory, dict) else {}
                     tested_before = memory.get("tested_point_fingerprints", [])
+                    reusable_history = (
+                        memory.get("same_target_fingerprint") is True
+                        and memory.get("same_evidence_fingerprint") is True
+                    )
                     tested_before = set(
                         str(value) for value in tested_before
-                        if isinstance(value, str)
-                    ) if isinstance(tested_before, list) else set()
+                        if isinstance(value, str) and len(value) == 64
+                    ) if isinstance(tested_before, list) and reusable_history else set()
                     if fingerprint not in tested_before:
                         fresh_matches.append(task)
 
