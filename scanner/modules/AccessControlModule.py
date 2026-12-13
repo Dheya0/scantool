@@ -35,7 +35,10 @@ class AccessControlModule(ScannerModule):
         super().__init__(context)
 
         # جلسة المهاجم (نسخة من الجلسة الأساسية للمحرك)
-        self.attacker_session = self._build_session(getattr(self.context, "options", {}).get('cookies'))
+        self.attacker_session = self._build_session(
+            getattr(self.context, "options", {}).get('cookies'),
+            role="attacker",
+        )
         self.victim_session = None
 
         self.suspicious_params = re.compile(r'id|user|profile|account|doc|file|order|ticket|invoice', re.I)
@@ -59,8 +62,16 @@ class AccessControlModule(ScannerModule):
             return list(cookies)
         return []
 
-    def _build_session(self, cookies: list) -> requests.Session:
+    def _build_session(
+        self, cookies: list, role: str = "primary",
+        authentication_state: str | None = None,
+    ) -> requests.Session:
         session = self.context.create_scoped_session()
+        state = authentication_state or (
+            "authentication_configured_unverified" if cookies else "unauthenticated"
+        )
+        safe_role = role if role in {"attacker", "victim", "primary"} else "primary"
+        session._scanner_auth_context = f"{safe_role}:{state}"[:64]
         session.headers.update({'User-Agent': 'EthicalScanner/12.0 (Access Control)'})
         for cookie in self._normalize_cookie_records(cookies):
             if isinstance(cookie, dict):
@@ -80,7 +91,10 @@ class AccessControlModule(ScannerModule):
         # 1. إذا وفر المحرك كوكيز الضحية مسبقاً، استخدمها فوراً
         victim_cookies = getattr(self.context, "options", {}).get('victim_cookies')
         if victim_cookies:
-            self.victim_session = self._build_session(victim_cookies)
+            self.victim_session = self._build_session(
+                victim_cookies, role="victim",
+                authentication_state="authentication_configured_unverified",
+            )
             return True
 
         # 2. إذا لم يوفرها المحرك، قم بتسجيل الدخول هنا (Fallback)
@@ -115,7 +129,10 @@ class AccessControlModule(ScannerModule):
             time.sleep(3)  # انتظار التوجيه واستقرار الكوكيز
 
             new_cookies = driver.get_cookies()
-            self.victim_session = self._build_session(new_cookies)
+            self.victim_session = self._build_session(
+                new_cookies, role="victim",
+                authentication_state="authentication_attempted_unverified",
+            )
             self.logger.info(f"Successfully created victim session for '{v_username}'.")
 
             # (اختياري) يمكنك استعادة كوكيز المهاجم للمتصفح إذا كانت وحدات أخرى ستحتاجه
@@ -277,7 +294,10 @@ class AccessControlModule(ScannerModule):
             self.context.set_shared_data("access_control_comparison_summary", summary)
             return
 
-        self.victim_session = self._build_session(victim_cookies)
+        self.victim_session = self._build_session(
+            victim_cookies, role="victim",
+            authentication_state="authentication_configured_unverified",
+        )
         stateful_tokens = {
             "logout", "signout", "delete", "remove", "destroy", "reset",
             "transfer", "payment", "checkout", "purchase", "unsubscribe",
