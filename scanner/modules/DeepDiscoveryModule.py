@@ -13,9 +13,15 @@
 """
 
 import re
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 from ..base_module import ScannerModule, got_response
+from ..discovery_intelligence import (
+    MAX_JAVASCRIPT_BYTES,
+    analyse_javascript,
+    discover_sitemaps,
+    record_javascript_analysis,
+)
 
 
 class DeepDiscoveryModule(ScannerModule):
@@ -35,8 +41,8 @@ class DeepDiscoveryModule(ScannerModule):
     def run(self):
         self.logger.info("DeepDiscovery: starting deep targeting pass...")
         try:
-            self._process_robots()
-            self._process_sitemap()
+            declared_sitemaps = self._process_robots()
+            self._process_sitemap(declared_sitemaps)
             self._mine_javascript()
             self._probe_high_value_paths()
         except Exception as e:
@@ -90,116 +96,118 @@ class DeepDiscoveryModule(ScannerModule):
             return
 
         disallowed, sitemaps = [], []
-        for line in resp.text.splitlines()[:300]:
+        for line in resp.text.splitlines()[:500]:
             line = line.strip()
-            low = line.lower()
-            if low.startswith('disallow:'):
-                path = line.split(':', 1)[1].strip()
-                if path and path != '/':
+            low = line.casefold()
+            if low.startswith("disallow:"):
+                path = line.split(":", 1)[1].strip()
+                if path and path != "/":
                     disallowed.append(path)
-            elif low.startswith('sitemap:'):
-                sitemaps.append(line.split(':', 1)[1].strip())
+            elif low.startswith("sitemap:"):
+                raw_sitemap = line.split(":", 1)[1].strip()
+                safe_sitemap = self._safe_url(raw_sitemap, self.context.target_url)
+                if safe_sitemap:
+                    sitemaps.append(safe_sitemap)
 
-        # المسارات المحجوبة = خريطة لما يريد المالك إخفاءه؛ نضيفها للفحص
-        added = 0
+        # robots paths are inventory candidates only; they are not findings.
         for path in disallowed[:self.MAX_ROBOTS_PATHS]:
-            full = urljoin(self.context.target_url, path)
-            if self._add_url(full):
-                added += 1
+            self._add_url(urljoin(self.context.target_url, path))
 
         safe_paths = []
         for path in disallowed[:self.MAX_ROBOTS_PATHS]:
             safe_url = self._safe_url(urljoin(self.context.target_url, path))
             if safe_url:
                 safe_paths.append(urlparse(safe_url).path)
-        # robots.txt is discovery metadata, not a vulnerability by itself.
         self.context.set_shared_data("robots_discovered_paths", sorted(set(safe_paths))[:80])
-        return sitemaps
+        self.context.set_shared_data("robots_sitemap_urls", sorted(set(sitemaps))[:100])
+        return sorted(set(sitemaps))[:100]
 
     # ---------------------------------------------------------- 2) sitemap
 
-    def _process_sitemap(self):
-        candidates = [urljoin(self.context.target_url, '/sitemap.xml')]
-        resp = self.context.make_request('get', candidates[0])
-        if not got_response(resp) or resp.status_code != 200 or not resp.text:
-            return
-
-        locs = re.findall(r'<loc>\s*([^<\s]+)\s*</loc>', resp.text, re.I)
-        added = 0
-        safe_locs = []
-        for loc in locs[:200]:
-            safe_url = self._safe_url(loc)
-            if safe_url:
-                safe_locs.append(safe_url)
-                if self._add_url(safe_url):
-                    added += 1
-        self.context.set_shared_data("sitemap_discovered_urls", sorted(set(safe_locs))[:200])
+    def _process_sitemap(self, declared_sitemaps=None):
+        """Walk the default and robots-declared sitemap index/urlset hierarchy."""
+        return discover_sitemaps(
+            self.context,
+            declared_sitemaps=declared_sitemaps or [],
+            logger=self.logger,
+        )
 
     # ---------------------------------------------------------- 3) تعدين JS
 
     def _mine_javascript(self):
-        urls = list(self._urls_container())
-        js_files = [u for u in urls if u.lower().split('?')[0].endswith('.js')][:self.MAX_JS_FILES]
+        """Use the same bounded JavaScript parser as the universal crawler."""
+        assets = self.context.get_shared_data("asset_references", set()) or set()
+        urls = self._urls_container()
+        candidates = set(urls)
+        candidates.update(assets if isinstance(assets, (set, list, tuple)) else ())
+        js_files = sorted(
+            url for url in candidates
+            if isinstance(url, str)
+            and urlsplit(url).path.casefold().endswith((".js", ".mjs", ".cjs"))
+        )[:self.MAX_JS_FILES]
         if not js_files:
             return
 
-        js_endpoints = self.context.get_shared_data('js_endpoints')
+        inventory = self.context.get_shared_data("javascript_asset_inventory", {})
+        if not isinstance(inventory, dict):
+            inventory = {}
+        page_relationships = self.context.get_shared_data("page_script_relationships", [])
+        pages_by_script = {}
+        if isinstance(page_relationships, list):
+            for relation in page_relationships:
+                if not isinstance(relation, dict):
+                    continue
+                script_url = relation.get("script_url")
+                page_url = relation.get("page_url")
+                if script_url and page_url:
+                    pages_by_script.setdefault(script_url, set()).add(page_url)
+
+        discovered = 0
+        analyzed = 0
+        js_endpoints = self.context.get_shared_data("js_endpoints")
         if js_endpoints is None:
             js_endpoints = set()
-            self.context.set_shared_data('js_endpoints', js_endpoints)
 
-        discovered_paths, graphql_hints = set(), set()
         for js_url in js_files:
-            resp = self.context.make_request('get', js_url)
-            if not got_response(resp) or resp.status_code != 200 or not resp.text:
+            if any(
+                isinstance(record, dict)
+                and record.get("script_url") == js_url
+                and record.get("script_kind") == "external"
+                and record.get("content_sha256")
+                for record in inventory.values()
+            ):
                 continue
-            body = resp.text[:400000]  # حد أمان للحجم
+            response = self.context.make_request("get", js_url, timeout=8)
+            if not got_response(response) or int(getattr(response, "status_code", 0) or 0) != 200:
+                continue
+            body = str(getattr(response, "text", "") or "")
+            if not body or len(body.encode("utf-8", "replace")) > MAX_JAVASCRIPT_BYTES:
+                continue
 
-            for match in self._PATH_IN_JS.findall(body):
-                if match.endswith(('.css', '.png', '.jpg', '.svg', '.woff', '.woff2', '.ico')):
-                    continue
-                if '/api' in match or '/v1' in match or '/v2' in match or 'graphql' in match.lower():
-                    candidate = self._safe_url(urljoin(self.context.target_url, match))
-                    if candidate:
-                        discovered_paths.add(urlparse(candidate).path)
-                        js_endpoints.add(candidate)
+            source_pages = sorted(pages_by_script.get(js_url, set()))[:100]
+            if not source_pages:
+                source_pages = [self.context.target_url]
+            analysis = analyse_javascript(body, js_url, source_pages[0], self.context)
+            if not analysis:
+                continue
+            analysis["pages"] = source_pages
+            record_javascript_analysis(self.context, analysis)
+            for endpoint in analysis.get("endpoints", []):
+                if isinstance(endpoint, dict) and endpoint.get("url"):
+                    js_endpoints.add(endpoint["url"])
+                    discovered += 1
+            analyzed += 1
 
-            for match in self._GRAPHQL_HINT.findall(body):
-                graphql_hints.add(match[:120])
-
-        if discovered_paths:
-            self._report(
-                name="JavaScript Files Expose API Endpoints",
-                description=f"Static analysis of {len(js_files)} JS file(s) revealed "
-                            f"{len(discovered_paths)} API-like path(s).",
-                evidence={'js_files_analyzed': len(js_files),
-                          'endpoints_found': sorted(discovered_paths)[:20],
-                          'proof_of_concept': 'Paths extracted from JS string literals.'}
-            )
-
-        if graphql_hints:
-            # نضيف مرشح GraphQL المكتشف إلى الشبكة لاستهلاك وحدة GraphQLSecurity
-            for hint in list(graphql_hints)[:5]:
-                if hint.startswith(('http', '/')):
-                    full = hint if hint.startswith('http') else urljoin(self.context.target_url, hint)
-                    safe_full = self._safe_url(full)
-                    if safe_full:
-                        js_endpoints.add(safe_full)
-            safe_hints = []
-            for hint in sorted(graphql_hints)[:20]:
-                if not hint.startswith(("http://", "https://", "/")):
-                    continue
-                full = hint if hint.startswith(("http://", "https://")) else urljoin(self.context.target_url, hint)
-                safe = self._safe_url(full)
-                if safe:
-                    safe_hints.append(safe)
-            self._report(
-                name="GraphQL Endpoint Hinted in JavaScript",
-                description=f"JS analysis found {len(graphql_hints)} GraphQL reference(s); "
-                            "added safe candidates for the GraphQL security module.",
-                evidence={'hint_count': len(graphql_hints), 'safe_hints': safe_hints[:10],
-                          'proof_of_concept': 'GraphQL strings present in shipped JS.'}
-            )
+        self.context.set_shared_data("js_endpoints", js_endpoints)
+        self.context.set_shared_data("javascript_analysis_summary", {
+            "scripts_analyzed_by_deep_discovery": analyzed,
+            "api_candidates_extracted": discovered,
+            "parser": "shared_discovery_intelligence_v1",
+        })
+        self.logger.info(
+            "DeepDiscovery analyzed %d JS assets and merged %d API candidates.",
+            analyzed, discovered,
+        )
 
     # ------------------------------------------------- 4) مسارات عالية القيمة
 

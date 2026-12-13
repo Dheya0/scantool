@@ -1,6 +1,7 @@
 # /scanner/modules/APIDiscoveryModule.py
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin
 import threading
@@ -67,12 +68,12 @@ class APIDiscoveryModule(ScannerModule):
         # [مهم] قفل محلي لحماية قوائم البيانات المشتركة أثناء التحديث المتوازي
         self._data_lock = threading.Lock()
 
-    def _safe_discovery_url(self, url: str):
+    def _safe_discovery_url(self, url: str, base_url: str | None = None):
         normalizer = getattr(self.context, "normalize_discovery_url", None)
         if callable(normalizer):
-            return normalizer(url)
+            return normalizer(url, base_url or self.context.target_url)
         try:
-            candidate = urljoin(self.context.target_url, str(url or ""))
+            candidate = urljoin(base_url or self.context.target_url, str(url or ""))
             checker = getattr(self.context, "is_in_scope", None)
             if callable(checker):
                 return candidate if checker(candidate) else None
@@ -296,150 +297,253 @@ class APIDiscoveryModule(ScannerModule):
             self.logger.debug("Could not parse API specification object from %s", spec_url)
             return
 
+        safe_spec_url = self._safe_discovery_url(spec_url)
+        if not safe_spec_url:
+            return
+
         paths = spec_data.get("paths", {})
         if not isinstance(paths, dict):
             return
 
         self.logger.info("Parsing %d API paths from %s", len(paths), spec_url)
-        new_urls, new_forms = set(), []
-        base_path = spec_data.get("basePath", "")
+        new_urls, new_forms, api_routes = set(), [], []
+        server_bases = []
+        swagger_base_path = spec_data.get("basePath", "")
         servers = spec_data.get("servers", [])
-        if isinstance(servers, list) and servers and isinstance(servers[0], dict):
-            server_path = servers[0].get("url", "")
-            if isinstance(server_path, str) and server_path.startswith("/"):
-                base_path = server_path
+
+        if isinstance(servers, list):
+            for server in servers[:10]:
+                if not isinstance(server, dict):
+                    continue
+                server_url = server.get("url", "")
+                if not isinstance(server_url, str) or not server_url.strip():
+                    continue
+                variables = server.get("variables", {})
+                if isinstance(variables, dict):
+                    for variable_name, variable in list(variables.items())[:40]:
+                        if not isinstance(variable, dict):
+                            continue
+                        default = variable.get("default")
+                        if isinstance(default, (str, int, float)):
+                            server_url = server_url.replace(
+                                "{" + str(variable_name) + "}", str(default)[:120]
+                            )
+                resolved_server = self._safe_discovery_url(server_url, spec_url)
+                if resolved_server:
+                    server_bases.append(resolved_server.rstrip("/") + "/")
+
+        if not server_bases:
+            if isinstance(swagger_base_path, str) and swagger_base_path.strip():
+                swagger_base = self._safe_discovery_url(
+                    swagger_base_path.strip("/") + "/", self.context.target_url
+                )
+                if swagger_base:
+                    server_bases = [swagger_base.rstrip("/") + "/"]
+            if not server_bases:
+                target_parts = urljoin(self.context.target_url, "/")
+                safe_target = self._safe_discovery_url(target_parts, spec_url)
+                if safe_target:
+                    server_bases = [safe_target.rstrip("/") + "/"]
+        server_bases = list(dict.fromkeys(server_bases))[:10]
 
         allowed_methods = {"get", "post", "put", "patch", "delete", "options", "head", "trace"}
         for path, path_item in paths.items():
             if not isinstance(path, str) or not isinstance(path_item, dict):
                 continue
 
-            full_path_url = urljoin(self.context.target_url, f"{base_path}{path}")
-            if not self.context.is_in_scope(full_path_url):
-                self.logger.debug("Skipping out-of-scope API path from specification: %s", full_path_url)
-                continue
-            new_urls.add(full_path_url)
-
             path_parameters = path_item.get("parameters", [])
             if not isinstance(path_parameters, list):
                 path_parameters = []
 
-            for method_name, details in path_item.items():
-                method = str(method_name).lower()
-                if method not in allowed_methods or not isinstance(details, dict):
+            for server_base in server_bases:
+                full_path_url = self._safe_discovery_url(
+                    urljoin(server_base, path.lstrip("/")), server_base
+                )
+                if not full_path_url:
                     continue
+                new_urls.add(full_path_url)
 
-                merged_parameters = {}
-                operation_parameters = details.get("parameters", [])
-                if not isinstance(operation_parameters, list):
-                    operation_parameters = []
-                for raw_parameter in path_parameters + operation_parameters:
-                    parameter = self._resolve_local_ref(raw_parameter, spec_data)
-                    if not isinstance(parameter, dict) or not parameter.get("name"):
+                for method_name, details in path_item.items():
+                    method = str(method_name).lower()
+                    if method not in allowed_methods or not isinstance(details, dict):
                         continue
-                    location = str(parameter.get("in", "query")).lower()
-                    if location not in {"query", "path", "header", "cookie"}:
-                        continue
-                    key = (str(parameter["name"]), location)
-                    merged_parameters[key] = parameter
 
-                inputs = []
-                for (name, location), parameter in merged_parameters.items():
-                    parameter_schema = self._resolve_local_ref(parameter.get("schema", {}), spec_data)
-                    value = parameter.get(
-                        "example",
-                        parameter.get(
-                            "default",
-                            parameter_schema.get("example", parameter_schema.get("default", "")),
-                        ),
-                    )
-                    if self._is_sensitive_input_name(name):
-                        value = ""
-                    inputs.append({
-                        "name": name,
-                        "type": "api_parameter",
-                        "in": location,
-                        "value": value,
-                        "required": bool(parameter.get("required", False)),
-                        "style": parameter.get("style"),
-                    })
-
-                body_variants = []
-                request_body = self._resolve_local_ref(details.get("requestBody", {}), spec_data)
-                media_definitions = request_body.get("content", {}) if isinstance(request_body, dict) else {}
-                if isinstance(media_definitions, dict):
-                    for media_type, media_data in media_definitions.items():
-                        if not isinstance(media_data, dict):
-                            continue
-                        media = str(media_type).lower()
-                        if "json" in media:
-                            body_template, body_inputs = self._build_json_schema_sample(
-                                media_data.get("schema", {}), spec_data
-                            )
-                            if not isinstance(body_template, (dict, list)):
-                                body_template = {}
-                            body_variants.append({
-                                "content_type": "json",
-                                "body_content_type": media_type,
-                                "body_template": body_template,
-                                "body_inputs": body_inputs,
-                            })
-                        elif "xml" in media:
-                            body_variants.append({
-                                "content_type": "xml",
-                                "body_content_type": media_type,
-                                "body_template": "",
-                                "body_inputs": [{
-                                    "name": "xml_body",
-                                    "type": "api_xml_body",
-                                    "in": "body",
-                                    "value": "",
-                                }],
-                            })
-                        elif "x-www-form-urlencoded" in media or "multipart/form-data" in media:
-                            body_variants.append({
-                                "content_type": "form",
-                                "body_content_type": media_type,
-                                "body_template": {},
-                                "body_inputs": [],
-                            })
-
-                if not body_variants:
-                    for raw_parameter in operation_parameters:
+                    merged_parameters = {}
+                    operation_parameters = details.get("parameters", [])
+                    if not isinstance(operation_parameters, list):
+                        operation_parameters = []
+                    for raw_parameter in path_parameters + operation_parameters:
                         parameter = self._resolve_local_ref(raw_parameter, spec_data)
-                        if not isinstance(parameter, dict) or parameter.get("in") != "body":
+                        if not isinstance(parameter, dict) or not parameter.get("name"):
                             continue
-                        body_template, body_inputs = self._build_json_schema_sample(
-                            parameter.get("schema", {}), spec_data
+                        location = str(parameter.get("in", "query")).lower()
+                        if location == "formdata":
+                            location = "body"
+                        if location not in {"query", "path", "header", "cookie", "body"}:
+                            continue
+                        key = (str(parameter["name"]), location)
+                        merged_parameters[key] = parameter
+
+                    # Recover path placeholders when a specification omitted the
+                    # corresponding parameter declaration.
+                    for placeholder in re.findall(r"\{([^{}]+)\}", path)[:80]:
+                        placeholder = str(placeholder).strip()
+                        key = (placeholder, "path")
+                        if (
+                            placeholder and key not in merged_parameters
+                            and not self._is_sensitive_input_name(placeholder)
+                        ):
+                            merged_parameters[key] = {
+                                "name": placeholder,
+                                "in": "path",
+                                "required": True,
+                                "schema": {"type": "string"},
+                                "x-discovery-inferred": True,
+                            }
+
+                    inputs = []
+                    for (name, location), parameter in merged_parameters.items():
+                        parameter_schema = self._resolve_local_ref(parameter.get("schema", {}), spec_data)
+                        if not parameter_schema and isinstance(parameter.get("content"), dict):
+                            media_item = next(iter(parameter["content"].values()), {})
+                            if isinstance(media_item, dict):
+                                parameter_schema = self._resolve_local_ref(
+                                    media_item.get("schema", {}), spec_data
+                                )
+                        value = parameter.get(
+                            "example",
+                            parameter.get(
+                                "default",
+                                parameter_schema.get("example", parameter_schema.get("default", "")),
+                            ),
                         )
-                        body_variants.append({
-                            "content_type": "json",
-                            "body_content_type": "application/json",
-                            "body_template": body_template if isinstance(body_template, (dict, list)) else {},
-                            "body_inputs": body_inputs,
+                        if self._is_sensitive_input_name(name):
+                            value = ""
+                        inputs.append({
+                            "name": name,
+                            "type": str(parameter_schema.get("type") or parameter.get("type") or "unknown")[:40],
+                            "in": location,
+                            "value": value,
+                            "required": bool(parameter.get("required", False)),
+                            "style": parameter.get("style"),
+                            "explode": parameter.get("explode"),
+                            "deprecated": bool(parameter.get("deprecated", False)),
+                            "format": parameter_schema.get("format", parameter.get("format", "")),
                         })
 
-                if not body_variants:
-                    body_variants = [{
-                        "content_type": "form",
-                        "body_content_type": "application/x-www-form-urlencoded",
-                        "body_template": {},
-                        "body_inputs": [],
-                    }]
+                    body_variants = []
+                    request_body = self._resolve_local_ref(details.get("requestBody", {}), spec_data)
+                    media_definitions = request_body.get("content", {}) if isinstance(request_body, dict) else {}
+                    if isinstance(media_definitions, dict):
+                        for media_type, media_data in list(media_definitions.items())[:20]:
+                            if not isinstance(media_data, dict):
+                                continue
+                            media = str(media_type).lower()
+                            if "json" in media:
+                                body_template, body_inputs = self._build_json_schema_sample(
+                                    media_data.get("schema", {}), spec_data
+                                )
+                                if not isinstance(body_template, (dict, list)):
+                                    body_template = {}
+                                body_variants.append({
+                                    "content_type": "json",
+                                    "body_content_type": str(media_type)[:100],
+                                    "body_template": body_template,
+                                    "body_inputs": body_inputs,
+                                })
+                            elif "xml" in media:
+                                body_variants.append({
+                                    "content_type": "xml",
+                                    "body_content_type": str(media_type)[:100],
+                                    "body_template": "",
+                                    "body_inputs": [{
+                                        "name": "xml_body",
+                                        "type": "api_xml_body",
+                                        "in": "body",
+                                        "value": "",
+                                    }],
+                                })
+                            elif "x-www-form-urlencoded" in media or "multipart/form-data" in media:
+                                body_variants.append({
+                                    "content_type": "form",
+                                    "body_content_type": str(media_type)[:100],
+                                    "body_template": {},
+                                    "body_inputs": [],
+                                })
 
-                for body_variant in body_variants:
-                    new_forms.append({
+                    if not body_variants:
+                        for raw_parameter in operation_parameters[:100]:
+                            parameter = self._resolve_local_ref(raw_parameter, spec_data)
+                            if not isinstance(parameter, dict) or parameter.get("in") != "body":
+                                continue
+                            body_template, body_inputs = self._build_json_schema_sample(
+                                parameter.get("schema", {}), spec_data
+                            )
+                            body_variants.append({
+                                "content_type": "json",
+                                "body_content_type": "application/json",
+                                "body_template": body_template if isinstance(body_template, (dict, list)) else {},
+                                "body_inputs": body_inputs,
+                            })
+
+                    if not body_variants:
+                        body_variants = [{
+                            "content_type": "form",
+                            "body_content_type": "application/x-www-form-urlencoded",
+                            "body_template": {},
+                            "body_inputs": [],
+                        }]
+
+                    operation_id = str(details.get("operationId") or "")[:120]
+                    operation_tags = [
+                        str(tag)[:80] for tag in details.get("tags", [])[:20]
+                        if isinstance(tag, str)
+                    ] if isinstance(details.get("tags"), list) else []
+                    read_only = (
+                        method in {"get", "head", "options"}
+                        or details.get("x-readOnly") is True
+                    )
+                    api_routes.append({
                         "url": full_path_url,
+                        "document_url": self._safe_discovery_url(spec_url),
                         "method": method,
-                        "inputs": inputs + body_variant["body_inputs"],
-                        "source": f"API Spec: {spec_url}",
-                        "content_type": body_variant["content_type"],
-                        "body_content_type": body_variant["body_content_type"],
-                        "body_template": body_variant["body_template"],
+                        "operation_id": operation_id,
+                        "operation_type": str(details.get("operationType") or "")[:24],
+                        "tags": operation_tags,
+                        "parameters": inputs + [
+                            {
+                                "name": item.get("name", ""),
+                                "in": item.get("in", "body"),
+                                "type": item.get("type", "string"),
+                                "required": item.get("required", False),
+                            }
+                            for variant in body_variants
+                            for item in variant.get("body_inputs", [])
+                        ],
+                        "source": "openapi",
+                        "read_only": read_only,
                     })
+                    for body_variant in body_variants:
+                        new_forms.append({
+                            "url": full_path_url,
+                            "document_url": self._safe_discovery_url(spec_url),
+                            "method": method,
+                            "operation_id": operation_id,
+                            "operation_tags": operation_tags,
+                            "operation_type": str(details.get("operationType") or "")[:24],
+                            "read_only": read_only,
+                            "source": "openapi",
+                            "inputs": inputs + body_variant["body_inputs"],
+                            "content_type": body_variant["content_type"],
+                            "body_content_type": body_variant["body_content_type"],
+                            "body_template": body_variant["body_template"],
+                        })
 
         if new_urls or new_forms:
             self.context.merge_discovery_results(urls=new_urls, forms=new_forms)
+            route_merger = getattr(self.context, "merge_api_route_inventory", None)
+            if callable(route_merger):
+                route_merger(api_routes)
 
             operation_methods = sorted({
                 str(form.get("method", "get")).upper()
@@ -451,7 +555,7 @@ class APIDiscoveryModule(ScannerModule):
             }
             contract_record = {
                 "kind": "openapi",
-                "document_url": spec_url,
+                "document_url": safe_spec_url,
                 "version": str(spec_data.get("openapi") or spec_data.get("swagger") or "unknown")[:24],
                 "path_count": len(paths),
                 "operation_count": len(unique_operations),
@@ -463,7 +567,7 @@ class APIDiscoveryModule(ScannerModule):
                 inventory = self.context.get_shared_data("openapi_contract_inventory", [])
                 if not isinstance(inventory, list):
                     inventory = []
-                if not any(item.get("document_url") == spec_url for item in inventory if isinstance(item, dict)):
+                if not any(item.get("document_url") == safe_spec_url for item in inventory if isinstance(item, dict)):
                     inventory.append(contract_record)
                 self.context.set_shared_data("openapi_contract_inventory", inventory)
 

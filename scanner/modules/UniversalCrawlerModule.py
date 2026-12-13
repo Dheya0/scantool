@@ -36,6 +36,12 @@ from ..safe_assessment import (
     is_critical_route_active_test_allowed,
     is_stateful_request_target,
 )
+from ..discovery_intelligence import (
+    MAX_JS_ENDPOINTS,
+    analyse_javascript,
+    discover_sitemaps,
+    record_javascript_analysis,
+)
 
 # --- Module Constants ---
 TEXT_MIME_PREFIXES = (
@@ -132,8 +138,10 @@ class UniversalCrawlerModule(ScannerModule):
         )
         if not start_url: return
 
-        # [إصلاح النقص 14] معالجة ملف Sitemap أولاً
-        self._parse_sitemap(start_url)
+        # Default and robots-declared sitemap documents are shared with DeepDiscovery.
+        # The document-level processed set prevents duplicate requests across both modules.
+        declared_sitemaps = self.context.get_shared_data("robots_sitemap_urls", []) or []
+        self._parse_sitemap(start_url, declared_sitemaps)
 
         if self.dynamic_analysis and self.context.selenium_driver and WebDriverWait:
             self.logger.info("Executing DEEP DYNAMIC CRAWL using Selenium.")
@@ -180,6 +188,9 @@ class UniversalCrawlerModule(ScannerModule):
         self.context.set_shared_data('js_endpoints', self.js_endpoints)
         self.context.set_shared_data('apis_found', self.apis_found)
         self.context.set_shared_data('asset_references', self.assets_found)
+        page_inventory = self.context.get_shared_data("page_inventory")
+        if page_inventory is not None:
+            self.context.set_shared_data("page_inventory", page_inventory)
 
     # ==========================================
     #             DYNAMIC CRAWLING
@@ -921,7 +932,16 @@ class UniversalCrawlerModule(ScannerModule):
         content, content_type = await self._fetch_async(session, url)
         if not content: return []
 
-        # استخراج العناصر من الصفحة الحالية فقط
+        # Register every successfully fetched page as a first-class discovery node.
+        page_inventory = self.context.get_shared_data("page_inventory")
+        if page_inventory is None:
+            page_inventory = set()
+        safe_page = self._scope_filtered_url(url, url)
+        if safe_page:
+            page_inventory.add(safe_page)
+            self.context.set_shared_data("page_inventory", page_inventory)
+
+        # Extract navigation, forms, scripts and API-shaped resources from one parser.
         current_links, current_scripts = self._extract_from_content(content, url, content_type)
 
         # حفظها في السجل العام
@@ -937,16 +957,67 @@ class UniversalCrawlerModule(ScannerModule):
         for s in current_scripts:
             if s not in self.scripts_parsed and self._is_valid_target(s):
                 self.scripts_parsed.add(s)
-                script_tasks.append(asyncio.create_task(self._fetch_and_parse_js_async(s, session)))
+                script_tasks.append(asyncio.create_task(
+                    self._fetch_and_parse_js_async(s, session, source_page=url)
+                ))
         if script_tasks: await asyncio.gather(*script_tasks)
 
         # إعادة الروابط المكتشفة حديثاً فقط لتضاف للـ Queue
         return [(l, depth + 1) for l in current_links]
 
-    async def _fetch_and_parse_js_async(self, script_url: str, session):
+    def _analyse_javascript(self, source: str, script_url: str, page_url: str):
+        analysis = analyse_javascript(source, script_url, page_url, self.context)
+        if not analysis:
+            return None
+        record_javascript_analysis(self.context, analysis)
+        for item in analysis.get("endpoints", [])[:MAX_JS_ENDPOINTS]:
+            if isinstance(item, dict) and item.get("url"):
+                self.js_endpoints.add(item["url"])
+                self.apis_found.add(item["url"])
+        return analysis
+
+    def _record_script_relationship(self, script_url: str, page_url: str):
+        safe_script = self._scope_filtered_url(script_url, page_url)
+        safe_page = self._scope_filtered_url(page_url, page_url)
+        if not safe_script or not safe_page:
+            return
+        merger = getattr(self.context, "merge_javascript_analysis", None)
+        if callable(merger):
+            merger({
+                "script_url": safe_script,
+                "page_url": safe_page,
+                "script_kind": "external",
+                "endpoints": [],
+                "imports": [],
+            })
+
+    async def _fetch_and_parse_js_async(
+        self, script_url: str, session, source_page: str | None = None, depth: int = 0
+    ):
+        if depth > 2:
+            return
         content, _ = await self._fetch_async(session, script_url)
-        if content:
-            self.js_endpoints.update(self._extract_js_endpoints(content, script_url))
+        if not content:
+            return
+        page_url = source_page or self.context.target_url
+        analysis = self._analyse_javascript(content, script_url, page_url)
+        if not analysis:
+            return
+        if depth >= 2:
+            return
+        import_tasks = []
+        for imported in analysis.get("imports", [])[:40]:
+            if imported in self.scripts_parsed or len(self.scripts_parsed) >= 40:
+                continue
+            if not self._is_valid_target(imported):
+                continue
+            self.scripts_parsed.add(imported)
+            self._record_asset_reference(imported, script_url)
+            import_tasks.append(asyncio.create_task(
+                self._fetch_and_parse_js_async(imported, session, source_page=page_url, depth=depth + 1)
+            ))
+        if import_tasks:
+            await asyncio.gather(*import_tasks, return_exceptions=True)
 
     def _resolve_scoped_redirect(self, current_url: str, location: str) -> Optional[str]:
         """Resolve a redirect only when its destination remains in the approved crawl scope."""
@@ -1092,14 +1163,15 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.warning("Crawler redirect limit reached.")
         return None
 
-    def _fetch_and_parse_js_sync(self, script_url: str):
-        """Fallback-mode external JavaScript analysis, kept within the same asset and byte budgets."""
-        if script_url in self.scripts_parsed or len(self.scripts_parsed) >= 40:
+    def _fetch_and_parse_js_sync(
+        self, script_url: str, source_page: str | None = None, depth: int = 0
+    ):
+        """Fallback-mode JS analysis uses the same parser, budgets and page relationships."""
+        if depth > 2 or not self._is_valid_target(script_url):
             return
-        safe_script = self._scope_filtered_url(script_url, self.context.target_url)
-        if not safe_script or not self._is_valid_target(safe_script):
+        safe_script = self._scope_filtered_url(script_url, source_page or self.context.target_url)
+        if not safe_script:
             return
-        self.scripts_parsed.add(safe_script)
         response = self._fetch_sync(safe_script)
         if not got_response(response):
             return
@@ -1109,7 +1181,18 @@ class UniversalCrawlerModule(ScannerModule):
         source = str(getattr(response, "text", "") or "")
         if len(source.encode("utf-8", "replace")) > MAX_CRAWLER_JS_BYTES:
             return
-        self.js_endpoints.update(self._extract_js_endpoints(source, safe_script))
+        page_url = source_page or self.context.target_url
+        analysis = self._analyse_javascript(source, safe_script, page_url)
+        if not analysis or depth >= 2:
+            return
+        for imported in analysis.get("imports", [])[:40]:
+            if imported in self.scripts_parsed or len(self.scripts_parsed) >= 40:
+                continue
+            if not self._is_valid_target(imported):
+                continue
+            self.scripts_parsed.add(imported)
+            self._record_asset_reference(imported, safe_script)
+            self._fetch_and_parse_js_sync(imported, source_page=page_url, depth=depth + 1)
 
     def _crawl_static_sync(self, start_url: str):
         """Synchronous fallback with bounded fetches and parity for external-JS discovery."""
@@ -1130,10 +1213,17 @@ class UniversalCrawlerModule(ScannerModule):
                 ct = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
                 body = str(response.text or "")
                 if self._is_textual_content_type(ct) and len(body.encode("utf-8", "replace")) <= MAX_CRAWLER_TEXT_BYTES:
+                    page_inventory = self.context.get_shared_data("page_inventory")
+                    if page_inventory is None:
+                        page_inventory = set()
+                    page_inventory.add(current_url)
+                    self.context.set_shared_data("page_inventory", page_inventory)
                     new_links, script_urls = self._extract_from_content(body, current_url, ct)
                     self.urls_found.update(new_links)
                     for script_url in sorted(script_urls)[:40]:
-                        self._fetch_and_parse_js_sync(script_url)
+                        if script_url not in self.scripts_parsed and len(self.scripts_parsed) < 40:
+                            self.scripts_parsed.add(script_url)
+                            self._fetch_and_parse_js_sync(script_url, source_page=current_url)
 
                     for link in new_links:
                         if link not in seen:
@@ -1212,30 +1302,72 @@ class UniversalCrawlerModule(ScannerModule):
             if safe:
                 links.add(safe)
 
+        page_inventory = self.context.get_shared_data("page_inventory")
+        if page_inventory is None:
+            page_inventory = set()
+        safe_page = self._scope_filtered_url(base_url, base_url)
+        if safe_page:
+            page_inventory.add(safe_page)
+            self.context.set_shared_data("page_inventory", page_inventory)
+
         for tag in soup.find_all('link', href=True):
             href = str(tag.get('href') or '').strip()
             rel = {str(item).casefold() for item in (tag.get('rel') or [])}
             resource_url = urljoin(base_url, href)
             suffix = os.path.splitext(urlparse(resource_url).path.casefold())[1]
+            is_script = (
+                "modulepreload" in rel
+                or ("preload" in rel and str(tag.get("as") or "").casefold() == "script")
+                or suffix in {".js", ".mjs", ".cjs"}
+            )
             if rel.intersection({
                 'stylesheet', 'icon', 'shortcut', 'apple-touch-icon', 'manifest',
                 'preload', 'modulepreload', 'prefetch'
             }) or suffix in STATIC_ASSET_EXTENSIONS:
-                self._record_asset_reference(href, base_url)
+                asset_url = self._record_asset_reference(href, base_url)
+                if is_script and asset_url:
+                    scripts.add(asset_url)
+                    self._record_script_relationship(asset_url, base_url)
 
-        for tag in soup.find_all('script', src=True):
-            norm = self._record_asset_reference(tag.get('src') or '', base_url)
-            if norm:
-                scripts.add(norm)
+        inline_sources = []
+        for tag in soup.find_all('script'):
+            src = tag.get("src") or tag.get("data-src") or tag.get("data-module-src")
+            if src:
+                norm = self._record_asset_reference(str(src), base_url)
+                if norm:
+                    scripts.add(norm)
+                    self._record_script_relationship(norm, base_url)
+            else:
+                script_text = tag.string or tag.get_text() or ""
+                if script_text.strip():
+                    inline_sources.append(script_text)
+
+            # Import maps reveal dynamically loaded modules without executing scripts.
+            if str(tag.get("type") or "").casefold() == "importmap":
+                try:
+                    import_map = json.loads(tag.string or tag.get_text() or "{}")
+                    imports = import_map.get("imports", {}) if isinstance(import_map, dict) else {}
+                    if isinstance(imports, dict):
+                        for reference in list(imports.values())[:100]:
+                            if not isinstance(reference, str):
+                                continue
+                            asset_url = self._record_asset_reference(reference, base_url)
+                            if asset_url and urlparse(asset_url).path.casefold().endswith((".js", ".mjs", ".cjs")):
+                                scripts.add(asset_url)
+                                self._record_script_relationship(asset_url, base_url)
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    pass
 
         for form in soup.find_all('form'):
             details = self._parse_form(form, base_url)
             if details and not any(
-                    f['url'] == details['url'] and f['method'] == details['method'] for f in self.forms_found):
+                    f['url'] == details['url'] and f['method'] == details['method']
+                    and f.get("page_url") == details.get("page_url")
+                    for f in self.forms_found):
                 self.forms_found.append(details)
 
-        for script in soup.find_all('script', string=True):
-            self.js_endpoints.update(self._extract_js_endpoints(script.string, base_url))
+        for script_text in inline_sources[:100]:
+            self._analyse_javascript(script_text, base_url, base_url)
 
         return links, scripts
 
@@ -1260,7 +1392,13 @@ class UniversalCrawlerModule(ScannerModule):
             # Never persist input values: hidden defaults may contain session or personal data.
             for item in inputs:
                 item.pop("value", None)
-            return {'url': safe_url, 'method': method, 'inputs': inputs}
+            return {
+                'url': safe_url,
+                'page_url': self._scope_filtered_url(base_url, base_url),
+                'method': method,
+                'source': 'html_form',
+                'inputs': inputs,
+            }
         return None
 
     def _extract_apis_from_json(self, data, base_url):
@@ -1277,21 +1415,12 @@ class UniversalCrawlerModule(ScannerModule):
         elif isinstance(data, list):
             for item in data: self._extract_apis_from_json(item, base_url)
 
-    def _parse_sitemap(self, base_url: str):
-        """[إصلاح النقص 14] قراءة sitemap.xml."""
-        sitemap_url = urljoin(base_url, '/sitemap.xml')
-        self.logger.info(f"Checking for sitemap at {sitemap_url}")
-        response = self.context.make_request('get', sitemap_url)
-        if response and response.status_code == 200 and 'xml' in response.headers.get('Content-Type', ''):
-            try:
-                soup = BeautifulSoup(response.text, 'xml')
-                for loc in soup.find_all('loc'):
-                    norm = self._normalize_url(loc.text, base_url)
-                    if norm and self._is_valid_target(norm):
-                        self.urls_found.add(norm)
-                self.logger.info(f"Added URLs from sitemap.")
-            except Exception:
-                pass
+    def _parse_sitemap(self, base_url: str, declared_sitemaps=None):
+        """Use the shared bounded sitemap-index walker instead of a one-file parser."""
+        declared = declared_sitemaps
+        if declared is None:
+            declared = self.context.get_shared_data("robots_sitemap_urls", []) or []
+        return discover_sitemaps(self.context, declared_sitemaps=declared, logger=self.logger)
 
     def _normalize_url(self, url: str, base_url: str) -> Optional[str]:
         if not isinstance(url, str): return None
@@ -1340,13 +1469,8 @@ class UniversalCrawlerModule(ScannerModule):
         return self.robot_parsers[domain].can_fetch(ua, url)
 
     def _extract_js_endpoints(self, text: str, base_url: str) -> Set[str]:
-        endpoints = set()
-        for regex in JS_ENDPOINT_REGEXES:
-            for match in regex.finditer(text):
-                url_group = match.groupdict().get('url') or next((g for g in match.groups() if g), None)
-                if url_group:
-                    normalized = self._normalize_url(url_group, base_url)
-                    safe = self._scope_filtered_url(normalized, base_url) if normalized else None
-                    if safe:
-                        endpoints.add(safe)
-        return endpoints
+        analysis = self._analyse_javascript(text, base_url, base_url)
+        return {
+            item["url"] for item in (analysis or {}).get("endpoints", [])
+            if isinstance(item, dict) and item.get("url")
+        }
