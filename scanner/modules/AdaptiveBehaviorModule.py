@@ -524,6 +524,10 @@ class AdaptiveBehaviorModule(ScannerModule):
                     reusable_history = (
                         memory.get("same_target_fingerprint") is True
                         and memory.get("same_evidence_fingerprint") is True
+                        and not (
+                            memory.get("previous_state") == "assessed_no_anomaly"
+                            and memory.get("due", True) is True
+                        )
                     )
                     tested_before = set(
                         str(value) for value in tested_before
