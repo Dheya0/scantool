@@ -348,3 +348,101 @@ def test_task_ledger_does_not_keep_clean_history_past_review_expiry():
         {"tasks": [task]}, [point], [point]
     )
     assert ledger["adaptive-task-0001"]["prior_tested_point_fingerprints"] == []
+
+
+def test_static_source_asset_is_not_misrepresented_as_a_tested_request():
+    result = build_finding_identity(
+        "Potential DOM XSS",
+        "CWE-79",
+        {
+            "source_url": "https://target.example.test/assets/app.js",
+            "source": "location.hash",
+            "sink": "innerHTML",
+        },
+        "DOMXSSModule",
+    )
+    assert result["asset_locator"] == "https://target.example.test/assets/app.js"
+    assert result["source_locator"] == "https://target.example.test/assets/app.js"
+    assert result["request_locator"] == ""
+    assert result["request_reference"] is None
+    assert result["request_method"] is None
+
+
+def test_request_and_static_source_are_linked_as_separate_assets(monkeypatch):
+    import logging
+    from types import SimpleNamespace
+
+    import scanner.scanner_core as core
+    from scanner.scanner_core import EthicalSecurityScannerV7
+
+    engine = object.__new__(EthicalSecurityScannerV7)
+    engine.target_url = "https://target.example.test/"
+    engine.allowed_hosts = {"target.example.test"}
+    engine.network_policy = SimpleNamespace(allowed_http_ports={80, 443})
+    engine.logger = logging.getLogger("finding-linkage-tests")
+    engine._application_graph = {
+        "fingerprint": "f" * 64,
+        "nodes": [
+            {
+                "key": "route-1",
+                "type": "api_endpoint",
+                "locator": "https://target.example.test/search",
+                "fingerprint": "a" * 64,
+                "attributes": {},
+            },
+            {
+                "key": "js-1",
+                "type": "javascript_asset",
+                "locator": "https://target.example.test/assets/app.js",
+                "fingerprint": "b" * 64,
+                "attributes": {},
+            },
+            {
+                "key": "form-1",
+                "type": "form",
+                "locator": "https://target.example.test/search",
+                "attributes": {},
+            },
+            {
+                "key": "field-1",
+                "type": "input_field",
+                "locator": "https://target.example.test/search",
+                "label": "q",
+                "attributes": {"name": "q"},
+            },
+        ],
+        "edges": [
+            {"source_key": "route-1", "target_key": "form-1", "type": "accepts_input"},
+            {"source_key": "form-1", "target_key": "field-1", "type": "contains_input"},
+        ],
+    }
+    engine.results = {
+        "vulnerabilities": [{
+            "finding_id": "FND-1234567890abcdef12345678",
+            "request_reference": "REQ-1234567890abcdef12345678",
+            "request_method": "GET",
+            "request_locator": "https://target.example.test/search",
+            "parameter": "q",
+            "input_location": "query",
+            "source_modules": ["DOMXSSModule"],
+            "evidence_refs": [{"id": "EVD-1", "source_module": "DOMXSSModule"}],
+            "evidence": {
+                "url": "https://target.example.test/search?q=secret-value",
+                "source_url": "https://target.example.test/assets/app.js",
+                "parameter": "q",
+            },
+        }],
+    }
+
+    summary = engine._correlate_findings_with_application_graph()
+    finding = engine.results["vulnerabilities"][0]
+
+    assert summary["linked_to_application_assets"] == 1
+    assert summary["linked_to_source_assets"] == 1
+    assert summary["linked_to_original_requests"] == 1
+    assert finding["asset_linkage"]["asset_key"] == "route-1"
+    assert finding["request_linkage"]["locator"] == "https://target.example.test/search"
+    assert finding["request_linkage"]["query_values_retained"] is False
+    assert finding["evidence_provenance"]["source_asset_key"] == "js-1"
+    assert finding["request_linkage"]["related_input_field_keys"] == ["field-1"]
+    assert "secret-value" not in str(finding["request_linkage"])
