@@ -306,3 +306,45 @@ def test_clean_memory_expires_and_due_points_are_retested():
     ordered, _ = AdaptiveBehaviorModule._prioritize_points_with_plan([point], plan)
     assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["adaptive-task-0001"]
     assert not ordered[0].get("_adaptive_test_deferred")
+
+
+def test_task_ledger_does_not_reuse_test_history_after_asset_change():
+    point = _point("q")
+    point["_adaptive_test_plan"] = {
+        "task_ids": ["adaptive-task-0001"],
+        "observed_task_ids": ["adaptive-task-0001"],
+    }
+    task = _adaptive_task(memory={
+        "same_target_fingerprint": False,
+        "same_evidence_fingerprint": False,
+        "previous_state": "assessed_no_anomaly",
+        "due": False,
+        "tested_point_fingerprints": [
+            AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+        ],
+    })
+    ledger = AdaptiveBehaviorModule._build_task_execution_ledger(
+        {"tasks": [task]}, [point], [point]
+    )
+    assert ledger["adaptive-task-0001"]["prior_tested_point_fingerprints"] == []
+
+
+def test_task_ledger_does_not_keep_clean_history_past_review_expiry():
+    point = _point("q")
+    point["_adaptive_test_plan"] = {
+        "task_ids": ["adaptive-task-0001"],
+        "observed_task_ids": ["adaptive-task-0001"],
+    }
+    task = _adaptive_task(memory={
+        "same_target_fingerprint": True,
+        "same_evidence_fingerprint": True,
+        "previous_state": "assessed_no_anomaly",
+        "due": True,
+        "tested_point_fingerprints": [
+            AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+        ],
+    })
+    ledger = AdaptiveBehaviorModule._build_task_execution_ledger(
+        {"tasks": [task]}, [point], [point]
+    )
+    assert ledger["adaptive-task-0001"]["prior_tested_point_fingerprints"] == []
