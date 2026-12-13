@@ -355,8 +355,29 @@ def abort_scan(user, scan_id):
                 'target': scan.target_url,
                 'vulnerabilities': [],
                 'risk_score': 0,
-                'scan_stats': {'status': 'aborted', 'reason': 'Cancelled before execution'}
+                'scan_stats': {
+                    'status': 'aborted',
+                    'terminal_outcome': 'cancelled',
+                    'reason': 'Cancelled before execution',
+                    'termination': {
+                        'reason_code': 'cancelled_before_worker_start',
+                        'reason': 'The scan was cancelled before a worker began execution.',
+                        'recorded_at': datetime.now(timezone.utc).isoformat(),
+                    },
+                }
             })
+            try:
+                from .engine_contracts import finalize_pipeline
+                aborted_results = json.loads(scan.results or '{}')
+                finalize_pipeline(
+                    aborted_results,
+                    'cancelled',
+                    reason_code='cancelled_before_worker_start',
+                    reason='The scan was cancelled before a worker began execution.',
+                )
+                scan.results = json.dumps(aborted_results, ensure_ascii=False)
+            except Exception:
+                current_app.logger.exception("Unable to finalize pipeline metadata for queued cancellation.")
             db.session.commit()
             active_redis.hset(f"scan:{scan_id}", "status", "aborted")
             return jsonify({'scan_id': scan_id, 'status': 'aborted'})
