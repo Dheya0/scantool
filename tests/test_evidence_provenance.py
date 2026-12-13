@@ -1,6 +1,7 @@
 """Evidence references retain source and location without copying sensitive bodies."""
 import logging
 import threading
+from types import SimpleNamespace
 
 import scanner.scanner_core as core
 from scanner.finding_intelligence import build_evidence_reference, build_response_reference
@@ -97,3 +98,79 @@ def test_finding_merge_preserves_per_engine_observation_provenance(monkeypatch):
     assert all(item["request_reference"] for item in observations)
     assert all(item["response_reference"]["id"].startswith("RSP-") for item in observations)
     assert all(item["location"]["line"] == 17 for item in observations)
+
+
+
+def test_request_coverage_observation_retains_only_scoped_input_names_and_auth_state():
+    engine = object.__new__(EthicalSecurityScannerV7)
+    engine.target_url = "https://app.example.test/"
+    engine.allowed_hosts = {"app.example.test"}
+    engine.network_policy = SimpleNamespace(allowed_http_ports={80, 443})
+    engine.vulnerability_lock = threading.Lock()
+    engine.results = {}
+    engine.logger = logging.getLogger("request-coverage-tests")
+    engine._authentication_context_state = "authentication_configured_unverified"
+
+    url = (
+        "https://app.example.test/search?q=private-query"
+        "&access_token=private-token&csrf=private-csrf"
+    )
+    kwargs = {
+        "params": {"sort": "private-sort", "api_key": "private-key"},
+        "json": {
+            "profile": {"display_name": "private-name"},
+            "password": "private-password",
+            "sessionToken": "private-session-token",
+        },
+    }
+    names = engine._request_input_names(url, kwargs)
+
+    assert {(item["name"], item["location"]) for item in names} == {
+        ("q", "query"),
+        ("sort", "query"),
+        ("profile", "body"),
+        ("profile.display_name", "body"),
+    }
+    encoded_names = repr(names)
+    for secret in (
+        "private-query", "private-token", "private-csrf", "private-sort",
+        "private-key", "private-name", "private-password", "private-session-token",
+    ):
+        assert secret not in encoded_names
+
+    engine._record_asset_request_observation(
+        "GET", url, "SQLInjectionModuleV5", "detection", names,
+        "response_received", response=SimpleNamespace(status_code=200),
+        probe_kind="baseline",
+    )
+    observations = engine.results["request_test_observations"]
+    assert len(observations) == 1
+    record = observations[0]
+    assert record["asset_locator"] == "https://app.example.test/search"
+    assert record["authentication_context"] == "authentication_configured_unverified"
+    assert record["module"] == "SQLInjectionModuleV5"
+    assert record["stage"] == "detection"
+    serialized = repr(record)
+    for secret in (
+        "private-query", "private-token", "private-csrf", "private-sort",
+        "private-key", "private-name", "private-password", "private-session-token",
+    ):
+        assert secret not in serialized
+
+
+def test_framework_orchestration_request_is_not_attributed_to_detector_coverage():
+    engine = object.__new__(EthicalSecurityScannerV7)
+    engine.target_url = "https://app.example.test/"
+    engine.allowed_hosts = {"app.example.test"}
+    engine.network_policy = SimpleNamespace(allowed_http_ports={80, 443})
+    engine.vulnerability_lock = threading.Lock()
+    engine.results = {}
+    engine.logger = logging.getLogger("request-coverage-tests")
+    engine._authentication_context_state = "unauthenticated"
+
+    engine._record_asset_request_observation(
+        "GET", "https://app.example.test/", "orchestration", "detection",
+        [], "response_received", response=SimpleNamespace(status_code=200),
+    )
+
+    assert engine.results.get("request_test_observations", []) == []
