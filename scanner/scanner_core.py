@@ -2535,9 +2535,20 @@ class EthicalSecurityScannerV7:
                 ],
                 "outcome": str(outcome or "unknown")[:40],
                 "status_code": status_code,
-                "probe_kind": str(probe_kind)[:48] if probe_kind else None,
+                "probe_kind": (
+                    str(probe_kind)[:48]
+                    if isinstance(probe_kind, str)
+                    and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,47}", probe_kind)
+                    else None
+                ),
                 "observed_at": datetime.now(timezone.utc).isoformat(),
                 "attempt_count": 1,
+                "successful_attempt_count": (
+                    1 if outcome == "response_received" and status_code is not None else 0
+                ),
+                "failed_attempt_count": (
+                    0 if outcome == "response_received" and status_code is not None else 1
+                ),
             }
             material = {
                 key: record.get(key) for key in (
@@ -2559,10 +2570,30 @@ class EthicalSecurityScannerV7:
                     if isinstance(item, dict) and item.get("observation_id") == record["observation_id"]
                 ), None)
                 if existing is not None:
-                    existing["attempt_count"] = min(10000, int(existing.get("attempt_count", 1) or 1) + 1)
+                    existing["attempt_count"] = min(
+                        10000, int(existing.get("attempt_count", 1) or 1) + 1
+                    )
+                    existing["successful_attempt_count"] = min(
+                        10000,
+                        int(existing.get("successful_attempt_count", 0) or 0)
+                        + record["successful_attempt_count"],
+                    )
+                    existing["failed_attempt_count"] = min(
+                        10000,
+                        int(existing.get("failed_attempt_count", 0) or 0)
+                        + record["failed_attempt_count"],
+                    )
                     existing["last_observed_at"] = record["observed_at"]
-                    existing["outcome"] = record["outcome"]
-                    existing["status_code"] = status_code
+                    if record["successful_attempt_count"]:
+                        # Preserve positive evidence even if a later retry fails.
+                        existing["outcome"] = "response_received"
+                        existing["status_code"] = status_code
+                        existing["last_successful_at"] = record["observed_at"]
+                    elif not existing.get("successful_attempt_count"):
+                        existing["outcome"] = record["outcome"]
+                        existing["status_code"] = status_code
+                    if record["failed_attempt_count"]:
+                        existing["last_failed_outcome"] = record["outcome"]
                 else:
                     observations.append(record)
                 if len(observations) > 5000:
