@@ -1,4 +1,4 @@
-# Finding Intelligence (P2)
+# Finding Intelligence (P1 / P2)
 
 ## Pipeline boundaries
 
@@ -51,3 +51,20 @@ The original evidence object remains available in the scan report. The relationa
 - An engine-provided severity remains a claim; evidence quality and review flags must be considered alongside it.
 - A stable identity is designed to consolidate equivalent reports, not to prove that two different requests are interchangeable.
 - Findings with incomplete locations remain separate rather than being aggressively merged.
+
+
+## Distinct finding lifecycle collections
+
+The canonical `vulnerabilities` collection remains available for existing API and report consumers. The report also materializes three explicit views from the canonical records:
+
+- `discovery_observations`: passive observations that have no detector-stage provenance. They are not presented as vulnerability candidates.
+- `candidate_findings`: detector claims that have not passed the evidence-integrity gate or still require manual review.
+- `verified_findings`: detector findings whose retained evidence passed offline evidence-integrity assessment.
+
+The `verified` label means evidence-supported by the scanner's local integrity rules. It does **not** mean that an additional active exploit/retest request was issued. The report preserves this distinction explicitly.
+
+## Cross-engine confidence adjustment
+
+Engine names alone do not establish corroboration. Independent corroboration requires at least two distinct engines, at least two supporting observations, evidence-supported strength, and a distinct proof fingerprint across the engine pair. If two engines submit the same proof sample, the result remains a multi-source claim but is not independently corroborated.
+
+Only a corroborated result receives a bounded confidence adjustment. The report records the base confidence, adjustment amount, number of engines with proof, and the reason for applying or withholding the adjustment. The final confidence remains capped by the evidence-class limit, and the priority score is recalculated after that adjustment.
