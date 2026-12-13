@@ -3488,6 +3488,17 @@ class EthicalSecurityScannerV7:
         priority_weight = {"Info": 10, "Low": 30, "Medium": 55, "High": 80, "Critical": 100}
 
         with self.vulnerability_lock:
+            # A timed-out module may eventually return from an uninterruptible
+            # call after the scheduler has finalized its execution record. Do
+            # not let that late worker mutate the durable finding set.
+            module_states = getattr(self, "_module_states", {})
+            if source_value and module_states.get(source_value) == "timed_out":
+                self.logger.warning(
+                    "Discarding late finding from timed-out module %s.",
+                    source_value,
+                )
+                return
+
             vulnerabilities = self.results.setdefault("vulnerabilities", [])
             self.results.setdefault("risk_score", 0)
 
