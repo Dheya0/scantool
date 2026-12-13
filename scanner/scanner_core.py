@@ -2928,7 +2928,17 @@ class EthicalSecurityScannerV7:
                 with self.vulnerability_lock:
                     stats = self.results.setdefault("scan_stats", {})
                     stats["status"] = "error"
+                    stats["terminal_outcome"] = "failed"
+                    stats["termination"] = {
+                        "reason_code": "final_report_commit_failed",
+                        "reason": "The authoritative report could not be committed after bounded retries.",
+                        "recorded_at": datetime.now(timezone.utc).isoformat(),
+                    }
                     stats["persistence_error"] = "final_report_commit_failed"
+                    pipeline_state = self.results.setdefault("pipeline", {})
+                    pipeline_state["status"] = "failed"
+                    pipeline_state["terminal_outcome"] = "failed"
+                    pipeline_state["termination_reason_code"] = "final_report_commit_failed"
                     fallback_data_json = json.dumps(clean_for_json(self.results))
                 with self.app.app_context():
                     db.session.query(Scan).filter_by(id=self.scan_id).update({
@@ -2962,7 +2972,7 @@ class EthicalSecurityScannerV7:
                     "finished_at_epoch": time.time(),
                     "report_persisted": "1" if save_success else "0",
                 })
-                if status == "completed" and save_success:
+                if status in {"completed", "partial", "error", "aborted"} and save_success:
                     pipe.hset(f"scan:{self.scan_id}", "progress", 100)
                 pipe.rpush(
                     f"scan_log:{self.scan_id}",
