@@ -104,7 +104,8 @@ class AdaptiveBehaviorModule(ScannerModule):
                 self._record_task_execution(
                     task_ledger, point_task_ids, state,
                     requests_sent=request_count - point_requests_before,
-                    tested=point_tested, point_fingerprint=point_fingerprint,
+                    tested=point_tested and state == "assessed_no_anomaly",
+                    point_fingerprint=point_fingerprint,
                 )
 
             if request_count >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 0:
@@ -621,7 +622,7 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _build_task_execution_ledger(cls, plan, ordered_points, selected_points):
-        """Create one bounded execution record per eligible task and matched input asset."""
+        """Track full task coverage while retaining only bounded, irreversible hashes."""
         plan = plan if isinstance(plan, dict) else {}
         tasks = plan.get("tasks", [])
         if not isinstance(tasks, list):
@@ -633,29 +634,52 @@ class AdaptiveBehaviorModule(ScannerModule):
             and task.get("execution_performed") is False
             and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
         ]
-        selected_fingerprints = {
-            cls._adaptive_point_fingerprint(point)
-            for point in (selected_points or [])
-            if isinstance(point, dict) and point.get("_adaptive_test_plan")
-        }
         ledger = {}
+        max_tracked_points = 500
         for task in eligible[:300]:
             task_id = str(task.get("id") or "")[:32]
             if not task_id:
                 continue
+
             matching = [
                 point for point in (ordered_points or [])
                 if isinstance(point, dict)
                 and task_id in (
-                    (point.get("_adaptive_test_plan") or {}).get("task_ids", [])
+                    (
+                        (point.get("_adaptive_test_plan") or {}).get("observed_task_ids", [])
+                        + (point.get("_adaptive_test_plan") or {}).get("task_ids", [])
+                    )
                     if isinstance(point.get("_adaptive_test_plan"), dict) else []
                 )
             ]
-            fingerprints = list(dict.fromkeys(
+            all_fingerprints = sorted(set(
                 cls._adaptive_point_fingerprint(point) for point in matching
-            ))[:20]
-            selected = [value for value in fingerprints if value in selected_fingerprints]
-            initial_state = "queued" if selected else "matched_not_selected" if matching else "no_matching_input"
+            ))
+            retained_fingerprints = all_fingerprints[:max_tracked_points]
+
+            selected_fingerprints = sorted(set(
+                cls._adaptive_point_fingerprint(point)
+                for point in (selected_points or [])
+                if isinstance(point, dict)
+                and isinstance(point.get("_adaptive_test_plan"), dict)
+                and task_id in point["_adaptive_test_plan"].get("task_ids", [])
+            ))
+            memory = task.get("memory", {})
+            memory = memory if isinstance(memory, dict) else {}
+            previous_tested = memory.get("tested_point_fingerprints", [])
+            previous_tested = sorted(set(
+                str(value)[:64]
+                for value in previous_tested
+                if isinstance(value, str) and len(value) == 64
+            ))[:max_tracked_points]
+            initial_state = (
+                "queued" if selected_fingerprints
+                else "matched_not_selected" if matching
+                else "no_matching_input"
+            )
+            input_fingerprint = hashlib.sha256(
+                "|".join(all_fingerprints).encode("utf-8", "replace")
+            ).hexdigest()
             ledger[task_id] = {
                 "task_id": task_id,
                 "family": str(task.get("family") or "")[:64],
@@ -663,13 +687,16 @@ class AdaptiveBehaviorModule(ScannerModule):
                 "target_locator": str(task.get("target_locator") or "")[:2048],
                 "target_fingerprint": str(task.get("target_fingerprint") or "")[:64],
                 "evidence_fingerprint": str(task.get("evidence_fingerprint") or "")[:64],
+                "input_fingerprint": input_fingerprint,
                 "priority_score": max(0, min(100, int(task.get("priority_score", 0) or 0))),
-                "matched_points": len(fingerprints),
-                "selected_points": len(selected),
+                "matched_points": len(all_fingerprints),
+                "selected_points": len(selected_fingerprints),
                 "tested_points": 0,
                 "requests_sent": 0,
-                "point_fingerprints": fingerprints,
+                "point_fingerprints": retained_fingerprints,
+                "prior_tested_point_fingerprints": previous_tested,
                 "tested_point_fingerprints": [],
+                "tracking_truncated": len(all_fingerprints) > max_tracked_points,
                 "outcomes": [],
                 "initial_state": initial_state,
                 "result_state": initial_state,
@@ -701,7 +728,7 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _finalize_task_execution_ledger(cls, ledger):
-        """Resolve task state from observed outcomes, not from queue membership."""
+        """Mark a task clean only after every currently matched input was assessed."""
         output = []
         inconclusive_states = {
             "baseline_unstable", "baseline_failed", "confirmation_failed",
@@ -716,28 +743,49 @@ class AdaptiveBehaviorModule(ScannerModule):
             matched = max(0, int(entry.get("matched_points", 0) or 0))
             selected = max(0, int(entry.get("selected_points", 0) or 0))
             tested = max(0, int(entry.get("tested_points", 0) or 0))
+            point_fingerprints = list(dict.fromkeys(
+                str(value)[:64] for value in entry.get("point_fingerprints", []) if value
+            ))[:500]
+            prior_tested = set(
+                str(value)[:64] for value in entry.get("prior_tested_point_fingerprints", [])
+                if isinstance(value, str) and len(value) == 64
+            )
+            current_tested = set(
+                str(value)[:64] for value in entry.get("tested_point_fingerprints", [])
+                if isinstance(value, str) and len(value) == 64
+            )
+            completed_fingerprints = sorted(prior_tested | current_tested)
+            tracking_truncated = bool(entry.get("tracking_truncated")) or len(point_fingerprints) < matched
+            coverage_complete = (
+                matched > 0
+                and not tracking_truncated
+                and all(value in set(completed_fingerprints) for value in point_fingerprints)
+            )
+
             if "behavioral_anomaly" in outcomes:
                 state = "behavioral_anomaly"
             elif outcomes.intersection(inconclusive_states):
                 state = "inconclusive" if tested == 0 else "partially_assessed"
-            elif selected > 0 and tested >= selected:
+            elif coverage_complete:
                 state = "assessed_no_anomaly"
-            elif tested > 0:
+            elif tested > 0 or prior_tested:
                 state = "partially_assessed"
             elif matched > 0 and selected == 0:
                 state = "matched_not_selected"
             else:
                 state = str(entry.get("initial_state") or "no_matching_input")
-            point_fingerprints = list(dict.fromkeys(
-                str(value)[:64] for value in entry.get("point_fingerprints", []) if value
-            ))[:20]
+
             entry["result_state"] = state
-            entry["input_fingerprint"] = hashlib.sha256(
+            entry["coverage_complete"] = coverage_complete
+            entry["tracking_truncated"] = tracking_truncated
+            entry["tested_point_fingerprints"] = completed_fingerprints[:500]
+            entry["input_fingerprint"] = str(entry.get("input_fingerprint") or hashlib.sha256(
                 "|".join(sorted(point_fingerprints)).encode("utf-8", "replace")
-            ).hexdigest()
-            entry["evidence_fingerprint"] = str(entry.get("evidence_fingerprint") or entry["input_fingerprint"])[:64]
+            ).hexdigest())[:64]
+            entry["evidence_fingerprint"] = str(entry.get("evidence_fingerprint") or "")[:64]
             entry["last_tested_at"] = datetime.now(timezone.utc).isoformat() if tested > 0 else None
-            entry.pop("tested_point_fingerprints", None)
+            entry.pop("point_fingerprints", None)
+            entry.pop("prior_tested_point_fingerprints", None)
             entry.pop("outcomes", None)
             entry.pop("initial_state", None)
             output.append(entry)
