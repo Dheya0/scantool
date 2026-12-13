@@ -174,3 +174,82 @@ def test_framework_orchestration_request_is_not_attributed_to_detector_coverage(
     )
 
     assert engine.results.get("request_test_observations", []) == []
+
+
+
+def _finding_engine(monkeypatch):
+    monkeypatch.setattr(core, "redis_client", None)
+    engine = object.__new__(EthicalSecurityScannerV7)
+    engine.vulnerability_lock = threading.Lock()
+    engine.results = {"vulnerabilities": [], "risk_score": 0}
+    engine.logger = logging.getLogger("evidence-corroboration-tests")
+    return engine
+
+
+def _independent_evidence(marker):
+    return {
+        "url": "https://app.example.test/search",
+        "method": "GET",
+        "parameter": "q",
+        "input_location": "query",
+        "payload_sent": "probe-" + marker,
+        "response_marker": "reflected-" + marker,
+        "response_hash": (marker.encode("ascii").hex() * 32)[:64],
+    }
+
+
+def test_confidence_increases_only_after_independent_engine_proof(monkeypatch):
+    engine = _finding_engine(monkeypatch)
+    common = (
+        "Reflected input",
+        "Medium",
+        "The response contained a probe-specific marker.",
+        "CWE-79",
+        "Encode output for its context.",
+    )
+    engine.add_vulnerability(
+        *common, _independent_evidence("a"),
+        confidence=0.70, source_module="EngineA",
+    )
+    engine.add_vulnerability(
+        *common, _independent_evidence("b"),
+        confidence=0.70, source_module="EngineB",
+    )
+
+    summary = engine._verify_findings()
+    finding = engine.results["vulnerabilities"][0]
+
+    assert summary["cross_engine_corroborated"] == 1
+    assert finding["verification"]["cross_engine_corroborated"] is True
+    assert finding["confidence_before_corroboration"] == 0.70
+    assert finding["confidence"] == 0.74
+    assert finding["corroboration_confidence_adjustment"]["applied"] is True
+    assert finding["finding_state"] == "verified"
+    assert engine.results["finding_intelligence_summary"]["verified_findings"] == 1
+
+
+def test_repeated_same_proof_from_different_engines_does_not_raise_confidence(monkeypatch):
+    engine = _finding_engine(monkeypatch)
+    common = (
+        "Reflected input",
+        "Medium",
+        "The response contained a probe-specific marker.",
+        "CWE-79",
+        "Encode output for its context.",
+    )
+    evidence = _independent_evidence("same")
+    engine.add_vulnerability(
+        *common, evidence, confidence=0.70, source_module="EngineA",
+    )
+    engine.add_vulnerability(
+        *common, evidence, confidence=0.70, source_module="EngineB",
+    )
+
+    summary = engine._verify_findings()
+    finding = engine.results["vulnerabilities"][0]
+
+    assert summary["cross_engine_corroborated"] == 0
+    assert finding["verification"]["corroboration_reason"] == "no_distinct_cross_engine_proof_pair"
+    assert finding["confidence"] == 0.70
+    assert finding["corroboration_confidence_adjustment"]["applied"] is False
+    assert finding["finding_state"] == "verified"
