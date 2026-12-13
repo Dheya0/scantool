@@ -27,6 +27,12 @@ _STRUCTURAL_TYPES = {
     "workflow_step", "browser_flow", "browser_flow_step", "dom_transition",
     "response_variation", "finding",
 }
+_INVENTORY_ONLY_TYPES = {
+    "host", "route_group", "network_port", "technology", "protocol",
+    "api_contract", "identity_provider", "api_type", "rpc_type",
+    "message_channel", "workflow", "workflow_invariant", "workflow_test_case",
+    "workflow_step",
+}
 
 
 def _safe_text(value: Any, limit: int = 160) -> str:
@@ -126,7 +132,7 @@ def build_asset_coverage(
             "stage": _safe_text(record.get("stage"), 24) or "unknown",
             "method": _safe_text(record.get("method"), 12).upper() or "ANY",
             "authentication_context": _safe_text(
-                record.get("authentication_context"), 48
+                record.get("authentication_context"), 64
             ) or "unknown",
             "outcome": _safe_text(record.get("outcome"), 40) or "unknown",
             "status_code": (
@@ -141,6 +147,12 @@ def build_asset_coverage(
             "successful_attempt_count": _bounded_count(record.get("successful_attempt_count"), 0),
             "failed_attempt_count": _bounded_count(record.get("failed_attempt_count"), 0),
         }
+        if "failed_attempt_count" not in record:
+            safe_record["failed_attempt_count"] = (
+                safe_record["attempt_count"]
+                if safe_record["outcome"] != "response_received"
+                else 0
+            )
         if safe_record["stage"] == "detection":
             if safe_record["module"].casefold() in {
                 "", "orchestration", "scoped-session", "unknown-module",
@@ -250,7 +262,9 @@ def build_asset_coverage(
         if not isinstance(node, dict):
             continue
         asset_type = _safe_text(node.get("type"), 48)
-        if not asset_type or asset_type in _STRUCTURAL_TYPES:
+        if not asset_type:
+            continue
+        if asset_type in _STRUCTURAL_TYPES and asset_type not in _INVENTORY_ONLY_TYPES:
             continue
         key = _safe_text(node.get("key"), 64)
         locator = _safe_text(node.get("locator"), 2048)
@@ -348,15 +362,13 @@ def build_asset_coverage(
             if not scheduled_modules:
                 reason_code = "no_detection_modules_scheduled"
                 reason = "No detection modules were scheduled for this scan."
-            elif any(item["state"] in {"failed", "timed_out"} for item in module_gaps):
-                reason_code = "detection_module_failed_or_timed_out"
-                reason = "One or more detection modules failed or timed out; inspect module_gaps."
-            elif any(item["state"] in {"skipped", "cancelled", "queued", "unstarted"} for item in module_gaps):
-                reason_code = "detection_module_skipped_or_unstarted"
-                reason = "One or more detection modules were skipped or did not start; inspect module_gaps."
             else:
+                # Keep the asset-level reason stable: lack of a matching target
+                # request is the direct reason. Failed/skipped module reasons
+                # remain explicit in relevant_module_gaps instead of masking
+                # the fact that this asset itself has no test observation.
                 reason_code = "no_matching_detection_request"
-                reason = "No detector-stage request was correlated to this asset or input field."
+                reason = "No attributable detector-stage request reached this asset or input field."
         else:
             reason_code = "inventory_only_asset"
             reason = "This asset is retained as graph context and is not counted as an HTTP test target."
