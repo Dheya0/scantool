@@ -7,6 +7,8 @@ from scanner.finding_intelligence import (
     build_evidence_reference,
     build_finding_identity,
     canonicalize_locator,
+    classify_finding_lifecycle,
+    rebuild_finding_collections,
 )
 from scanner.finding_quality import assess_evidence
 from scanner.modules.AdaptiveBehaviorModule import AdaptiveBehaviorModule
@@ -558,3 +560,74 @@ def test_asset_behavior_change_invalidates_clean_adaptive_memory():
     assert second_task["memory"]["same_behavior_fingerprint"] is False
     assert second_task["memory"]["same_evidence_fingerprint"] is False
     assert second_task["decision"] == "read_only_candidate"
+
+
+
+def test_finding_lifecycle_separates_discovery_candidate_and_evidence_supported():
+    discovery = {
+        "name": "Interesting response header",
+        "origin_stage": "discovery",
+        "detection_origin": "passive_discovery_observation",
+        "observation_origins": [{
+            "module": "UniversalCrawlerModule",
+            "origin": "passive_discovery_observation",
+        }],
+    }
+    candidate = {
+        "name": "Potential injection",
+        "origin_stage": "detection",
+        "detection_origin": "detection_engine",
+        "observation_origins": [{
+            "module": "SQLInjectionModuleV5",
+            "origin": "detection_engine",
+        }],
+        "verification": {
+            "verification_status": "manual_review_required",
+            "active_verification_performed": False,
+        },
+    }
+    verified = {
+        "name": "Response-backed injection evidence",
+        "origin_stage": "detection",
+        "detection_origin": "detection_engine",
+        "observation_origins": [{
+            "module": "SQLInjectionModuleV5",
+            "origin": "detection_engine",
+        }],
+        "verification": {
+            "verification_status": "evidence_supported",
+            "active_verification_performed": False,
+        },
+    }
+
+    results = {"vulnerabilities": [discovery, candidate, verified]}
+    summary = rebuild_finding_collections(results)
+
+    assert classify_finding_lifecycle(discovery) == "discovery_observation"
+    assert classify_finding_lifecycle(candidate) == "candidate"
+    assert classify_finding_lifecycle(verified) == "verified"
+    assert summary["discovery_observations"] == 1
+    assert summary["candidate_findings"] == 1
+    assert summary["verified_findings"] == 1
+    assert results["discovery_observations"] == [discovery]
+    assert results["candidate_findings"] == [candidate]
+    assert results["verified_findings"] == [verified]
+    assert len(results["vulnerabilities"]) == 3
+
+
+def test_discovery_candidate_never_promotes_to_verified_without_detector_provenance():
+    finding = {
+        "name": "Potential server behavior",
+        "origin_stage": "discovery",
+        "detection_origin": "passive_discovery_observation",
+        "observation_origins": [{
+            "module": "UniversalCrawlerModule",
+            "origin": "passive_discovery_observation",
+        }],
+        "verification": {
+            "verification_status": "evidence_supported",
+            "active_verification_performed": False,
+        },
+    }
+
+    assert classify_finding_lifecycle(finding) == "discovery_observation"
