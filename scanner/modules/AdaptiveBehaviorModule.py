@@ -420,11 +420,12 @@ class AdaptiveBehaviorModule(ScannerModule):
 
     @classmethod
     def _prioritize_points_with_plan(cls, points, plan, options=None):
-        """Order real input points and suppress recently-clean tasks until review is due.
+        """Route fresh input points and skip only inputs with a matching clean history.
 
-        Suppression applies only when every matching AdaptiveBehavior task for a
-        point is deferred. Another eligible task on the same point keeps it in
-        the queue. All ordinary safe-assessment gates remain authoritative.
+        A task's stored fingerprint covers the whole current input set. Changes in
+        route, method, parameter, location, body shape, or JSON path invalidate the
+        previous clean decision. Partially assessed tasks carry forward only hashes
+        of points proven clean; those points are not sent again.
         """
         plan = plan if isinstance(plan, dict) else {}
         tasks = plan.get("tasks", [])
@@ -439,9 +440,6 @@ class AdaptiveBehaviorModule(ScannerModule):
                 and "AdaptiveBehaviorModule" in (task.get("candidate_modules") or [])
                 and str(task.get("method") or "").lower() in cls._SAFE_METHODS
             )
-
-        eligible = [task for task in tasks if task_is_routable(task, "read_only_candidate")]
-        deferred = [task for task in tasks if task_is_routable(task, "deferred_known_clean")]
 
         def matching_tasks(point, candidates):
             point_method = str(point.get("method") or "GET").upper()
@@ -469,37 +467,103 @@ class AdaptiveBehaviorModule(ScannerModule):
                 ),
             )
 
+        eligible = [task for task in tasks if task_is_routable(task, "read_only_candidate")]
+        deferred = [task for task in tasks if task_is_routable(task, "deferred_known_clean")]
+
+        # Verify the exact input-point set before trusting a previously clean task.
+        # Missing legacy fingerprints deliberately fail open to re-assessment.
+        revalidated_deferred = []
+        still_deferred = []
+        for task in deferred:
+            current_fingerprints = set()
+            for point in points or []:
+                if isinstance(point, dict) and matching_tasks(point, [task]):
+                    current_fingerprints.add(cls._adaptive_point_fingerprint(point))
+            current_input_fingerprint = hashlib.sha256(
+                "|".join(sorted(current_fingerprints)).encode("utf-8", "replace")
+            ).hexdigest()
+            memory = task.get("memory", {})
+            memory = memory if isinstance(memory, dict) else {}
+            previous_input_fingerprint = str(memory.get("input_fingerprint") or "")
+            if (
+                not previous_input_fingerprint
+                or previous_input_fingerprint != current_input_fingerprint
+                or not current_fingerprints
+            ):
+                resumed = dict(task)
+                resumed["decision"] = "read_only_candidate"
+                resumed["revalidation_reason"] = "input_shape_changed_or_unverifiable"
+                resumed_memory = dict(memory)
+                resumed_memory["tested_point_fingerprints"] = []
+                resumed_memory["input_fingerprint"] = current_input_fingerprint
+                resumed["memory"] = resumed_memory
+                revalidated_deferred.append(resumed)
+            else:
+                still_deferred.append(task)
+        eligible.extend(revalidated_deferred)
+        deferred = still_deferred
+
         decorated = []
         matched_count = 0
         deferred_points = 0
+        previously_tested_points = 0
         for raw_point in points or []:
             if not isinstance(raw_point, dict):
                 continue
             point = dict(raw_point)
+            fingerprint = cls._adaptive_point_fingerprint(point)
             matches = matching_tasks(point, eligible)
             if matches:
-                winner = matches[0]
+                fresh_matches = []
+                for task in matches:
+                    memory = task.get("memory", {})
+                    memory = memory if isinstance(memory, dict) else {}
+                    tested_before = memory.get("tested_point_fingerprints", [])
+                    tested_before = set(
+                        str(value) for value in tested_before
+                        if isinstance(value, str)
+                    ) if isinstance(tested_before, list) else set()
+                    if fingerprint not in tested_before:
+                        fresh_matches.append(task)
+
+                all_task_ids = [str(item.get("id") or "")[:32] for item in matches[:10]]
+                fresh_task_ids = [str(item.get("id") or "")[:32] for item in fresh_matches[:10]]
                 point["_adaptive_test_plan"] = {
-                    "task_ids": [str(item.get("id") or "")[:32] for item in matches[:10]],
+                    "task_ids": fresh_task_ids,
+                    "observed_task_ids": all_task_ids,
                     "families": list(dict.fromkeys(
                         str(item.get("family") or "")[:64] for item in matches[:10]
                     )),
-                    "priority_score": max(0, min(100, int(winner.get("priority_score", 0) or 0))),
+                    "priority_score": max(
+                        0, min(100, int(matches[0].get("priority_score", 0) or 0))
+                    ),
                 }
                 matched_count += 1
+                if not fresh_matches:
+                    point["_adaptive_test_deferred"] = {
+                        "task_ids": all_task_ids,
+                        "reason": "input_point_previously_assessed_clean",
+                    }
+                    previously_tested_points += 1
             else:
                 deferred_matches = matching_tasks(point, deferred)
                 if deferred_matches:
                     point["_adaptive_test_deferred"] = {
                         "task_ids": [str(item.get("id") or "")[:32] for item in deferred_matches[:10]],
-                        "priority_score": max(0, min(100, int(deferred_matches[0].get("priority_score", 0) or 0))),
+                        "priority_score": max(
+                            0, min(100, int(deferred_matches[0].get("priority_score", 0) or 0))
+                        ),
+                        "reason": "same_input_fingerprint_recently_assessed_clean",
                     }
                     deferred_points += 1
             decorated.append(point)
 
         decorated.sort(
             key=lambda point: (
-                0 if point.get("_adaptive_test_plan") else 2 if point.get("_adaptive_test_deferred") else 1,
+                0 if (
+                    point.get("_adaptive_test_plan")
+                    and not point.get("_adaptive_test_deferred")
+                ) else 2 if point.get("_adaptive_test_deferred") else 1,
                 -int(
                     point.get("_adaptive_test_plan", {}).get(
                         "priority_score",
@@ -512,18 +576,22 @@ class AdaptiveBehaviorModule(ScannerModule):
                 str(point.get("input_location", "")),
             )
         )
-        executable_points = [point for point in decorated if not point.get("_adaptive_test_deferred")]
+        executable_points = [
+            point for point in decorated if not point.get("_adaptive_test_deferred")
+        ]
         selected = executable_points[:cls.MAX_POINTS]
         return decorated, {
             "adaptive_plan_status": str(plan.get("status") or "unavailable")[:32],
             "adaptive_plan_read_only_tasks": len(eligible),
             "adaptive_plan_deferred_tasks": len(deferred),
+            "adaptive_plan_revalidated_tasks": len(revalidated_deferred),
             "planned_points_matched": matched_count,
             "planned_points_selected": sum(
                 1 for point in selected if point.get("_adaptive_test_plan")
             ),
             "planned_points_tested": 0,
             "deferred_points_skipped": deferred_points,
+            "previously_tested_points_skipped": previously_tested_points,
             "plan_driven_point_ordering": bool(matched_count),
         }
 
