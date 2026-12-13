@@ -208,7 +208,10 @@ def verify_finding_evidence(finding: dict) -> dict:
         and item.get("source_module")
         and item.get("fingerprint")
     }
-    independent_engine_proofs = len(proof_sources) >= 2 and len(proof_fingerprints) >= 2
+    independent_engine_proofs = (
+        len(proof_sources.intersection(source_modules)) >= 2
+        and len(proof_fingerprints) >= 2
+    )
     cross_engine_corroborated = (
         len(source_modules) >= 2
         and independent_observations >= 2
