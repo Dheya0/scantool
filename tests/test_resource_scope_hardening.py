@@ -242,6 +242,9 @@ def test_scoped_redirects_recheck_scope_and_strip_credentials_on_origin_change()
                 "Cookie": "session=must-not-cross-origin",
                 "Content-Type": "application/json",
             },
+            "auth": ("scanner-user", "sensitive-password"),
+            "cookies": {"session": "sensitive-cookie"},
+            "params": {"access_token": "must-not-cross-origin"},
             "json": {"query": "sample"},
         },
     )
@@ -252,6 +255,9 @@ def test_scoped_redirects_recheck_scope_and_strip_credentials_on_origin_change()
     method, url, kwargs = session.calls[1]
     assert (method, url) == ("GET", "https://api.example.test/next")
     assert "json" not in kwargs
+    assert "auth" not in kwargs
+    assert "cookies" not in kwargs
+    assert "params" not in kwargs
     assert not any(key.casefold() in {"authorization", "cookie", "content-type"} for key in kwargs.get("headers", {}))
 
 
@@ -281,6 +287,36 @@ def test_scoped_redirects_block_external_destinations_without_following_them():
     assert len(session.calls) == 1
     assert blocked == [True]
     assert "Location" not in redirect.headers
+
+
+def test_scoped_redirects_do_not_forward_non_safe_bodies_cross_origin():
+    engine = _engine()
+    engine.options = {"max_http_redirects": 4}
+    engine.network_policy = SimpleNamespace(sanitize_discovery_url=lambda url, _base: url)
+    engine._is_in_scope = lambda url: (urlsplit(url).hostname or "").endswith("example.test")
+    engine._safe_request_permitted = lambda *_args, **_kwargs: True
+    engine.consume_http_redirect = lambda: pytest.fail("Blocked redirect must not consume a follow-up request")
+    blocked = []
+    engine._record_blocked_redirect = lambda: blocked.append(True)
+    engine._buffer_http_response = lambda response, _method="GET": response
+
+    redirect = _ChunkResponse(
+        headers={"Location": "https://api.example.test/update"},
+        status=307,
+        url="https://app.example.test/update",
+    )
+    session = _RedirectSession([redirect])
+
+    result = engine._request_with_scoped_redirects(
+        session,
+        "POST",
+        "https://app.example.test/update",
+        {"json": {"profile": "private"}, "auth": ("user", "password")},
+    )
+
+    assert result is redirect
+    assert len(session.calls) == 1
+    assert blocked == [True]
 
 
 def test_scoped_redirects_reject_https_downgrade():

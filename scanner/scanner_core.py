@@ -1869,6 +1869,24 @@ class EthicalSecurityScannerV7:
             stats["responses_size_limited"] = stats.get("responses_size_limited", 0) + 1
             stats["max_http_response_bytes"] = limit
 
+    def _sanitize_response_url_metadata(self, response):
+        """Redact sensitive URL values from responses before modules/reporting can observe them."""
+        sanitizer = getattr(getattr(self, "network_policy", None), "sanitize_discovery_url", None)
+        if not callable(sanitizer) or response is None:
+            return
+        response_url = str(getattr(response, "url", "") or "")
+        safe_response_url = sanitizer(response_url) if response_url else None
+        if safe_response_url:
+            response.url = safe_response_url
+        request = getattr(response, "request", None)
+        request_url = str(getattr(request, "url", "") or "")
+        safe_request_url = sanitizer(request_url) if request_url else None
+        if safe_request_url:
+            try:
+                request.url = safe_request_url
+            except Exception:
+                pass
+
     def _buffer_http_response(self, response, method: str = "GET"):
         """Consume a response incrementally, cap decoded bytes, then expose a buffered Requests response."""
         if response is None:
@@ -1921,23 +1939,8 @@ class EthicalSecurityScannerV7:
             response._content = bytes(body)
             response._content_consumed = True
 
-            # URLs are consumed by modules, passive observers and report builders.
-            # Preserve the request destination for transport, but expose only a
-            # sanitized copy of URL metadata after the response is fully received.
-            sanitizer = getattr(getattr(self, "network_policy", None), "sanitize_discovery_url", None)
-            if callable(sanitizer):
-                response_url = str(getattr(response, "url", "") or "")
-                safe_response_url = sanitizer(response_url) if response_url else None
-                if safe_response_url:
-                    response.url = safe_response_url
-                request = getattr(response, "request", None)
-                request_url = str(getattr(request, "url", "") or "")
-                safe_request_url = sanitizer(request_url) if request_url else None
-                if safe_request_url:
-                    try:
-                        request.url = safe_request_url
-                    except Exception:
-                        pass
+            # URLs are consumed by modules and reports; expose sanitized metadata only.
+            self._sanitize_response_url_metadata(response)
 
             try:
                 response.close()
@@ -1966,6 +1969,7 @@ class EthicalSecurityScannerV7:
             else:
                 response.headers.pop("Location", None)
             response.history = list(history)
+            self._sanitize_response_url_metadata(response)
         except Exception:
             pass
         return response
@@ -2045,14 +2049,21 @@ class EthicalSecurityScannerV7:
                 assessment_read_only_explicit=assessment_read_only_explicit,
             ):
                 return self._discard_redirect_response(response, history, safe_candidate)
-            if not self.consume_http_redirect():
-                return self._discard_redirect_response(response, history, safe_candidate)
 
             old_parts = urlsplit(current_url)
             new_parts = urlsplit(candidate)
             old_origin = (old_parts.scheme.lower(), (old_parts.hostname or "").lower(), old_parts.port)
             new_origin = (new_parts.scheme.lower(), (new_parts.hostname or "").lower(), new_parts.port)
-            if old_origin != new_origin:
+            cross_origin = old_origin != new_origin
+            # Never forward credential-bearing auth/cookie/param objects across
+            # origins; do not relay non-safe request bodies to a different host.
+            if cross_origin and next_method not in {"GET", "HEAD"}:
+                self._record_blocked_redirect()
+                return self._discard_redirect_response(response, history, safe_candidate)
+            if not self.consume_http_redirect():
+                return self._discard_redirect_response(response, history, safe_candidate)
+
+            if cross_origin:
                 headers = dict(next_kwargs.get("headers") or {})
                 for key in list(headers):
                     if str(key).casefold() in {"authorization", "proxy-authorization", "cookie", "host"}:
@@ -2061,6 +2072,8 @@ class EthicalSecurityScannerV7:
                     next_kwargs["headers"] = headers
                 else:
                     next_kwargs.pop("headers", None)
+                for key in ("auth", "cookies", "params"):
+                    next_kwargs.pop(key, None)
 
             if next_method != current_method:
                 for key in ("data", "json", "files"):
