@@ -65,9 +65,9 @@ _PAYLOAD_KEYS = (
     "request_payload",
 )
 _RESPONSE_KEYS = (
-    "status_code", "response_status", "response_excerpt", "response_marker",
-    "response_hash", "response_time_ms", "measured_latency", "location_header",
-    "error_signature", "reflected", "returned_content", "exposed_reference",
+    "response_marker", "error_signature", "reflected", "returned_content",
+    "exposed_reference", "reflection_marker", "execution_marker",
+    "payload_observed", "injection_confirmed", "command_output_marker",
 )
 _BASELINE_KEYS = (
     "baseline", "baseline_status", "baseline_status_code", "baseline_length",
@@ -114,10 +114,65 @@ def normalize_confidence(value: Any) -> tuple[float, str]:
 
 
 def _present(evidence: dict, keys: tuple[str, ...]) -> list[str]:
-    return [
-        key for key in keys
-        if key in evidence and evidence[key] is not None and evidence[key] != ""
-    ]
+    def meaningful(value):
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return bool(value.strip())
+        if isinstance(value, bool):
+            return value is True
+        if isinstance(value, (dict, list, tuple, set)):
+            return bool(value)
+        return True
+
+    return [key for key in keys if key in evidence and meaningful(evidence[key])]
+
+
+def _has_actual_response_signal(evidence: dict) -> bool:
+    """A status code or response time alone is not proof that a probe worked."""
+    if any(_present(evidence, _RESPONSE_KEYS)):
+        return True
+    return any(
+        evidence.get(key) is True
+        for key in ("reflected", "payload_observed", "injection_confirmed", "command_executed")
+    )
+
+
+def _has_material_difference(evidence: dict) -> bool:
+    """Require an observed comparison delta rather than the mere presence of baselines."""
+    pairs = (
+        ("baseline_status", "probe_status"),
+        ("baseline_status_code", "probe_status_code"),
+        ("baseline_length", "probe_length"),
+        ("baseline_len", "probe_len"),
+        ("baseline_response_hash", "probe_response_hash"),
+        ("baseline_hash", "probe_hash"),
+        ("baseline_response", "probe_response"),
+        ("normal_response", "test_response"),
+    )
+    for before_key, after_key in pairs:
+        if before_key in evidence and after_key in evidence:
+            before, after = evidence[before_key], evidence[after_key]
+            if before is not None and after is not None and before != after:
+                return True
+
+    baseline = evidence.get("baseline")
+    probe = evidence.get("probe")
+    if isinstance(baseline, dict) and isinstance(probe, dict):
+        for key in ("status", "status_code", "length", "body_hash", "response_hash", "content_type"):
+            if key in baseline and key in probe and baseline[key] != probe[key]:
+                return True
+    elif isinstance(baseline, (str, int, float)) and isinstance(probe, type(baseline)):
+        if baseline != probe:
+            return True
+
+    difference = evidence.get("difference")
+    if isinstance(difference, bool):
+        return difference
+    if isinstance(difference, (int, float)):
+        return difference != 0
+    comparison = evidence.get("comparison")
+    return isinstance(comparison, dict) and comparison.get("different") is True
 
 
 def _classify_one(evidence: dict) -> tuple[str, list[str]]:
@@ -147,12 +202,12 @@ def _classify_one(evidence: dict) -> tuple[str, list[str]]:
 
     baseline = _present(evidence, _BASELINE_KEYS)
     probe_result = _present(evidence, _PROBE_RESULT_KEYS)
-    if baseline and probe_result:
+    if baseline and probe_result and _has_material_difference(evidence):
         return "differential_response", baseline + probe_result
 
     payload = _present(evidence, _PAYLOAD_KEYS)
     response = _present(evidence, _RESPONSE_KEYS)
-    if payload and response:
+    if payload and _has_actual_response_signal(evidence):
         return "response_verified", payload + response
 
     has_source = bool(evidence.get("source"))
@@ -203,9 +258,14 @@ def assess_evidence(evidence: dict) -> dict:
     metadata = _EVIDENCE_CLASSES[best_class]
     location_present = any(_present(item, _LOCATION_KEYS) for item in observations)
     payload_present = any(_present(item, _PAYLOAD_KEYS) for item in observations)
-    response_present = any(_present(item, _RESPONSE_KEYS) for item in observations)
+    response_present = any(
+        _has_actual_response_signal(item) or _has_material_difference(item)
+        for item in observations
+    )
     baseline_present = any(
-        _present(item, _BASELINE_KEYS) and _present(item, _PROBE_RESULT_KEYS)
+        _present(item, _BASELINE_KEYS)
+        and _present(item, _PROBE_RESULT_KEYS)
+        and _has_material_difference(item)
         for item in observations
     )
 
