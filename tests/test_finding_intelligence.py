@@ -446,3 +446,23 @@ def test_request_and_static_source_are_linked_as_separate_assets(monkeypatch):
     assert finding["evidence_provenance"]["source_asset_key"] == "js-1"
     assert finding["request_linkage"]["related_input_field_keys"] == ["field-1"]
     assert "secret-value" not in str(finding["request_linkage"])
+
+
+def test_cors_probe_matrix_requires_credentialed_origin_reflection():
+    assessment = assess_evidence({
+        "url": "https://target.example.test/api",
+        "probes": [
+            {
+                "origin": "https://one.invalid",
+                "allow_origin": "https://trusted.example.test",
+                "allow_credentials": "false",
+            },
+            {
+                "origin": "https://two.invalid",
+                "allow_origin": "https://trusted.example.test",
+                "allow_credentials": "false",
+            },
+        ],
+    })
+    assert assessment["level"] == "structured_observation"
+    assert assessment["strength"] == "moderate"
