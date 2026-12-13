@@ -588,3 +588,62 @@ def test_module_registry_import_failure_is_visible_in_coverage_report(monkeypatc
         and gap.get("name") == "UnavailableModule"
         for gap in report["coverage_gaps"]
     )
+
+class _UnresponsiveFuture:
+    def __init__(self):
+        self.result_called = False
+
+    def cancel(self):
+        return False
+
+    def cancelled(self):
+        return False
+
+    def done(self):
+        return False
+
+    def result(self):
+        self.result_called = True
+        raise AssertionError("The scheduler must not wait on an unresponsive future.")
+
+
+def test_scheduler_bounds_stop_wait_and_marks_unresponsive_module_timed_out(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine._cancel_event = threading.Event()
+    engine._force_worker_exit = False
+    engine._fatal_error = None
+    engine.remaining_scan_seconds = lambda: 0
+    engine._check_resource_time_budget = lambda: None
+    engine._update_progress = lambda *_args: None
+    monkeypatch.setenv("SCAN_MODULE_STOP_GRACE_SECONDS", "0")
+
+    future = _UnresponsiveFuture()
+
+    class _Executor:
+        def submit(self, *_args):
+            return future
+
+    monkeypatch.setattr(
+        core,
+        "wait",
+        lambda pending, timeout=None, **_kwargs: (set(), set(pending)),
+    )
+
+    class StuckModule:
+        def __init__(self, _context):
+            pass
+
+        def run(self):
+            raise AssertionError("The fake executor must not execute module code.")
+
+    engine._run_parallel_phase(_Executor(), [StuckModule], "Detection", 10)
+
+    assert engine._force_worker_exit is True
+    assert engine._cancel_event.is_set()
+    assert engine._module_states["StuckModule"] == "timed_out"
+    assert engine._module_execution_records["StuckModule"]["reason_code"] == (
+        "module_unresponsive_after_cancel"
+    )
+    assert engine._module_failures[0]["reason_code"] == "module_unresponsive_after_cancel"
+    assert future.result_called is False
+
