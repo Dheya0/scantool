@@ -143,9 +143,20 @@ def test_request_coverage_observation_retains_only_scoped_input_names_and_auth_s
         "response_received", response=SimpleNamespace(status_code=200),
         probe_kind="baseline",
     )
+    # A later transport retry fails, but must not erase the earlier successful
+    # target response for this exact module/asset/input/auth-context tuple.
+    engine._record_asset_request_observation(
+        "GET", url, "SQLInjectionModuleV5", "detection", names,
+        "request_failed", response=None, probe_kind="baseline",
+    )
     observations = engine.results["request_test_observations"]
     assert len(observations) == 1
     record = observations[0]
+    assert record["attempt_count"] == 2
+    assert record["successful_attempt_count"] == 1
+    assert record["failed_attempt_count"] == 1
+    assert record["outcome"] == "response_received"
+    assert record["status_code"] == 200
     assert record["asset_locator"] == "https://app.example.test/search"
     assert record["authentication_context"] == "authentication_configured_unverified"
     assert record["module"] == "SQLInjectionModuleV5"
