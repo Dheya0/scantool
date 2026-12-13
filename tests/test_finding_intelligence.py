@@ -287,3 +287,22 @@ def test_deferred_clean_task_stays_deferred_only_when_input_set_matches():
     ordered, metrics = AdaptiveBehaviorModule._prioritize_points_with_plan([point], plan)
     assert ordered[0].get("_adaptive_test_deferred")
     assert metrics["adaptive_plan_deferred_tasks"] == 1
+
+
+def test_clean_memory_expires_and_due_points_are_retested():
+    point = _point("q")
+    fingerprint = AdaptiveBehaviorModule._adaptive_point_fingerprint(point)
+    plan = {
+        "status": "ready",
+        "tasks": [_adaptive_task(memory={
+            "previous_state": "assessed_no_anomaly",
+            "due": True,
+            "same_target_fingerprint": True,
+            "same_evidence_fingerprint": True,
+            "tested_point_fingerprints": [fingerprint],
+        })],
+    }
+
+    ordered, _ = AdaptiveBehaviorModule._prioritize_points_with_plan([point], plan)
+    assert ordered[0]["_adaptive_test_plan"]["task_ids"] == ["adaptive-task-0001"]
+    assert not ordered[0].get("_adaptive_test_deferred")
