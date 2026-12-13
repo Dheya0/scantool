@@ -333,9 +333,13 @@ class ScanContext:
     def make_scoped_session_request(
         self, session: requests.Session, method: str, url: str, **kwargs
     ) -> Optional[requests.Response]:
+        kwargs.setdefault("_scanner_module_name", self.module_name or "orchestration")
+        kwargs.setdefault("_scanner_origin_stage", self.origin_stage)
         return self._scanner.make_scoped_session_request(session, method, url, **kwargs)
 
     def make_request(self, *args, **kwargs) -> Optional[requests.Response]:
+        kwargs.setdefault("_scanner_module_name", self.module_name or "orchestration")
+        kwargs.setdefault("_scanner_origin_stage", self.origin_stage)
         return self._scanner.make_request(*args, **kwargs)
 
     @property
