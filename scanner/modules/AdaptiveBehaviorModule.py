@@ -104,7 +104,7 @@ class AdaptiveBehaviorModule(ScannerModule):
                 self._record_task_execution(
                     task_ledger, point_task_ids, state,
                     requests_sent=request_count - point_requests_before,
-                    tested=point_tested and state == "assessed_no_anomaly",
+                    tested=point_tested,
                     point_fingerprint=point_fingerprint,
                 )
 
@@ -735,11 +735,15 @@ class AdaptiveBehaviorModule(ScannerModule):
                 )
             except (TypeError, ValueError):
                 entry["requests_sent"] = 0
-            if tested and point_fingerprint:
-                seen = entry.setdefault("tested_point_fingerprints", [])
-                if point_fingerprint not in seen:
-                    seen.append(point_fingerprint)
-                    entry["tested_points"] = min(1000, int(entry.get("tested_points", 0)) + 1)
+            if tested:
+                entry["tested_points"] = min(
+                    1000, int(entry.get("tested_points", 0)) + 1
+                )
+                # Only a clean, completed point is reusable on the next scan.
+                if outcome == "assessed_no_anomaly" and point_fingerprint:
+                    seen = entry.setdefault("tested_point_fingerprints", [])
+                    if point_fingerprint not in seen:
+                        seen.append(point_fingerprint)
             outcomes = entry.setdefault("outcomes", [])
             if outcome and outcome not in outcomes and len(outcomes) < 12:
                 outcomes.append(str(outcome)[:32])
@@ -800,14 +804,20 @@ class AdaptiveBehaviorModule(ScannerModule):
             entry["input_fingerprint"] = str(entry.get("input_fingerprint") or hashlib.sha256(
                 "|".join(sorted(point_fingerprints)).encode("utf-8", "replace")
             ).hexdigest())[:64]
-            entry["evidence_fingerprint"] = str(entry.get("evidence_fingerprint") or "")[:64]
+            entry["evidence_fingerprint"] = str(
+                entry.get("evidence_fingerprint") or entry.get("input_fingerprint") or ""
+            )[:64]
             entry["last_tested_at"] = datetime.now(timezone.utc).isoformat() if tested > 0 else None
             entry.pop("point_fingerprints", None)
             entry.pop("prior_tested_point_fingerprints", None)
             entry.pop("outcomes", None)
             entry.pop("initial_state", None)
             output.append(entry)
-        output.sort(key=lambda item: (-item["priority_score"], item["target_locator"], item["task_id"]))
+        output.sort(key=lambda item: (
+            -int(item.get("priority_score", 0) or 0),
+            str(item.get("target_locator") or ""),
+            str(item.get("task_id") or ""),
+        ))
         return output[:300]
 
     @staticmethod
