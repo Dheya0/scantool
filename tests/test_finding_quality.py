@@ -452,38 +452,3 @@ def test_passive_observations_are_separated_from_detection_engine_findings(monke
     assert {item["origin"] for item in finding["observation_origins"]} == {
         "passive_discovery_observation", "detection_engine"
     }
-
-    class PassiveDiscoveryModule:
-        pass
-
-    engine.passive_instances = [PassiveDiscoveryModule()]
-    engine.add_vulnerability(
-        name="Sensitive configuration observed",
-        severity="Low",
-        description="Passive observation.",
-        cwe="CWE-16",
-        remediation="Review configuration.",
-        evidence={"url": "https://target.example.test/"},
-        source_module="PassiveDiscoveryModule",
-        source_stage="discovery",
-    )
-    finding = engine.results["vulnerabilities"][0]
-    assert finding["detection_origin"] == "passive_discovery_observation"
-    assert finding["origin_stage"] == "discovery"
-
-    engine.add_vulnerability(
-        name="Sensitive configuration observed",
-        severity="Low",
-        description="Detector corroboration.",
-        cwe="CWE-16",
-        remediation="Review configuration.",
-        evidence={"url": "https://target.example.test/", "header_name": "x-test"},
-        source_module="ConfigurationDetector",
-        source_stage="detection",
-    )
-    finding = engine.results["vulnerabilities"][0]
-    assert finding["detection_origin"] == "mixed_observation_and_detection"
-    assert finding["origin_stage"] == "discovery_and_detection"
-    assert {item["origin"] for item in finding["observation_origins"]} == {
-        "passive_discovery_observation", "detection_engine"
-    }
