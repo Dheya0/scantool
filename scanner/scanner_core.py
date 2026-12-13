@@ -1911,6 +1911,13 @@ class EthicalSecurityScannerV7:
                     stop_grace = 10.0
                 stop_grace = min(max(stop_grace, 0.0), 60.0)
                 _, pending = wait(pending, timeout=stop_grace)
+                # A worker may finish at the grace-period boundary. Re-read the
+                # futures before classifying them as unresponsive to avoid turning
+                # a just-completed module into a false timeout.
+                pending = {
+                    future for future in pending
+                    if not future.done() and not future.cancelled()
+                }
 
             if pending:
                 self._force_worker_exit = True
