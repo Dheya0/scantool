@@ -31,6 +31,11 @@ _STAGE_DEPENDENCIES = {
     "correlation": ("discovery", "application_graph", "detection"),
     "verification": ("correlation",),
 }
+_STAGE_DEPENDENCY_ALLOWED_STATUSES = {
+    "detection": {
+        "application_graph": {"completed", "partial", "failed", "skipped"},
+    },
+}
 
 
 class PipelineTransitionError(ValueError):
@@ -139,9 +144,12 @@ def record_pipeline_stage(
 
     if normalized_status in {"running", "completed", "partial"}:
         dependencies = _STAGE_DEPENDENCIES.get(stage, ())
+        allowed_by_dependency = _STAGE_DEPENDENCY_ALLOWED_STATUSES.get(stage, {})
         unsatisfied = [
             dependency for dependency in dependencies
-            if pipeline["stages"][dependency].get("status") not in _STAGE_SUCCESS_STATUSES
+            if pipeline["stages"][dependency].get("status") not in (
+                allowed_by_dependency.get(dependency, _STAGE_SUCCESS_STATUSES)
+            )
         ]
         if unsatisfied:
             raise PipelineTransitionError(
