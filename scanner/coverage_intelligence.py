@@ -186,6 +186,19 @@ def build_asset_coverage(
             prefix = locator.split("|", 1)[0] if "|" in locator else locator
             node_endpoint_locator[key] = prefix
 
+    # Carry HTTP method constraints from form/API-operation nodes to their
+    # input fields. Generic crawler routes are not method-constrained because
+    # a discovered page may expose both GET and state-changing API operations.
+    node_method_by_key = {}
+    for key, node in node_by_key.items():
+        asset_type = _safe_text(node.get("type"), 48)
+        attributes = node.get("attributes", {})
+        attributes = attributes if isinstance(attributes, dict) else {}
+        if asset_type in _FORM_TYPES | _OPERATION_TYPES | {"api_endpoint", "rpc_endpoint", "websocket_endpoint"}:
+            method = _safe_text(attributes.get("method"), 12).upper()
+            if method and method not in {"ANY", "UNKNOWN"}:
+                node_method_by_key[key] = method
+
     # Correct any operation/form/input ownership from typed graph relationships.
     for edge in edges:
         if not isinstance(edge, dict):
@@ -195,6 +208,16 @@ def build_asset_coverage(
         relation = _safe_text(edge.get("type"), 48)
         if source not in node_by_key or target not in node_by_key:
             continue
+        edge_attributes = edge.get("attributes", {})
+        edge_attributes = edge_attributes if isinstance(edge_attributes, dict) else {}
+        edge_method = _safe_text(edge_attributes.get("method"), 12).upper()
+        source_method = node_method_by_key.get(source, "")
+        inherited_method = (
+            edge_method if edge_method and edge_method not in {"ANY", "UNKNOWN"}
+            else source_method
+        )
+        if inherited_method and not node_method_by_key.get(target):
+            node_method_by_key[target] = inherited_method
         if relation in {"supports_operation", "accepts_input", "receives_browser_form"}:
             node_endpoint_locator[target] = endpoint_locator_by_key.get(
                 source, node_endpoint_locator.get(source, "")
@@ -241,7 +264,7 @@ def build_asset_coverage(
         discovery_observations = list(discovery_by_locator.get(endpoint_locator, [])) if endpoint_locator else []
         attempted_observations = list(attempts_by_locator.get(endpoint_locator, [])) if endpoint_locator else []
 
-        method = _safe_text(attributes.get("method"), 12).upper()
+        method = node_method_by_key.get(key, "")
         if method and method not in {"ANY", "UNKNOWN"}:
             observations = [
                 item for item in observations
