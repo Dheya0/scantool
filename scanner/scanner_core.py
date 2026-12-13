@@ -2641,6 +2641,9 @@ class EthicalSecurityScannerV7:
                             "verification": f.get("verification", {}),
                             "correlation": f.get("correlation", {}),
                             "source_modules": f.get("source_modules", []),
+                            "detection_origin": f.get("detection_origin"),
+                            "origin_stage": f.get("origin_stage"),
+                            "observation_origins": f.get("observation_origins", []),
                             "aliases": f.get("aliases", []),
                             "priority_score": f.get("priority_score"),
                             "priority_band": f.get("priority_band"),
@@ -2949,6 +2952,7 @@ class EthicalSecurityScannerV7:
             if source_value and source_value in passive_names
             else "detection_engine"
         )
+        origin_stage = "discovery" if detection_origin == "passive_discovery_observation" else "detection"
         identity = build_finding_identity(
             finding_name, cwe_value, normalized_evidence, source_value
         )
@@ -3114,11 +3118,20 @@ class EthicalSecurityScannerV7:
                 if origin_record not in origins:
                     origins.append(origin_record)
                 existing["observation_origins"] = origins[-20:]
+                origin_kinds = {
+                    item.get("origin") for item in origins if isinstance(item, dict)
+                }
                 existing["detection_origin"] = (
                     "mixed_observation_and_detection"
-                    if {item.get("origin") for item in origins if isinstance(item, dict)}
-                    == {"passive_discovery_observation", "detection_engine"}
+                    if origin_kinds == {
+                        "passive_discovery_observation", "detection_engine"
+                    }
                     else detection_origin
+                )
+                existing["origin_stage"] = (
+                    "discovery_and_detection"
+                    if len(origin_kinds) > 1
+                    else origin_stage
                 )
                 existing["last_observed_at"] = observed_at
                 return
@@ -3172,6 +3185,7 @@ class EthicalSecurityScannerV7:
                 "source_module": source_value,
                 "source_modules": [source_value] if source_value else [],
                 "detection_origin": detection_origin,
+                "origin_stage": origin_stage,
                 "observation_origins": ([{
                     "module": source_value,
                     "origin": detection_origin,
