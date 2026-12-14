@@ -1122,6 +1122,8 @@ class APIContractSecurityModule(ScannerModule):
                     session.close()
                 except Exception:
                     pass
+        return result
+
     def _run_authorization_matrix(self, operations: list[tuple[dict, dict]]) -> dict:
         """Compare declared allow/deny policy across distinct identities on synthetic GET resources."""
         options = getattr(self.context, "options", {}) or {}
@@ -1133,6 +1135,7 @@ class APIContractSecurityModule(ScannerModule):
             str(item.get("role") or "").casefold()
             for item in identities if isinstance(item, dict) and item.get("role")
         })
+        self.context.set_shared_data("authorization_matrix_cells", [])
         result = {
             "identities_configured": len(identities),
             "roles_configured": len(roles),
@@ -1263,7 +1266,9 @@ class APIContractSecurityModule(ScannerModule):
                     if expected == "allow" and marker_observed:
                         cell["outcome"] = "passed"
                         result["cells_passed"] += 1
-                    elif expected == "deny" and not marker_observed:
+                    elif expected == "deny" and not marker_observed and (
+                        status in {401, 403, 404} or 200 <= status < 300
+                    ):
                         cell["outcome"] = "passed"
                         result["cells_passed"] += 1
                     elif expected == "deny" and marker_observed:
@@ -1318,7 +1323,5 @@ class APIContractSecurityModule(ScannerModule):
                     identity["session"].close()
                 except Exception:
                     pass
-
-        return result
 
         return result
