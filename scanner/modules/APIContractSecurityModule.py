@@ -929,6 +929,7 @@ class APIContractSecurityModule(ScannerModule):
                 url = str(fixture.get("url") or "")
                 owner = str(fixture.get("owner_account") or "").casefold()
                 marker = str(fixture.get("owner_marker") or "")
+                resource_marker = str(fixture.get("resource_marker") or "")
                 operation_id = str(fixture.get("operation_id") or "")
                 raw_restricted_properties = fixture.get("restricted_property_names", [])
                 restricted_properties = [
@@ -937,6 +938,13 @@ class APIContractSecurityModule(ScannerModule):
                     if isinstance(item, str)
                     and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", item.strip())
                 ]
+                if restricted_properties and not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", resource_marker):
+                    restricted_properties = []
+                    result["bopla_not_tested"] += 1
+                    reasons = result["bopla_not_tested_reasons"]
+                    reasons["shared_synthetic_resource_marker_required"] = (
+                        reasons.get("shared_synthetic_resource_marker_required", 0) + 1
+                    )
                 if fixture.get("synthetic") is not True or owner not in {"primary", "secondary"} or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", marker) or not url:
                     mark_not_tested("invalid_synthetic_fixture_metadata")
                     continue
@@ -992,7 +1000,17 @@ class APIContractSecurityModule(ScannerModule):
                         if path.casefold() in {name.casefold() for name in restricted_properties}
                         or path.split(".")[-1].casefold() in {name.casefold() for name in restricted_properties}
                     })[:20]
-                    if owner_ok and owner_visible and _is_success(other_response.status_code):
+                    same_synthetic_resource = bool(
+                        resource_marker
+                        and resource_marker in owner_body
+                        and resource_marker in other_body
+                    )
+                    if (
+                        owner_ok
+                        and owner_visible
+                        and _is_success(other_response.status_code)
+                        and same_synthetic_resource
+                    ):
                         result["bopla_tested"] += 1
                         if foreign_visible:
                             result["bopla_verified"] += 1
@@ -1001,8 +1019,8 @@ class APIContractSecurityModule(ScannerModule):
                                 severity="High",
                                 description=(
                                     "A property explicitly designated as owner-restricted in a synthetic API fixture "
-                                    "was present in the response received by a different configured test identity. "
-                                    "Only property names and response hashes are retained."
+                                    "was present for a second test identity on the same independently marked synthetic "
+                                    "resource. Only property names and response hashes are retained."
                                 ),
                                 cwe="CWE-213",
                                 remediation=(
@@ -1021,6 +1039,8 @@ class APIContractSecurityModule(ScannerModule):
                                     "owner_body_sha256": _sha256(owner_body),
                                     "other_body_sha256": _sha256(other_body),
                                     "owner_marker_sha256": _sha256(marker),
+                                    "shared_resource_marker_sha256": _sha256(resource_marker),
+                                    "same_synthetic_resource_observed": True,
                                     "synthetic_fixture_confirmed": True,
                                     "restricted_property_values_persisted": False,
                                     "state_change_attempted": False,
@@ -1036,6 +1056,7 @@ class APIContractSecurityModule(ScannerModule):
                             "owner_response_marker_missing" if not owner_ok
                             else "owner_restricted_properties_not_present" if not owner_visible
                             else "other_identity_response_not_successful" if not _is_success(other_response.status_code)
+                            else "shared_synthetic_resource_marker_not_observed" if not same_synthetic_resource
                             else "restricted_property_comparison_unavailable"
                         )
                         bopla_reasons = result["bopla_not_tested_reasons"]
