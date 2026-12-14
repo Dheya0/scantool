@@ -63,6 +63,35 @@ def _engine(response_limit=16 * 1024):
     return engine
 
 
+
+
+
+def test_central_request_gate_applies_to_passive_discovery_transports(monkeypatch):
+    monkeypatch.setattr(core, "redis_client", None)
+    engine = _engine()
+    engine.options = {"assessment_mode": "adaptive"}
+
+    assert engine._safe_request_permitted(
+        "GET",
+        "https://app.example.test/catalog?page=2",
+        {"headers": {"User-Agent": "crawler"}},
+        passive_discovery=True,
+    )
+    assert not engine._safe_request_permitted(
+        "GET",
+        "https://app.example.test/logout",
+        {"headers": {"User-Agent": "crawler"}},
+        passive_discovery=True,
+    )
+    assert not engine._safe_request_permitted(
+        "POST",
+        "https://app.example.test/catalog",
+        {"headers": {"User-Agent": "crawler"}},
+        passive_discovery=True,
+    )
+    assert engine.results["scan_stats"]["requests_blocked"] == 2
+
+
 def test_discovery_url_sanitizer_rejects_scope_escape_credentials_and_redacts_sensitive_values():
     policy = _policy()
 
