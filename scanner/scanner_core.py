@@ -1727,10 +1727,13 @@ class EthicalSecurityScannerV7:
         # an active RPC invocation when an exact read-only method allowlist and
         # operator consent were supplied.
         browser_observations = self.context.get_shared_data("browser_network_observations", []) or []
-        if any(
-            isinstance(item, dict)
-            and item.get("protocol") in {"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"}
-            for item in browser_observations
+        if (
+            protocols.intersection({"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"})
+            or any(
+                isinstance(item, dict)
+                and item.get("protocol") in {"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"}
+                for item in browser_observations
+            )
         ):
             candidates.append((
                 "ProtocolSecurityModule",
