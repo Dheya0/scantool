@@ -1,6 +1,7 @@
 """Inventory-first JSON-RPC, XML-RPC, gRPC, and gRPC-Web metadata adapters."""
 import base64
 import binascii
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
