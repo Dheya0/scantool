@@ -76,6 +76,13 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         ] if isinstance(websocket_frames, list) else []
         websocket_capture = self.context.get_shared_data("websocket_frame_capture_summary", {})
         websocket_capture = websocket_capture if isinstance(websocket_capture, dict) else {}
+        websocket_capture_status = str(
+            websocket_capture.get("capture_status")
+            or ("captured" if "frame_capture_complete" in websocket_capture else "not_reported")
+        )[:40]
+        websocket_capture_skip_reason = str(
+            websocket_capture.get("skip_reason_code") or ""
+        )[:160]
 
         ordered = sorted(
             observations,
@@ -401,8 +408,10 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
                 for item in observations if item.get("resource_type") == "WebSocket"
             ),
             "websocket_frame_payloads_persisted": False,
+            "websocket_frame_capture_status": websocket_capture_status,
+            "websocket_frame_capture_skip_reason": websocket_capture_skip_reason,
             "websocket_frame_capture_complete": bool(
-                websocket_capture.get("frame_capture_complete", True)
+                websocket_capture.get("frame_capture_complete", False)
             ),
             "sse_streams_observed": sum(
                 1 for item in observations if item.get("resource_type") == "EventSource"
