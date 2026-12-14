@@ -549,3 +549,90 @@ def test_sync_html_crawl_uses_streaming_reader_without_accessing_response_text()
 
     assert parsed == ["<html><body>safe</body></html>"]
     assert response.closed is True
+
+
+
+def test_js_analyzer_recovers_http_methods_from_request_config_objects():
+    context = FakeDiscoveryContext()
+    source = r"""
+        axios.request({
+            url: "/api/items?category=tools&access_token=must-not-persist",
+            method: "DELETE",
+            data: { displayName: "private-body-value", nested: { count: 2 } },
+            headers: { Authorization: "Bearer synthetic-private-token" }
+        });
+        $.ajax({
+            url: "/api/search",
+            type: "POST",
+            data: { query: "private-search-term", page: 3 }
+        });
+        $http({
+            url: "/api/orders",
+            method: "PUT",
+            data: { status: "private-order-state" }
+        });
+        axios.request({ url: "https://outside.invalid/private", method: "PATCH" });
+    """
+
+    result = analyse_javascript(
+        source,
+        "https://app.example.test/assets/request-client.js",
+        "https://app.example.test/catalog",
+        context,
+    )
+
+    routes = {
+        (item["url"], item["method"]): item
+        for item in result["endpoints"]
+    }
+    assert routes[("https://app.example.test/api/items?category=", "DELETE")]["evidence"] == (
+        "javascript_request_config"
+    )
+    assert routes[("https://app.example.test/api/search", "POST")]["method_source"] == "explicit"
+    assert routes[("https://app.example.test/api/orders", "PUT")]["method"] == "PUT"
+    assert not any("outside.invalid" in item["url"] for item in result["endpoints"])
+    assert not any(
+        item["method"] == "GET" and item["url"] == "https://app.example.test/api/items?category="
+        for item in result["endpoints"]
+    )
+    serialized = json.dumps(result)
+    for secret in (
+        "must-not-persist",
+        "private-body-value",
+        "synthetic-private-token",
+        "private-search-term",
+        "private-order-state",
+    ):
+        assert secret not in serialized
+
+
+def test_js_analyzer_resolves_axios_base_url_and_default_method_without_losing_nested_commas():
+    context = FakeDiscoveryContext()
+    source = r"""
+        axios.request({
+            baseURL: "/api/v2",
+            url: "catalog/items",
+            params: { filter: "active", fields: ["id", "name"] },
+            transformRequest: [function (data) { return data; }],
+            headers: { "X-Mode": "safe" }
+        });
+    """
+
+    result = analyse_javascript(
+        source,
+        "https://app.example.test/assets/client.js",
+        "https://app.example.test/catalog",
+        context,
+    )
+
+    endpoint = next(
+        item for item in result["endpoints"]
+        if item["url"] == "https://app.example.test/api/v2/catalog/items"
+    )
+    assert endpoint["method"] == "GET"
+    assert endpoint["method_source"] == "framework_default"
+    assert endpoint["evidence"] == "javascript_request_config"
+    assert ("filter", "query") in {
+        (item["name"], item["location"]) for item in endpoint["parameters"]
+    }
+    assert "active" not in json.dumps(result)

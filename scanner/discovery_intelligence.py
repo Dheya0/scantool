@@ -47,9 +47,9 @@ _CALL_PATTERNS = (
     re.compile(
         r"""(?is)\bnew\s+(?P<protocol>WebSocket|EventSource)\s*\(\s*(['"\x60])(?P<url>.*?)\2""",
     ),
-    re.compile(
-        r"""(?is)\b(?:url|endpoint|baseURL|baseUrl)\s*:\s*(['"\x60])(?P<url>.*?)\1""",
-    ),
+)
+_REQUEST_CONFIG_CALL_PATTERN = re.compile(
+    r"(?is)(?<![\w$])(?:(?:axios|http|client|api)\s*\.\s*request|axios|(?:\$|jQuery)\s*\.\s*ajax|\$http)\s*\(\s*\{"
 )
 _IMPORT_PATTERN = re.compile(
     r"""(?is)(?:\bimport\s*(?:[^;]*?\sfrom\s*)?|\bexport\s+[^;]*?\sfrom\s*|\bimport\s*\(|\brequire\s*\()\s*(['"])(?P<url>[^'"]{1,500})\1"""
@@ -151,6 +151,217 @@ def _parameter_records(source: str, url: str):
     ]
 
 
+
+def _extract_balanced_js_object(source: str, start: int, max_chars: int = 12000):
+    """Return one bounded JS object literal, respecting strings and comments."""
+    if not isinstance(source, str) or start < 0 or start >= len(source) or source[start] != "{":
+        return None
+    end_limit = min(len(source), start + max_chars)
+    depth = 0
+    quote = None
+    escaped = False
+    line_comment = False
+    block_comment = False
+    index = start
+    while index < end_limit:
+        char = source[index]
+        next_char = source[index + 1] if index + 1 < end_limit else ""
+        if line_comment:
+            if char in "\r\n":
+                line_comment = False
+            index += 1
+            continue
+        if block_comment:
+            if char == "*" and next_char == "/":
+                block_comment = False
+                index += 2
+            else:
+                index += 1
+            continue
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if char == "/" and next_char == "/":
+            line_comment = True
+            index += 2
+            continue
+        if char == "/" and next_char == "*":
+            block_comment = True
+            index += 2
+            continue
+        if char in ("'", '"', chr(96)):
+            quote = char
+            index += 1
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:index + 1]
+        index += 1
+    return None
+
+
+def _split_js_object_properties(object_literal: str):
+    """Split only top-level object properties; nested values remain opaque."""
+    if not isinstance(object_literal, str) or len(object_literal) < 2:
+        return {}
+    source = object_literal[1:-1]
+    parts = []
+    start = 0
+    curly = square = paren = 0
+    quote = None
+    escaped = False
+    line_comment = block_comment = False
+    index = 0
+    while index < len(source):
+        char = source[index]
+        next_char = source[index + 1] if index + 1 < len(source) else ""
+        if line_comment:
+            if char in "\r\n":
+                line_comment = False
+            index += 1
+            continue
+        if block_comment:
+            if char == "*" and next_char == "/":
+                block_comment = False
+                index += 2
+            else:
+                index += 1
+            continue
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if char == "/" and next_char == "/":
+            line_comment = True
+            index += 2
+            continue
+        if char == "/" and next_char == "*":
+            block_comment = True
+            index += 2
+            continue
+        if char in ("'", '"', chr(96)):
+            quote = char
+        elif char == "{":
+            curly += 1
+        elif char == "}":
+            curly = max(0, curly - 1)
+        elif char == "[":
+            square += 1
+        elif char == "]":
+            square = max(0, square - 1)
+        elif char == "(":
+            paren += 1
+        elif char == ")":
+            paren = max(0, paren - 1)
+        elif char == "," and curly == square == paren == 0:
+            parts.append(source[start:index].strip())
+            start = index + 1
+        index += 1
+    if source[start:].strip():
+        parts.append(source[start:].strip())
+
+    properties = {}
+    for part in parts[:100]:
+        curly = square = paren = 0
+        quote = None
+        escaped = False
+        colon = -1
+        for index, char in enumerate(part):
+            if quote:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == quote:
+                    quote = None
+                continue
+            if char in ("'", '"', chr(96)):
+                quote = char
+            elif char == "{":
+                curly += 1
+            elif char == "}":
+                curly = max(0, curly - 1)
+            elif char == "[":
+                square += 1
+            elif char == "]":
+                square = max(0, square - 1)
+            elif char == "(":
+                paren += 1
+            elif char == ")":
+                paren = max(0, paren - 1)
+            elif char == ":" and curly == square == paren == 0:
+                colon = index
+                break
+        if colon <= 0:
+            continue
+        raw_key = part[:colon].strip()
+        key_match = re.fullmatch(r"""(?s)(?:'([^'\\]*)'|"([^"\\]*)"|([A-Za-z_$][\w$.-]{0,79}))""", raw_key)
+        if not key_match:
+            continue
+        key = next((value for value in key_match.groups() if value is not None), "")
+        properties[key.casefold()] = part[colon + 1:].strip()
+    return properties
+
+
+def _js_string_literal(value: str) -> str:
+    """Read one quoted JS literal without evaluating JavaScript."""
+    raw = str(value or "").strip()
+    if len(raw) < 2 or raw[0] not in ("'", '"', chr(96)) or raw[-1] != raw[0]:
+        return ""
+    inner = raw[1:-1]
+    if raw[0] == chr(96) and re.search(r"\$\{", inner):
+        return inner
+    inner = inner.replace("\\\\/", "/")
+    inner = inner.replace("\\\\'", "'").replace('\\\\"', '"').replace("\\\\" + chr(96), chr(96))
+    return inner
+
+
+def _request_config_records(source: str):
+    """Yield bounded request-config object properties without evaluating JS."""
+    records = []
+    for match in _REQUEST_CONFIG_CALL_PATTERN.finditer(source):
+        object_literal = _extract_balanced_js_object(source, match.end() - 1)
+        if not object_literal:
+            continue
+        properties = _split_js_object_properties(object_literal)
+        raw_url = _js_string_literal(
+            properties.get("url") or properties.get("uri") or properties.get("endpoint") or ""
+        )
+        if not raw_url:
+            continue
+        raw_method = _js_string_literal(
+            properties.get("method") or properties.get("type") or ""
+        )
+        method = raw_method.upper() if raw_method else "GET"
+        if method not in _HTTP_METHODS:
+            continue
+        base_url = _js_string_literal(properties.get("baseurl") or "")
+        records.append({
+            "url": raw_url,
+            "method": method,
+            "method_source": "explicit" if raw_method else "framework_default",
+            "base_url": base_url,
+            "source": object_literal,
+        })
+        if len(records) >= MAX_JS_ENDPOINTS:
+            break
+    return records
+
+
 def analyse_javascript(source: str, script_url: str, page_url: str, context):
     """Extract bounded endpoint, import and input-name metadata from one JS source."""
     if not isinstance(source, str) or not source:
@@ -215,6 +426,64 @@ def analyse_javascript(source: str, script_url: str, page_url: str, context):
                 }
             if len(endpoints) >= MAX_JS_ENDPOINTS:
                 break
+        if len(endpoints) >= MAX_JS_ENDPOINTS:
+            break
+
+    # Request-config APIs store URL and HTTP method in the same object. Parse
+    # only top-level scalar fields so nested "method" keys cannot override it.
+    for config in _request_config_records(source):
+        raw = _normalise_js_literal(config["url"])
+        if not raw or raw.lower().startswith(("javascript:", "data:", "blob:", "#")):
+            continue
+        request_base = safe_script
+        if config.get("base_url"):
+            normalized_base = _normalise_js_literal(config["base_url"])
+            request_base = _safe_url(context, normalized_base, safe_script)
+            if not request_base:
+                continue
+        if config.get("base_url") and not urlsplit(raw).scheme and not raw.startswith("//"):
+            resolved_raw = urljoin(request_base.rstrip("/") + "/", raw.lstrip("/"))
+        else:
+            resolved_raw = raw
+        safe_endpoint = _safe_url(context, resolved_raw, request_base)
+        if not safe_endpoint:
+            continue
+        endpoint_parts = urlsplit(safe_endpoint)
+        safe_query_names = [
+            key for key, _value in parse_qsl(
+                endpoint_parts.query, keep_blank_values=True, max_num_fields=100
+            )
+            if key and not _SENSITIVE_PARAMETER.search(key)
+        ]
+        safe_endpoint = urlunsplit((
+            endpoint_parts.scheme, endpoint_parts.netloc, endpoint_parts.path,
+            urlencode([(key, "") for key in sorted(set(safe_query_names))[:40]]), "",
+        ))
+        path = urlsplit(safe_endpoint).path.lower()
+        if any(path.endswith(suffix) for suffix in _STATIC_SUFFIXES):
+            continue
+        method = config["method"]
+        identity = (safe_endpoint, method, "http_api")
+        parameters = _parameter_records(config["source"], safe_endpoint)
+        if identity in endpoints:
+            known = {
+                (item["name"], item["location"])
+                for item in endpoints[identity]["parameters"]
+            }
+            endpoints[identity]["parameters"].extend(
+                item for item in parameters
+                if (item["name"], item["location"]) not in known
+            )
+            endpoints[identity]["parameters"] = endpoints[identity]["parameters"][:MAX_JS_PARAMETERS]
+        else:
+            endpoints[identity] = {
+                "url": safe_endpoint,
+                "method": method,
+                "protocol": "http_api",
+                "parameters": parameters,
+                "evidence": "javascript_request_config",
+                "method_source": config["method_source"],
+            }
         if len(endpoints) >= MAX_JS_ENDPOINTS:
             break
 
