@@ -65,6 +65,8 @@ class _Context:
     def make_scoped_session_request(self, session, method, url, **kwargs):
         identity = session.cookies.values.get("identity", "")
         self.calls.append((identity, method, url, kwargs))
+        if self.response_factory and not identity:
+            return self.response_factory("anonymous", method, url, kwargs)
         if "owner_marker" in url or url.endswith("/records/fixture-001"):
             if identity == "primary":
                 return _Response(200, '{"marker":"SYNTHETIC-OWNER-MARKER-123"}')
@@ -197,7 +199,7 @@ def test_security_requirement_is_checked_with_a_fresh_unauthenticated_session():
     )
     APIContractSecurityModule(context).run()
 
-    assert calls == ["primary", "primary"]
+    assert calls == ["primary", "anonymous"]
     assert any(
         finding["name"] == "OpenAPI Authentication Requirement Mismatch Candidate"
         for finding in context.findings
