@@ -474,6 +474,25 @@ class APIContractSecurityModule(ScannerModule):
         })
         summary["requests_sent"] += bola["requests_sent"]
         summary["requests_blocked"] += bola["requests_blocked"]
+
+        authorization_matrix = self._run_authorization_matrix(operations)
+        summary.update({
+            "authorization_matrix_identities_configured": authorization_matrix["identities_configured"],
+            "authorization_matrix_roles_configured": authorization_matrix["roles_configured"],
+            "authorization_matrix_fixtures_configured": authorization_matrix["fixtures_configured"],
+            "authorization_matrix_cells_tested": authorization_matrix["cells_tested"],
+            "authorization_matrix_cells_passed": authorization_matrix["cells_passed"],
+            "authorization_matrix_violations": authorization_matrix["violations"],
+            "authorization_matrix_unexpected_denials": authorization_matrix["unexpected_denials"],
+            "authorization_matrix_not_tested": authorization_matrix["not_tested"],
+            "authorization_matrix_not_tested_reasons": dict(authorization_matrix["not_tested_reasons"]),
+            "authorization_matrix_requests_sent": authorization_matrix["requests_sent"],
+            "authorization_matrix_requests_blocked": authorization_matrix["requests_blocked"],
+            "authorization_matrix_state_changing_requests_sent": False,
+        })
+        summary["requests_sent"] += authorization_matrix["requests_sent"]
+        summary["requests_blocked"] += authorization_matrix["requests_blocked"]
+
         summary["state_changing_requests_sent"] = False
         self.context.set_shared_data("api_security_summary", summary)
         self.logger.info("API contract security assessment summary: %s", summary)
@@ -1103,4 +1122,203 @@ class APIContractSecurityModule(ScannerModule):
                     session.close()
                 except Exception:
                     pass
+    def _run_authorization_matrix(self, operations: list[tuple[dict, dict]]) -> dict:
+        """Compare declared allow/deny policy across distinct identities on synthetic GET resources."""
+        options = getattr(self.context, "options", {}) or {}
+        identities = options.get("api_authorization_test_identities", [])
+        fixtures = options.get("api_authorization_matrix_fixtures", [])
+        identities = identities if isinstance(identities, list) else []
+        fixtures = fixtures if isinstance(fixtures, list) else []
+        roles = sorted({
+            str(item.get("role") or "").casefold()
+            for item in identities if isinstance(item, dict) and item.get("role")
+        })
+        result = {
+            "identities_configured": len(identities),
+            "roles_configured": len(roles),
+            "fixtures_configured": len(fixtures),
+            "cells_tested": 0,
+            "cells_passed": 0,
+            "violations": 0,
+            "unexpected_denials": 0,
+            "not_tested": 0,
+            "not_tested_reasons": {},
+            "requests_sent": 0,
+            "requests_blocked": 0,
+        }
+
+        def skip(reason: str, count: int = 1):
+            result["not_tested"] += count
+            reasons = result["not_tested_reasons"]
+            reasons[reason] = reasons.get(reason, 0) + count
+
+        if not identities and not fixtures:
+            return result
+        if (
+            options.get("api_authorization_matrix_authorized") is not True
+            or options.get("api_authorization_matrix_synthetic_records_confirmed") is not True
+            or len(identities) < 2
+            or len(roles) < 2
+            or not fixtures
+        ):
+            skip("explicit_multi_role_consent_distinct_identities_and_synthetic_fixtures_required", max(1, len(fixtures)))
+            return result
+
+        sessions = {}
+        try:
+            for identity in identities[:8]:
+                if not isinstance(identity, dict):
+                    continue
+                identity_id = str(identity.get("identity_id") or "")
+                role = str(identity.get("role") or "").casefold()
+                cookies = identity.get("cookies")
+                fingerprint = self._cookie_fingerprint(cookies)
+                if not identity_id or not role or not fingerprint:
+                    skip("identity_cookie_session_missing")
+                    continue
+                if any(
+                    existing.get("fingerprint") == fingerprint
+                    for existing in sessions.values()
+                ):
+                    skip("duplicate_identity_cookie_session")
+                    continue
+                sessions[identity_id] = {
+                    "role": role,
+                    "fingerprint": fingerprint,
+                    "session": self._build_identity_session(cookies),
+                }
+
+            for fixture in fixtures[:12]:
+                if not isinstance(fixture, dict):
+                    skip("fixture_must_be_an_object")
+                    continue
+                url = str(fixture.get("url") or "")
+                operation_id = str(fixture.get("operation_id") or "")
+                resource_marker = str(fixture.get("resource_marker") or "")
+                expectations = fixture.get("expected_access_by_role", {})
+                if (
+                    fixture.get("synthetic") is not True
+                    or not url
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", resource_marker)
+                    or not isinstance(expectations, dict)
+                    or not self.context.is_in_scope(url)
+                ):
+                    skip("invalid_or_out_of_scope_synthetic_matrix_fixture")
+                    continue
+                if not is_critical_route_active_test_allowed(url, options):
+                    skip("critical_route_requires_exact_path_approval")
+                    continue
+                if is_stateful_request_target(url):
+                    skip("stateful_route_not_eligible")
+                    continue
+                matching_operation = next((
+                    (form, contract) for form, contract in operations
+                    if str(contract.get("operation_id") or "") == operation_id
+                    and _path_template_matches(str(form.get("url") or ""), url)
+                    and str(contract.get("method") or "").upper() == "GET"
+                ), None)
+                if matching_operation is None or "{" in url or "}" in url:
+                    skip("no_matching_openapi_get_path_template")
+                    continue
+
+                for identity_id, identity in sessions.items():
+                    role = identity["role"]
+                    expected = str(expectations.get(role) or "").casefold()
+                    if expected not in {"allow", "deny"}:
+                        skip("role_expectation_missing")
+                        continue
+                    if self.context.remaining_scan_seconds <= 1 or self._requests >= self.MAX_REQUESTS:
+                        skip("verification_time_or_request_budget_exhausted", len(sessions))
+                        break
+                    response, _reason, sent = self._request(
+                        url, {}, isolated_session=identity["session"]
+                    )
+                    if sent and response is not None:
+                        result["requests_sent"] += 1
+                    elif sent:
+                        result["requests_blocked"] += 1
+                    if response is None:
+                        skip("identity_request_unavailable")
+                        continue
+
+                    status = int(getattr(response, "status_code", 0) or 0)
+                    body = str(getattr(response, "text", "") or "")[:MAX_BODY_BYTES]
+                    marker_observed = bool(
+                        200 <= status < 300 and resource_marker in body
+                    )
+                    result["cells_tested"] += 1
+                    cell = {
+                        "identity_id": identity_id[:48],
+                        "role": role[:48],
+                        "operation_id": operation_id[:120],
+                        "expected_access": expected,
+                        "http_status": status,
+                        "resource_marker_observed": marker_observed,
+                        "resource_marker_sha256": _sha256(resource_marker),
+                        "response_sha256": _sha256(body),
+                        "response_values_persisted": False,
+                        "cookie_values_persisted": False,
+                    }
+
+                    if expected == "allow" and marker_observed:
+                        cell["outcome"] = "passed"
+                        result["cells_passed"] += 1
+                    elif expected == "deny" and not marker_observed:
+                        cell["outcome"] = "passed"
+                        result["cells_passed"] += 1
+                    elif expected == "deny" and marker_observed:
+                        cell["outcome"] = "verified_violation"
+                        result["violations"] += 1
+                        self.context.add_vulnerability(
+                            name="Multi-Role Authorization Policy Violation (Synthetic Resource)",
+                            severity="High",
+                            description=(
+                                "A synthetic resource marker was returned to an identity whose configured role "
+                                "was explicitly expected to be denied access. The comparison used an operator-"
+                                "declared OpenAPI GET operation and a dedicated test identity."
+                            ),
+                            cwe="CWE-862",
+                            remediation=(
+                                "Enforce role and resource authorization server-side for every API operation. "
+                                "Use deny-by-default policy and test each role against owned and non-owned synthetic resources."
+                            ),
+                            evidence={
+                                "url": url,
+                                "method": "GET",
+                                "operation_id": operation_id,
+                                "identity_id": identity_id[:48],
+                                "role": role[:48],
+                                "expected_access": "deny",
+                                "observed_access": "allow",
+                                "http_status": status,
+                                "resource_marker_sha256": _sha256(resource_marker),
+                                "response_sha256": _sha256(body),
+                                "synthetic_fixture_confirmed": True,
+                                "state_change_attempted": False,
+                                "response_values_persisted": False,
+                                "cookie_values_persisted": False,
+                            },
+                            confidence=0.97,
+                            source_module=self.__class__.__name__,
+                        )
+                    elif expected == "allow" and status in {401, 403, 404}:
+                        cell["outcome"] = "unexpected_denial"
+                        result["unexpected_denials"] += 1
+                    else:
+                        cell["outcome"] = "inconclusive"
+                        skip("response_did_not_prove_declared_access_policy")
+                    # Matrix output contains only labels, status, hashes, and booleans.
+                    matrix_cells = self.context.get_shared_data("authorization_matrix_cells", []) or []
+                    if isinstance(matrix_cells, list) and len(matrix_cells) < 256:
+                        matrix_cells.append(cell)
+                        self.context.set_shared_data("authorization_matrix_cells", matrix_cells)
+        finally:
+            for identity in sessions.values():
+                try:
+                    identity["session"].close()
+                except Exception:
+                    pass
+
+        return result
+
         return result
