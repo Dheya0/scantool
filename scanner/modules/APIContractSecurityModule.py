@@ -325,6 +325,7 @@ class APIContractSecurityModule(ScannerModule):
             "response_contracts_checked": 0,
             "contract_mismatches": 0,
             "authentication_contract_candidates": 0,
+            "authentication_checks_skipped_no_authenticated_session": 0,
             "mass_assignment_review_candidates": 0,
             "bola_fixtures_configured": 0,
             "bola_fixtures_tested": 0,
@@ -609,38 +610,48 @@ class APIContractSecurityModule(ScannerModule):
         # Check security requirements using an isolated empty session. Cookies,
         # login state, and bearer headers from the primary scan are not forwarded.
         if contract.get("security_required") is True and _is_success(baseline_status):
-            session = self.context.create_scoped_session()
-            try:
-                anonymous, _reason, sent = self._request(url, params, isolated_session=session)
-            finally:
+            options = getattr(self.context, "options", {}) or {}
+            authenticated_session_present = bool(
+                options.get("cookies")
+                or options.get("username_value")
+                or options.get("username_value_2")
+                or options.get("authorization_header")
+            )
+            if not authenticated_session_present:
+                result["authentication_checks_skipped_no_authenticated_session"] += 1
+            else:
+                session = self.context.create_scoped_session()
                 try:
-                    session.close()
-                except Exception:
-                    pass
-            result["requests_sent"] += int(sent and anonymous is not None)
-            result["requests_blocked"] += int(sent and anonymous is None)
-            if anonymous is not None and _is_success(getattr(anonymous, "status_code", 0)):
-                result["authentication_contract_candidates"] += 1
-                self._add_contract_finding(
-                    name="OpenAPI Authentication Requirement Mismatch Candidate",
-                    severity="Info",
-                    cwe="CWE-306",
-                    url=url,
-                    contract=contract,
-                    parameter="",
-                    evidence={
-                        "url": url,
-                        "method": "GET",
-                        "operation_id": contract.get("operation_id") or "",
-                        "security_required": True,
-                        "security_schemes": contract.get("security_schemes", [])[:10],
-                        "authenticated_status": baseline_status,
-                        "anonymous_status": int(anonymous.status_code),
-                        "candidate_only": True,
-                        "anonymous_response_body_persisted": False,
-                    },
-                    confidence=0.35,
-                )
+                    anonymous, _reason, sent = self._request(url, params, isolated_session=session)
+                finally:
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+                result["requests_sent"] += int(sent and anonymous is not None)
+                result["requests_blocked"] += int(sent and anonymous is None)
+                if anonymous is not None and _is_success(getattr(anonymous, "status_code", 0)):
+                    result["authentication_contract_candidates"] += 1
+                    self._add_contract_finding(
+                        name="OpenAPI Authentication Requirement Mismatch Candidate",
+                        severity="Info",
+                        cwe="CWE-306",
+                        url=url,
+                        contract=contract,
+                        parameter="",
+                        evidence={
+                            "url": url,
+                            "method": "GET",
+                            "operation_id": contract.get("operation_id") or "",
+                            "security_required": True,
+                            "security_schemes": contract.get("security_schemes", [])[:10],
+                            "authenticated_status": baseline_status,
+                            "anonymous_status": int(anonymous.status_code),
+                            "candidate_only": True,
+                            "anonymous_response_body_persisted": False,
+                        },
+                        confidence=0.35,
+                    )
 
         return result
 
