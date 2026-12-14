@@ -310,7 +310,7 @@ def test_multi_role_matrix_rejects_duplicate_cookie_sessions_and_missing_role_ex
     identities = json.loads(duplicate[-2][1])
     identities[1]["cookies"] = identities[0]["cookies"]
     duplicate[-2] = ("api_authorization_test_identities", json.dumps(identities))
-    with pytest.raises(ValueError, match="distinct cookie session"):
+    with pytest.raises(ValueError, match="distinct authentication session"):
         validate_scan_options(MultiDict(duplicate))
 
     missing_role = _valid_authorization_matrix_form()
@@ -319,6 +319,66 @@ def test_multi_role_matrix_rejects_duplicate_cookie_sessions_and_missing_role_ex
     missing_role[-1] = ("api_authorization_matrix_fixtures", json.dumps(fixtures))
     with pytest.raises(ValueError, match="allow/deny expectation"):
         validate_scan_options(MultiDict(missing_role))
+
+
+def test_authorization_matrix_accepts_bearer_headers_and_explicit_anonymous_identity(monkeypatch):
+    import json
+
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    form = _valid_authorization_matrix_form()
+    identities = [
+        {
+            "identity_id": "administrator",
+            "role": "admin",
+            "headers": {"Authorization": "Bearer SYNTHETIC-ADMIN-TOKEN"},
+        },
+        {
+            "identity_id": "anonymous",
+            "role": "anonymous",
+            "anonymous": True,
+        },
+    ]
+    fixtures = [{
+        "url": "https://example.com/api/catalog/test-001",
+        "operation_id": "getTestResource",
+        "resource_marker": "SYNTHETIC-RESOURCE-001",
+        "expected_access_by_role": {"admin": "allow", "anonymous": "deny"},
+        "synthetic": True,
+    }]
+    form[-2] = ("api_authorization_test_identities", json.dumps(identities))
+    form[-1] = ("api_authorization_matrix_fixtures", json.dumps(fixtures))
+
+    options = validate_scan_options(MultiDict(form))
+
+    assert options["api_authorization_test_identities"][0]["cookies"] == []
+    assert options["api_authorization_test_identities"][0]["headers"] == {
+        "Authorization": "Bearer SYNTHETIC-ADMIN-TOKEN"
+    }
+    assert options["api_authorization_test_identities"][1]["anonymous"] is True
+    assert options["api_authorization_test_identities"][1]["headers"] == {}
+
+
+def test_authorization_matrix_rejects_transport_headers_and_duplicate_header_sessions(monkeypatch):
+    import json
+
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    forbidden = _valid_authorization_matrix_form()
+    identities = json.loads(forbidden[-2][1])
+    identities[0]["headers"] = {"Host": "attacker.example"}
+    forbidden[-2] = ("api_authorization_test_identities", json.dumps(identities))
+    with pytest.raises(ValueError, match="prohibited or duplicate HTTP header"):
+        validate_scan_options(MultiDict(forbidden))
+
+    duplicate = _valid_authorization_matrix_form()
+    identities = [
+        {"identity_id": "admin", "role": "admin",
+         "headers": {"Authorization": "Bearer SAME-SESSION"}},
+        {"identity_id": "user", "role": "user",
+         "headers": {"authorization": "Bearer SAME-SESSION"}},
+    ]
+    duplicate[-2] = ("api_authorization_test_identities", json.dumps(identities))
+    with pytest.raises(ValueError, match="distinct authentication session"):
+        validate_scan_options(MultiDict(duplicate))
 
 
 def test_grpc_descriptor_input_requires_trust_and_both_active_decode_acknowledgements(monkeypatch):
