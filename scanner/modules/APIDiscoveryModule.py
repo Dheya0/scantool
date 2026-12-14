@@ -1,5 +1,6 @@
 # /scanner/modules/APIDiscoveryModule.py
 
+import hashlib
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -263,6 +264,15 @@ class APIDiscoveryModule(ScannerModule):
         enum = resolved.get("enum")
         if isinstance(enum, list):
             output["enum_count"] = min(len(enum), 100)
+            output["enum_value_sha256"] = [
+                hashlib.sha256(
+                    json.dumps(
+                        item, ensure_ascii=False, sort_keys=True,
+                        separators=(",", ":"), default=str,
+                    ).encode("utf-8", "replace")
+                ).hexdigest()
+                for item in enum[:50]
+            ]
 
         required = resolved.get("required")
         if isinstance(required, list):
