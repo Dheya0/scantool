@@ -53,7 +53,14 @@ document.addEventListener('DOMContentLoaded', () => {
         'username_value_2',
         'oob_url',
         'authorization_confirmed',
-        'authorize_port_scan'
+        'authorize_port_scan',
+        'api_authorization_test_identities',
+        'api_authorization_matrix_authorized',
+        'api_authorization_matrix_synthetic_records_confirmed',
+        'grpc_descriptor_set_base64',
+        'grpc_descriptor_set_trusted',
+        'grpc_message_decode_authorized',
+        'grpc_synthetic_messages_confirmed'
     ]);
 
     function isPersistable(field) {
