@@ -4,7 +4,8 @@ import pytest
 
 from scanner.protocol_adapters import (
     JSONRPCAdapter, XMLRPCAdapter, GRPCAdapter, GRPCWebAdapter,
-    build_protocol_test_plan, describe_protocol_adapter, get_protocol_adapter,
+    build_protobuf_descriptor_registry, build_protocol_test_plan,
+    describe_protocol_adapter, get_protocol_adapter,
 )
 
 
@@ -317,6 +318,87 @@ def test_grpc_web_rejects_unknown_frame_types_and_invalid_text_base64():
     assert adapter.inspect(valid, text_encoded=True)["frame_count"] == 1
 
 
+def _trusted_grpc_descriptor_set_base64():
+    import base64
+    from google.protobuf.descriptor_pb2 import FileDescriptorProto, FileDescriptorSet
+
+    file_proto = FileDescriptorProto(name="inventory.proto", package="sample.inventory")
+    request = file_proto.message_type.add(name="GetRequest")
+    field = request.field.add(name="resource_name", number=1)
+    field.label = field.LABEL_OPTIONAL
+    field.type = field.TYPE_STRING
+    secret = request.field.add(name="access_token", number=2)
+    secret.label = secret.LABEL_OPTIONAL
+    secret.type = secret.TYPE_STRING
+
+    response = file_proto.message_type.add(name="GetResponse")
+    field = response.field.add(name="result_code", number=1)
+    field.label = field.LABEL_OPTIONAL
+    field.type = field.TYPE_INT32
+
+    service = file_proto.service.add(name="Inventory")
+    method = service.method.add(name="Get")
+    method.input_type = ".sample.inventory.GetRequest"
+    method.output_type = ".sample.inventory.GetResponse"
+
+    descriptor_set = FileDescriptorSet()
+    descriptor_set.file.add().CopyFrom(file_proto)
+    return base64.b64encode(descriptor_set.SerializeToString()).decode("ascii")
+
+
+def test_descriptor_registry_resolves_grpc_method_and_decodes_field_metadata_only():
+    from google.protobuf import message_factory
+
+    registry = build_protobuf_descriptor_registry(_trusted_grpc_descriptor_set_base64())
+
+    assert registry["status"] == "loaded"
+    assert registry["files_loaded"] == 1
+    assert registry["services_loaded"] == 1
+    assert registry["methods_loaded"] == 1
+    method_path = "/sample.inventory.Inventory/Get"
+    method = registry["methods_by_path"][method_path]
+    assert method["input_type"] == "sample.inventory.GetRequest"
+    assert method["output_type"] == "sample.inventory.GetResponse"
+
+    request_descriptor = registry["pool"].FindMessageTypeByName(method["input_type"])
+    request_class = message_factory.GetMessageClass(request_descriptor)
+    request = request_class(resource_name="synthetic-catalog-item", access_token="private-test-secret")
+    payload = request.SerializeToString()
+
+    inventory = GRPCAdapter().inspect(
+        _grpc_frame(payload),
+        descriptor_registry=registry,
+        method_path=method_path,
+        direction="request",
+    )
+
+    assert inventory["protobuf_schema_resolved"] is True
+    metadata = inventory["protobuf_messages"][0]
+    assert metadata["descriptor_decode_status"] == "decoded"
+    assert metadata["protobuf_message_type"] == "sample.inventory.GetRequest"
+    assert metadata["protobuf_direction"] == "request"
+    assert [item["field_name"] for item in metadata["protobuf_fields"]] == ["resource_name"]
+    assert metadata["sensitive_field_names_omitted"] == 1
+    serialized = repr(inventory)
+    assert "synthetic-catalog-item" not in serialized
+    assert "private-test-secret" not in serialized
+    assert inventory["field_values_persisted"] is False
+
+
+def test_descriptor_registry_rejects_invalid_oversized_or_missing_method_metadata():
+    assert build_protobuf_descriptor_registry("not-base64")["status"] == "rejected"
+    registry = build_protobuf_descriptor_registry(_trusted_grpc_descriptor_set_base64())
+    result = GRPCAdapter().inspect(
+        _grpc_frame(b"\x0a\x07synthetic"),
+        descriptor_registry=registry,
+        method_path="/sample.inventory.Inventory/Unknown",
+        direction="request",
+    )
+    assert result["protobuf_schema_resolved"] is False
+    assert result["protobuf_messages"][0]["descriptor_decode_status"] == "method_descriptor_not_found"
+    assert result["field_values_persisted"] is False
+
+
 def test_registry_exposes_grpc_parsers_but_keeps_active_execution_disabled():
     for protocol in ("grpc", "grpc-web"):
         adapter = get_protocol_adapter(protocol)
@@ -326,8 +408,8 @@ def test_registry_exposes_grpc_parsers_but_keeps_active_execution_disabled():
         assert description["status"] == "inventory_parser_available"
         assert description["active_execution_enabled"] is False
         assert description["protobuf_payloads_decoded"] is True
-        assert description["protobuf_decode_level"] == "wire_metadata_only"
-        assert description["protobuf_schema_resolved"] is False
+        assert description["protobuf_decode_level"] == "wire_metadata_or_operator_trusted_descriptor_set"
+        assert description["protobuf_schema_resolved"] == "when_matching_descriptor_set_is_supplied"
         assert plan["operator_selection_required"] is True
         assert plan["candidate_checks"]
         with pytest.raises(PermissionError):
