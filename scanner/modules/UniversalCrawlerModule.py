@@ -1178,13 +1178,25 @@ class UniversalCrawlerModule(ScannerModule):
         # Follow redirects manually. The connector's resolver independently
         # validates and pins each destination immediately before connect().
         for _ in range(MAX_CRAWLER_REDIRECTS + 1):
-            if is_stateful_request_target(current_url):
-                self.logger.info("Skipped crawler request to a state-changing route.")
-                return None, ""
-            if not is_critical_route_active_test_allowed(
-                current_url, getattr(self.context, "options", {})
-            ):
-                self.logger.info("Skipped crawler redirect to a critical route without exact-path consent.")
+            request_gate = getattr(self.context, "is_request_permitted", None)
+            if callable(request_gate):
+                permitted = request_gate(
+                    "GET",
+                    current_url,
+                    {"headers": headers},
+                    passive_discovery=True,
+                )
+            else:
+                # Compatibility for isolated test doubles; production ScanContext
+                # always delegates to EthicalSecurityScannerV7._safe_request_permitted.
+                permitted = (
+                    not is_stateful_request_target(current_url)
+                    and is_critical_route_active_test_allowed(
+                        current_url, getattr(self.context, "options", {})
+                    )
+                )
+            if not permitted:
+                self.logger.info("Skipped crawler GET blocked by central request policy.")
                 return None, ""
             try:
                 parsed = urlparse(current_url)
