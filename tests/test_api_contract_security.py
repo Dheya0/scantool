@@ -2,7 +2,11 @@
 
 from types import SimpleNamespace
 
-from scanner.modules.APIContractSecurityModule import APIContractSecurityModule
+from scanner.modules.APIContractSecurityModule import (
+    APIContractSecurityModule,
+    _schema_value_sha256,
+    _validate_json_schema,
+)
 
 
 class _Cookies:
@@ -307,6 +311,111 @@ def test_bola_fixtures_are_not_executed_without_explicit_authorization():
 
     assert context.shared["api_security_summary"]["bola_not_tested"] == 1
     assert not any(call[0] in {"primary", "secondary"} for call in context.calls)
+
+
+def test_json_schema_validator_checks_enum_patterns_bounds_composition_and_properties():
+    enum_hash = _schema_value_sha256("active")
+    schema = {
+        "type": "object",
+        "required": ["id", "status"],
+        "additionalProperties": False,
+        "properties": {
+            "id": {"type": "integer", "minimum": 10, "multipleOf": 2},
+            "status": {"type": "string", "enum_value_sha256": [enum_hash]},
+            "code": {"type": "string", "minLength": 4, "maxLength": 6, "pattern": "^[A-Z]+$"},
+            "items": {"type": "array", "minItems": 2, "uniqueItems": True},
+        },
+    }
+    errors = _validate_json_schema({
+        "id": 3,
+        "status": "inactive",
+        "code": "lowercase-value",
+        "items": [1, 1],
+        "unexpected": True,
+    }, schema)
+
+    assert "response_minimum_violation:id" in errors
+    assert "response_multiple_of_violation:id" in errors
+    assert "response_enum_violation:status" in errors
+    assert "response_max_length_violation:code" in errors
+    assert "response_pattern_violation:code" in errors
+    assert "response_unique_items_violation:items" in errors
+    assert "response_additional_property_not_allowed:unexpected" in errors
+
+
+def test_json_schema_validator_rejects_null_when_not_nullable_and_accepts_nullable():
+    assert "response_type_mismatch:value" in _validate_json_schema(
+        None, {"type": "string"}, ("value",)
+    )
+    assert _validate_json_schema(
+        None, {"type": "string", "nullable": True}, ("value",)
+    ) == []
+
+
+def test_json_schema_validator_enforces_oneof_and_anyof_composition():
+    one_of = {
+        "oneOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "integer", "maximum": 10},
+        ]
+    }
+    any_of = {
+        "anyOf": [
+            {"type": "string", "pattern": "^a"},
+            {"type": "integer"},
+        ]
+    }
+    assert "response_one_of_violation:" in _validate_json_schema(5, one_of)
+    assert "response_any_of_violation:" in _validate_json_schema(False, any_of)
+
+
+def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
+    class BOPLAContext(_Context):
+        def make_scoped_session_request(self, session, method, url, **kwargs):
+            identity = session.cookies.values.get("identity", "")
+            self.calls.append((identity, method, url, kwargs))
+            if identity == "primary":
+                return _Response(200, json.dumps({
+                    "marker": "SYNTHETIC-OWNER-MARKER-123",
+                    "salary": 80000,
+                    "profile": {"ssn": "synthetic-ssn-only"},
+                }))
+            return _Response(200, json.dumps({
+                "marker": "public-record-marker",
+                "salary": 80000,
+                "profile": {"ssn": "synthetic-ssn-only"},
+            }))
+
+    fixture = {
+        "url": "https://api.example.test/v1/records/fixture-001",
+        "owner_account": "primary",
+        "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
+        "operation_id": "getRecord",
+        "restricted_property_names": ["salary", "ssn"],
+        "synthetic": True,
+    }
+    options = {
+        "api_bola_test_authorized": True,
+        "api_bola_synthetic_records_confirmed": True,
+        "api_bola_test_resources": [fixture],
+        "cookies": [{"name": "identity", "value": "primary"}],
+        "victim_cookies": [{"name": "identity", "value": "secondary"}],
+    }
+    context = BOPLAContext(
+        [_form(url=fixture["url"], operation_id="getRecord")],
+        options=options,
+    )
+    APIContractSecurityModule(context).run()
+
+    assert context.shared["api_security_summary"]["bopla_verified"] == 1
+    finding = next(
+        item for item in context.findings
+        if item["name"].startswith("Broken Object Property Level Authorization")
+    )
+    assert finding["evidence"]["foreign_restricted_property_paths"] == ["profile.ssn", "salary"]
+    assert finding["evidence"]["restricted_property_values_persisted"] is False
+    assert "synthetic-ssn-only" not in str(context.findings)
+    assert "80000" not in str(context.findings)
 
 
 def test_contract_engine_never_uses_methods_other_than_get():
