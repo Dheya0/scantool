@@ -138,6 +138,12 @@ class _ScopedFormList(list):
                     output[key] = value
             if isinstance(schema.get("enum_count"), int):
                 output["enum_count"] = max(0, min(100, schema["enum_count"]))
+            enum_hashes = schema.get("enum_value_sha256")
+            if isinstance(enum_hashes, list):
+                output["enum_value_sha256"] = [
+                    value.lower() for value in enum_hashes[:50]
+                    if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value)
+                ]
             required = schema.get("required")
             if isinstance(required, list):
                 output["required"] = [
