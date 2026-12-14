@@ -243,6 +243,9 @@ class APIContractSecurityModule(ScannerModule):
                 summary["operations_skipped"] += 1
                 continue
             summary["operations_eligible"] += 1
+            summary["mass_assignment_review_candidates"] += self._review_mass_assignment_contract(
+                form, contract
+            )
             result = self._test_read_only_operation(form, contract)
             summary["operations_tested"] += 1
             summary["requests_sent"] += result["requests_sent"]
@@ -298,7 +301,6 @@ class APIContractSecurityModule(ScannerModule):
                     params=params or None,
                     timeout=8,
                     allow_redirects=False,
-                    observe_passive=False,
                 )
             else:
                 response = self.context.make_request(
@@ -536,9 +538,11 @@ class APIContractSecurityModule(ScannerModule):
                     confidence=0.35,
                 )
 
-        # Mass-assignment is never probed with a live write by this module.
-        # Contract metadata is surfaced as a review candidate for synthetic staging tests.
-        request_schema_properties = []
+        return result
+
+    def _review_mass_assignment_contract(self, form: dict, contract: dict) -> int:
+        """Flag writable privilege-sensitive schema fields without sending a write request."""
+        properties_seen = []
         request_body = contract.get("request_body", {})
         if isinstance(request_body, dict):
             for media in (request_body.get("content", []) or [])[:12]:
@@ -552,27 +556,30 @@ class APIContractSecurityModule(ScannerModule):
                             and isinstance(field_schema, dict)
                             and field_schema.get("readOnly") is not True
                         ):
-                            request_schema_properties.append(name)
-        if request_schema_properties:
-            result["mass_assignment_review_candidates"] += 1
-            self._add_contract_finding(
-                name="API Writable Privileged Property Review Candidate",
-                severity="Info",
-                cwe="CWE-915",
-                url=url,
-                contract=contract,
-                parameter="",
-                evidence={
-                    "url": url,
-                    "method": str(contract.get("method") or "GET"),
-                    "operation_id": contract.get("operation_id") or "",
-                    "writable_privileged_property_names": sorted(set(request_schema_properties))[:20],
-                    "active_mass_assignment_probe_performed": False,
-                    "candidate_only": True,
-                },
-                confidence=0.35,
-            )
-        return result
+                            properties_seen.append(name)
+        properties_seen = sorted(set(properties_seen))
+        if not properties_seen:
+            return 0
+        url = str(form.get("url") or "")
+        self._add_contract_finding(
+            name="API Writable Privileged Property Review Candidate",
+            severity="Info",
+            cwe="CWE-915",
+            url=url,
+            contract=contract,
+            parameter="",
+            evidence={
+                "url": url,
+                "method": str(contract.get("method") or "GET"),
+                "operation_id": contract.get("operation_id") or "",
+                "writable_privileged_property_names": properties_seen[:20],
+                "active_mass_assignment_probe_performed": False,
+                "synthetic_fixture_required": True,
+                "candidate_only": True,
+            },
+            confidence=0.35,
+        )
+        return 1
 
     def _add_contract_finding(
         self, *, name, severity, cwe, url, contract, parameter, evidence, confidence
