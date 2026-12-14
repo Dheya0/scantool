@@ -546,6 +546,8 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         raise ValueError("api_authorization_test_identities must be a list of at most eight test identities.")
 
     def _matrix_cookie_records(raw_cookies):
+        if raw_cookies in (None, "", [], {}):
+            return []
         if isinstance(raw_cookies, str):
             raw_cookies = [raw_cookies]
         elif isinstance(raw_cookies, dict):
@@ -556,8 +558,8 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
                     {"name": key, "value": value}
                     for key, value in raw_cookies.items()
                 ]
-        if not isinstance(raw_cookies, (list, tuple)) or not 1 <= len(raw_cookies) <= 32:
-            raise ValueError("Each matrix identity must provide between one and 32 cookies.")
+        if not isinstance(raw_cookies, (list, tuple)) or len(raw_cookies) > 32:
+            raise ValueError("Each matrix identity may provide at most 32 cookies.")
         normalized = []
         for item in raw_cookies:
             if isinstance(item, str) and "=" in item:
@@ -596,6 +598,39 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             normalized.append(cookie)
         return normalized
 
+    def _matrix_header_records(raw_headers):
+        if raw_headers in (None, {}):
+            return {}
+        if not isinstance(raw_headers, dict) or len(raw_headers) > 16:
+            raise ValueError("Each matrix identity may provide at most 16 authentication headers.")
+        forbidden_headers = {
+            "host", "content-length", "connection", "keep-alive", "proxy-connection",
+            "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
+            "cookie", "set-cookie", "accept-encoding", "expect",
+        }
+        normalized = {}
+        seen_names = set()
+        for raw_name, raw_value in raw_headers.items():
+            name = str(raw_name or "").strip()
+            lower_name = name.casefold()
+            if (
+                not re.fullmatch(r"[!#$%&'*+.^_|~0-9A-Za-z-]{1,128}", name)
+                or lower_name in forbidden_headers
+                or lower_name.startswith(("x-forwarded-", "x-real-ip", "proxy-"))
+                or lower_name in seen_names
+            ):
+                raise ValueError("Matrix identity contains a prohibited or duplicate HTTP header name.")
+            if (
+                not isinstance(raw_value, str)
+                or not raw_value
+                or len(raw_value) > 4096
+                or any(ord(char) < 32 or ord(char) == 127 for char in raw_value)
+            ):
+                raise ValueError("Matrix authentication header values must be non-empty, bounded, and contain no control characters.")
+            seen_names.add(lower_name)
+            normalized[name] = raw_value
+        return normalized
+
     identities = []
     identity_ids = set()
     role_names = set()
@@ -612,20 +647,32 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         ):
             raise ValueError("Matrix identity IDs must be unique safe labels and each identity must have a role.")
         cookies = _matrix_cookie_records(profile.get("cookies"))
-        fingerprint_material = sorted(
-            (
-                item["name"].casefold(),
-                item["value"],
-                item.get("domain", ""),
-                item.get("path", "/"),
-            )
-            for item in cookies
-        )
+        headers = _matrix_header_records(profile.get("headers"))
+        anonymous = profile.get("anonymous") is True
+        if anonymous and (cookies or headers):
+            raise ValueError("An anonymous matrix identity must not include cookies or authentication headers.")
+        if not anonymous and not cookies and not headers:
+            raise ValueError("Each matrix identity must provide cookies, authentication headers, or explicit anonymous=true.")
+        fingerprint_material = {
+            "anonymous": anonymous,
+            "cookies": sorted(
+                (
+                    item["name"].casefold(),
+                    item["value"],
+                    item.get("domain", ""),
+                    item.get("path", "/"),
+                )
+                for item in cookies
+            ),
+            "headers": sorted(
+                (name.casefold(), value) for name, value in headers.items()
+            ),
+        }
         fingerprint = hashlib.sha256(
             json.dumps(fingerprint_material, separators=(",", ":")).encode("utf-8", "replace")
         ).hexdigest()
         if fingerprint in identity_fingerprints:
-            raise ValueError("Every matrix identity must use a distinct cookie session.")
+            raise ValueError("Every matrix identity must use a distinct authentication session.")
         identity_fingerprints.add(fingerprint)
         identity_ids.add(identity_id.casefold())
         role_names.add(role.casefold())
@@ -633,6 +680,8 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             "identity_id": identity_id,
             "role": role,
             "cookies": cookies,
+            "headers": headers,
+            "anonymous": anonymous,
         })
 
     raw_matrix_fixtures = form_data.get("api_authorization_matrix_fixtures", [])
