@@ -88,12 +88,17 @@ class UniversalCrawlerModule(ScannerModule):
         super().__init__(context)
         self.max_depth: int = int(self.context.options.get('max_depth', 3))
         self.polite_delay: float = float(self.context.options.get('polite_delay', 0.1))
-        self.dynamic_analysis: bool = self.context.options.get('dynamic_analysis') == 'on'
+        self.dynamic_analysis_requested: bool = self.context.options.get('dynamic_analysis') == 'on'
+        self.dynamic_analysis: bool = self.dynamic_analysis_requested
+        self.dynamic_analysis_skip_reason = ""
         if self.dynamic_analysis:
             # The browser's HTTPS CONNECT tunnel cannot inspect URL paths. It
             # therefore cannot enforce exact-path critical-route consent for
             # XHR/fetch requests initiated by page scripts. Keep this mode off
             # until request-level interception is available.
+            self.dynamic_analysis_skip_reason = (
+                "dynamic_browser_crawling_disabled_until_request_level_path_interception"
+            )
             self.logger.warning(
                 "Dynamic browser crawling is disabled because the HTTPS tunnel "
                 "cannot enforce critical-route path approval."
@@ -163,6 +168,22 @@ class UniversalCrawlerModule(ScannerModule):
                 self._crawl_static_sync(start_url)
 
         self._save_state_to_context()
+        if not self.dynamic_analysis:
+            # Do not let downstream reporting interpret an absent performance-log
+            # summary as a successful/complete WebSocket frame capture.
+            self.context.set_shared_data("websocket_frame_capture_summary", {
+                "capture_status": "not_tested",
+                "skip_reason_code": (
+                    self.dynamic_analysis_skip_reason
+                    or "dynamic_browser_analysis_not_requested"
+                ),
+                "frames_observed": 0,
+                "frames_metadata_retained": 0,
+                "maximum_frames_retained": MAX_WEBSOCKET_FRAMES,
+                "maximum_frame_bytes_for_protocol_inspection": MAX_WEBSOCKET_FRAME_BYTES,
+                "payload_values_persisted": False,
+                "frame_capture_complete": False,
+            })
         self.logger.info(
             f"Crawler finished. Found: {len(self.urls_found)} URLs, {len(self.forms_found)} Forms, {len(self.apis_found)} APIs.")
 
@@ -977,6 +998,12 @@ class UniversalCrawlerModule(ScannerModule):
             self.context.set_shared_data("browser_network_observations", observations)
             self.context.set_shared_data("websocket_frame_observations", self._websocket_frame_observations)
             self.context.set_shared_data("websocket_frame_capture_summary", {
+                "capture_status": (
+                    "captured" if self._websocket_frames_seen <= MAX_WEBSOCKET_FRAMES
+                    else "metadata_limit_reached"
+                ),
+                "skip_reason_code": "",
+                "capture_source": "selenium_performance_log",
                 "frames_observed": self._websocket_frames_seen,
                 "frames_metadata_retained": len(self._websocket_frame_observations),
                 "maximum_frames_retained": MAX_WEBSOCKET_FRAMES,
