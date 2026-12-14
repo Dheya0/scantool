@@ -51,6 +51,7 @@ REVIEWED_TRANSPORTS = {
     ),
     "UniversalCrawlerModule.py": (
         "AiohttpScopeResolver",
+        "is_request_permitted",
         "resolve_outbound_endpoint",
         "consume_network_operation",
     ),
