@@ -163,6 +163,31 @@ class _RoutingContext:
         self.shared[key] = value
 
 
+
+def test_openapi_contract_module_is_scheduled_in_non_adaptive_profiles(monkeypatch):
+    engine = _engine(monkeypatch)
+    engine.options = {"assessment_mode": "legacy_active"}
+    engine.context = _RoutingContext([])
+    engine.context.shared["forms_found"] = [{
+        "source": "openapi",
+        "api_contract": {"kind": "openapi", "operation_id": "readRecord"},
+    }]
+    api_module = type("APIContractSecurityModule", (), {"PHASE": 4})
+    phases = {1: [], 2: [], 3: [], 4: [], 5: []}
+
+    added = engine._auto_route_surface_modules(
+        {"APIContractSecurityModule": api_module}, phases
+    )
+
+    assert added == ["APIContractSecurityModule"]
+    assert phases[4] == [api_module]
+    assert engine._module_plan["scheduled_modules"] == ["APIContractSecurityModule"]
+    assert engine._module_plan["auto_enabled_modules"] == [{
+        "name": "APIContractSecurityModule",
+        "reason": "openapi_contract_inventory_available:read_only_api_assessment",
+    }]
+
+
 def test_detected_graphql_surface_auto_schedules_read_only_security_module(monkeypatch):
     engine = _engine(monkeypatch)
     engine.options = {"assessment_mode": "adaptive"}
