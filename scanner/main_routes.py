@@ -2036,7 +2036,8 @@ def _safe_export_pipeline(pipeline):
     summary_fields = {
         "scheduled", "completed", "partial", "failed", "skipped", "unstarted",
         "nodes", "edges", "omitted_nodes", "omitted_edges",
-        "findings_considered", "linked_to_application_assets", "unmapped_findings",
+        "findings_considered", "findings_deferred_by_limit",
+        "linked_to_application_assets", "unmapped_findings",
         "corroborated_by_multiple_engines", "evidence_supported",
         "manual_review_required", "invalid_record", "cross_engine_corroborated",
         "candidate", "verified", "rejected", "inconclusive", "not_tested",
