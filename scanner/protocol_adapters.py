@@ -730,10 +730,9 @@ def _decode_protobuf_with_descriptor(payload: bytes, descriptor_registry, method
         descriptor = pool.FindMessageTypeByName(message_type_name)
         message_class = factory.GetMessageClass(descriptor)
         instance = message_class()
-        consumed = instance.ParseFromString(payload)
-        if consumed != len(payload):
-            base["descriptor_decode_status"] = "message_parse_incomplete"
-            return base
+        # ParseFromString raises DecodeError for truncated or malformed messages.
+        # Its return value differs across supported protobuf runtime versions.
+        instance.ParseFromString(payload)
         fields, sensitive_count = _descriptor_field_inventory(instance)
         return {
             "descriptor_decode_status": "decoded",
@@ -996,8 +995,8 @@ class GRPCWebAdapter(ProtocolAdapter):
     def describe(self):
         description = super().describe()
         description["protobuf_payloads_decoded"] = True
-        description["protobuf_decode_level"] = "wire_metadata_only"
-        description["protobuf_schema_resolved"] = False
+        description["protobuf_decode_level"] = "wire_metadata_or_operator_trusted_descriptor_set"
+        description["protobuf_schema_resolved"] = "when_matching_descriptor_set_is_supplied"
         description["field_values_persisted"] = False
         description["frame_payloads_persisted"] = False
         description["trailer_values_persisted"] = False
@@ -1012,8 +1011,9 @@ class GRPCWebAdapter(ProtocolAdapter):
             "grpc_web_message_size_boundary_review",
         ]
         plan["reason"] = (
-            "Framing and trailer field names only. No protobuf decoding, trailer values, "
-            "application method invocation, or active request generation."
+            "Framing and trailer names are passively inventoried. Matching message fields may be "
+            "resolved only with an operator-trusted FileDescriptorSet and explicit synthetic-data "
+            "consent. Trailer values and active RPC method invocation remain disabled."
         )
         return plan
 
