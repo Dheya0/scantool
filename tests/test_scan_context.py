@@ -96,3 +96,34 @@ def test_module_scoped_context_keeps_module_identity_separate():
     assert crawler_context.shared_data is graphql_context.shared_data
     assert crawler_context._shared_lock is graphql_context._shared_lock
     assert context.module_name is None
+
+
+
+def test_request_permission_facade_delegates_to_the_central_scanner_gate():
+    context, scanner = _context()
+    recorded = []
+
+    def gate(method, url, kwargs, **policy):
+        recorded.append((method, url, kwargs, policy))
+        return True
+
+    scanner._safe_request_permitted = gate
+
+    assert context.is_request_permitted(
+        "GET",
+        "https://app.example.test/catalog?page=2",
+        {"headers": {"User-Agent": "crawler"}},
+        passive_discovery=True,
+    )
+    assert recorded == [(
+        "GET",
+        "https://app.example.test/catalog?page=2",
+        {"headers": {"User-Agent": "crawler"}},
+        {
+            "assessment_read_only": False,
+            "assessment_probe_kind": None,
+            "assessment_oast_host": None,
+            "assessment_read_only_explicit": False,
+            "passive_discovery": True,
+        },
+    )]
