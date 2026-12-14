@@ -34,6 +34,7 @@ requests>=2.31
 urllib3>=2.0
 cryptography>=42.0            # عميل OOB (interactsh): RSA + AES-GCM
 PyYAML>=6.0                    # AsyncAPI YAML and legacy API contracts
+protobuf>=5.29,<8.0           # Trusted descriptor-driven Protobuf message metadata decoding
 beautifulsoup4>=4.12           # التحليل في الزواحف ووحدات XSS / AIRecon
 selenium>=4.20                 # Official WebDriver; browser/driver are installed in the production image
 Pillow>=10.0                   # تحليل لقطات الشاشة (AIRecon)
