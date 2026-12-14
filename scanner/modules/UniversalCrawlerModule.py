@@ -749,7 +749,37 @@ class UniversalCrawlerModule(ScannerModule):
             "",
         )
 
+    def _ensure_grpc_capture_state(self):
+        """Keep passive HTTP/WebSocket/SSE capture independent from optional gRPC state."""
+        if not isinstance(getattr(self, "_grpc_descriptor_registry", None), dict):
+            self._grpc_descriptor_registry = {"status": "not_configured", "methods_by_path": {}}
+        self._grpc_descriptor_registry.setdefault("methods_by_path", {})
+        if not hasattr(self, "_grpc_message_decode_enabled"):
+            self._grpc_message_decode_enabled = False
+        if not isinstance(getattr(self, "_grpc_message_observations", None), list):
+            self._grpc_message_observations = []
+        if not isinstance(getattr(self, "_grpc_payload_capture_summary", None), dict):
+            self._grpc_payload_capture_summary = {
+                "capture_authorized": False,
+                "descriptor_status": self._grpc_descriptor_registry.get("status", "not_configured"),
+                "descriptor_files_loaded": 0,
+                "descriptor_services_loaded": 0,
+                "descriptor_methods_loaded": 0,
+                "descriptor_source_sha256": "",
+                "grpc_requests_observed": 0,
+                "grpc_responses_observed": 0,
+                "grpc_response_bodies_read": 0,
+                "grpc_messages_inspected": 0,
+                "grpc_messages_schema_resolved": 0,
+                "grpc_messages_skipped": 0,
+                "raw_message_values_persisted": False,
+                "field_values_persisted": False,
+                "active_rpc_requests_sent": 0,
+                "skip_reasons": {},
+            }
+
     def _grpc_descriptor_method(self, url):
+        self._ensure_grpc_capture_state()
         try:
             path = urlparse(str(url or "")).path.rstrip("/")
         except (TypeError, ValueError):
@@ -960,6 +990,7 @@ class UniversalCrawlerModule(ScannerModule):
 
     def _extract_network_logs(self, driver, base_url: str):
         """Capture navigation and scoped XHR/Fetch events across browser log drains."""
+        self._ensure_grpc_capture_state()
         try:
             logs = driver.get_log("performance")
             if not logs:
