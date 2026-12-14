@@ -122,8 +122,10 @@ def _grpc_frame(payload, compressed=False):
 
 def test_grpc_frame_inventory_records_only_counts_and_compression_metadata():
     adapter = GRPCAdapter()
-    secret_a = b"protobuf-private-user-value"
-    secret_b = b"protobuf-private-billing-value"
+    # field 1 (varint) = 150; field 2 (length-delimited) contains
+    # a synthetic string that must never appear in retained metadata.
+    secret_a = bytes([0x08, 0x96, 0x01, 0x12, 0x14]) + b"private-user-marker"
+    secret_b = b"compressed-protobuf-frame"
     inventory = adapter.inspect(
         _grpc_frame(secret_a) + _grpc_frame(secret_b, compressed=True)
     )
@@ -134,11 +136,19 @@ def test_grpc_frame_inventory_records_only_counts_and_compression_metadata():
     assert inventory["data_frame_count"] == 2
     assert inventory["compressed_frame_count"] == 1
     assert inventory["data_payload_bytes"] == len(secret_a) + len(secret_b)
-    assert inventory["protobuf_payloads_decoded"] is False
+    assert inventory["protobuf_payloads_decoded"] is True
+    assert inventory["protobuf_schema_resolved"] is False
+    assert inventory["protobuf_messages"][0]["decode_status"] == "decoded"
+    assert inventory["protobuf_messages"][0]["fields"] == [
+        {"field_number": 1, "occurrences": 1, "wire_types": [0], "encoded_value_bytes": 2},
+        {"field_number": 2, "occurrences": 1, "wire_types": [2], "encoded_value_bytes": 20},
+    ]
+    assert inventory["protobuf_messages"][1]["decode_status"] == "compressed_frame_not_decoded"
     assert inventory["frame_payloads_persisted"] is False
+    assert inventory["field_values_persisted"] is False
     serialized = repr(inventory)
-    assert "protobuf-private-user-value" not in serialized
-    assert "protobuf-private-billing-value" not in serialized
+    assert "private-user-marker" not in serialized
+    assert "compressed-protobuf-frame" not in serialized
 
 
 def test_grpc_rejects_invalid_flags_truncated_lengths_and_oversized_input():
@@ -206,7 +216,9 @@ def test_registry_exposes_grpc_parsers_but_keeps_active_execution_disabled():
         assert adapter is not None
         assert description["status"] == "inventory_parser_available"
         assert description["active_execution_enabled"] is False
-        assert description["protobuf_payloads_decoded"] is False
+        assert description["protobuf_payloads_decoded"] is True
+        assert description["protobuf_decode_level"] == "wire_metadata_only"
+        assert description["protobuf_schema_resolved"] is False
         assert plan["operator_selection_required"] is True
         assert plan["candidate_checks"]
         with pytest.raises(PermissionError):
