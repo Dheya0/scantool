@@ -807,6 +807,18 @@ class UniversalApplicationSurfaceModule(ScannerModule):
                 or "graphql" in response_type
             ):
                 protocols.add("graphql")
+            elif (
+                observed_protocol == "grpc-web"
+                or "grpc-web" in request_type
+                or "grpc-web" in response_type
+            ):
+                protocols.add("grpc-web")
+            elif (
+                observed_protocol == "grpc"
+                or "application/grpc" in request_type
+                or "application/grpc" in response_type
+            ):
+                protocols.add("grpc")
             elif resource_type == "websocket" or observed_protocol == "websocket":
                 protocols.add("websocket")
             elif resource_type == "eventsource" or observed_protocol == "server_sent_events":
@@ -840,9 +852,21 @@ class UniversalApplicationSurfaceModule(ScannerModule):
                 "recommended_modules": [],
                 "execution_policy": "inventory_only_requires_protocol_adapter_review",
             })
+        grpc_descriptor_summary = self.context.get_shared_data(
+            "grpc_descriptor_registry_summary", {}
+        ) or {}
+        grpc_descriptor_summary = (
+            grpc_descriptor_summary if isinstance(grpc_descriptor_summary, dict) else {}
+        )
+        grpc_descriptor_status = str(
+            grpc_descriptor_summary.get("descriptor_status") or "not_configured"
+        )[:40]
+        grpc_descriptor_methods = max(
+            0, int(grpc_descriptor_summary.get("descriptor_methods_loaded", 0) or 0)
+        )
         for protocol in sorted(protocols.intersection({"grpc", "grpc-web", "xml-rpc", "json-rpc", "cbor", "msgpack", "protobuf"})):
             adapter = describe_protocol_adapter(protocol)
-            routes.append({
+            route = {
                 "surface": protocol,
                 "recommended_modules": [],
                 "protocol_adapter": adapter,
@@ -851,7 +875,19 @@ class UniversalApplicationSurfaceModule(ScannerModule):
                     if adapter.get("status") == "inventory_parser_available"
                     else "inventory_only_no_dedicated_protocol_adapter"
                 ),
-            })
+            }
+            if protocol in {"grpc", "grpc-web"}:
+                route.update({
+                    "descriptor_registry_status": grpc_descriptor_status,
+                    "descriptor_methods_loaded": grpc_descriptor_methods,
+                    "execution_policy": (
+                        "descriptor_aware_passive_decode_active_rpc_disabled"
+                        if grpc_descriptor_status == "loaded"
+                        else "grpc_inventory_only_trusted_descriptor_set_required_for_field_resolution"
+                    ),
+                    "active_rpc_invocation_enabled": False,
+                })
+            routes.append(route)
         for protocol in sorted(protocols.intersection({"ws", "wss", "websocket"})):
             routes.append({
                 "surface": "websocket",
@@ -889,7 +925,20 @@ class UniversalApplicationSurfaceModule(ScannerModule):
             })
         for protocol in sorted(protocols.intersection({"grpc", "grpc-web", "xml-rpc", "json-rpc", "cbor", "msgpack", "protobuf"})):
             adapter = describe_protocol_adapter(protocol)
-            if adapter.get("status") == "inventory_parser_available":
+            if protocol in {"grpc", "grpc-web"}:
+                if grpc_descriptor_status == "loaded":
+                    gaps.append({
+                        "surface": protocol,
+                        "status": "descriptor_aware_passive_decoder_available_active_rpc_disabled",
+                        "reason": "Matching method descriptors can resolve captured message fields; active gRPC method invocation remains disabled.",
+                    })
+                else:
+                    gaps.append({
+                        "surface": protocol,
+                        "status": "wire_metadata_available_descriptor_set_required",
+                        "reason": "Frame and wire metadata can be inventoried, but named request/response fields require a trusted FileDescriptorSet.",
+                    })
+            elif adapter.get("status") == "inventory_parser_available":
                 gaps.append({
                     "surface": protocol,
                     "status": "metadata_parser_available_active_testing_not_implemented",
