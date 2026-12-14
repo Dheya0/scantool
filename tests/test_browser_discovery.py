@@ -447,6 +447,30 @@ def test_captures_websocket_frame_metadata_without_retaining_payload_values():
     assert "private websocket message" not in repr({"observations": observations, "frames": frames})
 
 
+
+def test_dynamic_browser_policy_skip_is_reported_as_websocket_not_tested():
+    crawler = make_crawler()
+    crawler.dynamic_analysis = False
+    crawler.dynamic_analysis_requested = True
+    crawler.dynamic_analysis_skip_reason = (
+        "dynamic_browser_crawling_disabled_until_request_level_path_interception"
+    )
+    crawler.async_enabled = False
+    crawler._parse_sitemap = lambda *_args: None
+    crawler._crawl_static_sync = lambda *_args: None
+    crawler._save_state_to_context = lambda: None
+
+    crawler.run()
+
+    summary = crawler.context.shared["websocket_frame_capture_summary"]
+    assert summary["capture_status"] == "not_tested"
+    assert summary["skip_reason_code"] == (
+        "dynamic_browser_crawling_disabled_until_request_level_path_interception"
+    )
+    assert summary["frame_capture_complete"] is False
+    assert summary["payload_values_persisted"] is False
+
+
 def test_ignores_out_of_scope_websocket_handshakes():
     crawler = make_crawler()
     driver = FakeBrowserDriver([{
