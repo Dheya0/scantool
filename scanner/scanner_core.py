@@ -3338,7 +3338,12 @@ class EthicalSecurityScannerV7:
             ScanContext(self),
             getattr(self, "_verification_plans", {}),
         )
-        summary = verification_engine.run(findings)
+        try:
+            summary = verification_engine.run(findings)
+        finally:
+            # Request templates and baseline values are transient and are discarded
+            # immediately after the verification stage, whether it succeeds or fails.
+            self._verification_plans = {}
 
         pipeline = initialize_pipeline(self.results)
         claims = pipeline.setdefault("claims", {})
