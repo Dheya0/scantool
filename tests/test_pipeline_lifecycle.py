@@ -73,7 +73,9 @@ def test_finding_is_linked_to_route_then_evidence_is_validated_without_active_re
     assert verification["evidence_supported"] == 1
     assert verification["cross_engine_corroborated"] == 1
     assert finding["verification"]["active_verification_performed"] is False
-    assert finding["verification"]["verification_status"] == "evidence_supported"
+    assert finding["verification"]["evidence_integrity_status"] == "evidence_supported"
+    assert finding["verification"]["verification_status"] == "candidate"
+    assert finding["verification"]["verification_mode"] == "candidate_requires_strategy"
 
 
 def test_pipeline_stage_records_keep_partial_graphs_distinct_from_success():
