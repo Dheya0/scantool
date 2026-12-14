@@ -816,6 +816,31 @@ class ScanContext:
                     if isinstance(tag, str) and tag.strip()
                     and not re.search(r"(?i)(password|token|secret|credential|email|phone)", tag)
                 ] if isinstance(tags, list) else []
+                raw_contract_summary = record.get("contract_summary", {})
+                contract_summary = {}
+                if isinstance(raw_contract_summary, dict):
+                    version = raw_contract_summary.get("version")
+                    if isinstance(version, str):
+                        contract_summary["version"] = version[:24]
+                    statuses = raw_contract_summary.get("response_status_codes", [])
+                    if isinstance(statuses, list):
+                        contract_summary["response_status_codes"] = [
+                            str(value)[:16] for value in statuses[:20]
+                            if re.fullmatch(r"(?:[1-5][0-9]{2}|[1-5]XX|default)", str(value), re.I)
+                        ]
+                    contract_summary["request_body_required"] = bool(
+                        raw_contract_summary.get("request_body_required", False)
+                    )
+                    contract_summary["security_required"] = bool(
+                        raw_contract_summary.get("security_required", False)
+                    )
+                    contract_summary["security_schemes"] = [
+                        str(value)[:100] for value in (
+                            raw_contract_summary.get("security_schemes", []) or []
+                        )[:20]
+                        if isinstance(value, str) and value
+                        and not re.search(r"(?i)(password|token|secret|credential|email|phone)", value)
+                    ]
                 inventory.append({
                     "url": url,
                     "document_url": document_url,
@@ -838,6 +863,7 @@ class ScanContext:
                         } else "api_discovery"
                     ),
                     "read_only": bool(record.get("read_only", method in {"GET", "HEAD", "OPTIONS"})),
+                    "contract_summary": contract_summary,
                 })
                 existing.add(key)
             self.shared_data["api_route_inventory"] = inventory[-2000:]
