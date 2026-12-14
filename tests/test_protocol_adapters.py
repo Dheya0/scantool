@@ -389,7 +389,7 @@ def test_descriptor_registry_rejects_invalid_oversized_or_missing_method_metadat
     assert build_protobuf_descriptor_registry("not-base64")["status"] == "rejected"
     registry = build_protobuf_descriptor_registry(_trusted_grpc_descriptor_set_base64())
     result = GRPCAdapter().inspect(
-        _grpc_frame(b"\x0a\x07synthetic"),
+        _grpc_frame(b"\x0a\x09synthetic"),
         descriptor_registry=registry,
         method_path="/sample.inventory.Inventory/Unknown",
         direction="request",
