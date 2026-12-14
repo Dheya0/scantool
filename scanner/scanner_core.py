@@ -1698,9 +1698,7 @@ class EthicalSecurityScannerV7:
         schema probes; SOAP/XXE is routed only when an operator-owned OAST service
         was explicitly configured for this scan.
         """
-        if not is_safe_assessment(getattr(self, "options", {}) or {}):
-            return []
-
+        safe_profile = is_safe_assessment(getattr(self, "options", {}) or {})
         routing = self.context.get_shared_data("surface_routing_plan", {}) or {}
         protocols = {
             str(item).strip().lower()
@@ -1708,10 +1706,12 @@ class EthicalSecurityScannerV7:
             if str(item).strip()
         }
         candidates = []
-        if "graphql" in protocols:
-            candidates.append(("GraphQLSecurityModule", "surface_protocol_detected:graphql"))
-        # OpenAPI contracts are mapped after phase-3 crawling; execute their
-        # read-only contract checks in phase 4, before correlation/verification.
+
+        # OpenAPI contract assessment is independently safe-by-construction:
+        # automatic probes are GET-only; BOLA/BOPLA require explicit consent,
+        # two distinct test identities, and operator-declared synthetic fixtures.
+        # Keep it available in every profile, without enabling other auto-routed
+        # active modules outside the adaptive/non-destructive profile.
         openapi_forms = self.context.get_shared_data("forms_found", []) or []
         if any(
             isinstance(form, dict)
@@ -1723,25 +1723,29 @@ class EthicalSecurityScannerV7:
                 "APIContractSecurityModule",
                 "openapi_contract_inventory_available:read_only_api_assessment",
             ))
-        # Protocol observations are passive inputs; the module only performs
-        # an active RPC invocation when an exact read-only method allowlist and
-        # operator consent were supplied.
-        browser_observations = self.context.get_shared_data("browser_network_observations", []) or []
-        if (
-            protocols.intersection({"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"})
-            or any(
-                isinstance(item, dict)
-                and item.get("protocol") in {"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"}
-                for item in browser_observations
-            )
-        ):
-            candidates.append((
-                "ProtocolSecurityModule",
-                "protocol_message_inventory_available:policy_gated_checks",
-            ))
-        if "soap" in protocols and getattr(self, "oob_manager", None) is not None:
-            if getattr(self.oob_manager, "enabled", False):
-                candidates.append(("XXEModule", "surface_protocol_detected:soap_with_operator_oast"))
+
+        if safe_profile:
+            if "graphql" in protocols:
+                candidates.append(("GraphQLSecurityModule", "surface_protocol_detected:graphql"))
+            # Protocol observations are passive inputs; the module only performs
+            # an active RPC invocation when an exact read-only method allowlist and
+            # operator consent were supplied.
+            browser_observations = self.context.get_shared_data("browser_network_observations", []) or []
+            if (
+                protocols.intersection({"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"})
+                or any(
+                    isinstance(item, dict)
+                    and item.get("protocol") in {"json-rpc", "xml-rpc", "websocket", "grpc", "grpc-web"}
+                    for item in browser_observations
+                )
+            ):
+                candidates.append((
+                    "ProtocolSecurityModule",
+                    "protocol_message_inventory_available:policy_gated_checks",
+                ))
+            if "soap" in protocols and getattr(self, "oob_manager", None) is not None:
+                if getattr(self.oob_manager, "enabled", False):
+                    candidates.append(("XXEModule", "surface_protocol_detected:soap_with_operator_oast"))
 
         plan = getattr(self, "_module_plan", None)
         if not isinstance(plan, dict):
