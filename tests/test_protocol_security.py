@@ -418,6 +418,14 @@ def test_captured_grpc_response_is_decoded_with_trusted_descriptor_and_reported_
     assert protocol_summary["grpc_messages_schema_resolved"] == 1
     assert protocol_summary["grpc_active_methods_tested"] == 0
     assert protocol_summary["grpc_field_values_persisted"] is False
+    rpc_inventory = module.context.shared["protocol_message_inventory"]
+    grpc_graph_item = next(
+        item for item in rpc_inventory["observations"] if item["protocol"] == "grpc"
+    )
+    assert grpc_graph_item["descriptor_method_path"] == method_path
+    assert grpc_graph_item["messages"][0]["parameter_names"] == ["result_name"]
+    assert "synthetic-result-value" not in repr(rpc_inventory)
+    assert "synthetic-private-token" not in repr(rpc_inventory)
 
 
 def test_grpc_response_body_is_not_read_without_explicit_synthetic_decode_consent():
