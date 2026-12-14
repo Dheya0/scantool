@@ -304,7 +304,12 @@
                   <td><code>{{ cell.get('operation_id','—') }}</code></td>
                   <td>{{ cell.get('expected_access','—') }}</td>
                   <td>{{ cell.get('http_status','—') }}</td>
-                  <td>{{ cell.get('outcome','—') }}</td>
+                  <td>
+                    {% if cell.get('outcome') == 'verified_violation' %}Verified violation
+                    {% elif cell.get('outcome') == 'passed' %}Passed
+                    {% elif cell.get('outcome') == 'unexpected_denial' %}Unexpected denial
+                    {% else %}{{ cell.get('outcome','—') }}{% endif %}
+                  </td>
                 </tr>
               {% endfor %}
               </tbody>
