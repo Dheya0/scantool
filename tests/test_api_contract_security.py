@@ -68,7 +68,7 @@ class _Context:
 
     def make_scoped_session_request(self, session, method, url, **kwargs):
         identity = session.cookies.values.get("identity", "")
-        self.calls.append((identity, method, url, kwargs))
+        self.calls.append(("scoped:" + identity, method, url, kwargs))
         if self.response_factory and not identity:
             return self.response_factory("anonymous", method, url, kwargs)
         if "owner_marker" in url or url.endswith("/resources/fixture-001"):
@@ -275,7 +275,7 @@ def test_bola_requires_two_distinct_sessions_explicit_consent_and_synthetic_fixt
     # single-segment OpenAPI path template; it is never guessed or enumerated.
     APIContractSecurityModule(context).run()
 
-    assert context.shared["api_security_summary"]["bola_verified"] == 1
+    assert context.shared["api_security_summary"]["bola_verified"] == 1, context.shared["api_security_summary"]
     finding = next(
         item for item in context.findings
         if item["name"].startswith("Broken Object-Level Authorization")
@@ -305,7 +305,7 @@ def test_bola_fixtures_are_not_executed_without_explicit_authorization():
     APIContractSecurityModule(context).run()
 
     assert context.shared["api_security_summary"]["bola_not_tested"] == 1
-    assert not any(call[0] in {"primary", "secondary"} for call in context.calls)
+    assert not any(call[0] in {"scoped:primary", "scoped:secondary"} for call in context.calls)
 
 
 def test_json_schema_validator_checks_enum_patterns_bounds_composition_and_properties():
@@ -402,7 +402,7 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
     )
     APIContractSecurityModule(context).run()
 
-    assert context.shared["api_security_summary"]["bopla_verified"] == 1
+    assert context.shared["api_security_summary"]["bopla_verified"] == 1, context.shared["api_security_summary"]
     finding = next(
         item for item in context.findings
         if item["name"].startswith("Broken Object Property Level Authorization")
