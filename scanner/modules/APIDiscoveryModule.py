@@ -374,20 +374,6 @@ class APIDiscoveryModule(ScannerModule):
         elif schema_type == "boolean":
             sample = True
         elif schema_type == "string":
-            enum_values = resolved.get("enum")
-            if (
-                isinstance(enum_values, list)
-                and enum_values
-                and not sensitive_path
-                and isinstance(enum_values[0], (str, int, float, bool))
-                and not isinstance(enum_values[0], (dict, list))
-                and len(str(enum_values[0])) <= 128
-            ):
-                # An enum member is a declared allowed value, not an example or
-                # a default. It provides a valid representative for the contract.
-                sample = enum_values[0]
-            else:
-                sample = None
             minimum_length = resolved.get("minLength", 0)
             try:
                 minimum_length = max(0, min(int(minimum_length), 64))
@@ -398,11 +384,9 @@ class APIDiscoveryModule(ScannerModule):
                 maximum_length = max(1, min(int(maximum_length), 128))
             except (TypeError, ValueError, OverflowError):
                 maximum_length = 64
-            synthetic_string = ("esscan-test" + ("x" * 64))[:max(1, min(maximum_length, max(11, minimum_length)))]
-            if sample is None:
-                sample = synthetic_string
-            elif isinstance(sample, str):
-                sample = sample[:maximum_length]
+            # Keep examples/defaults/enums out of request templates. The
+            # contract stores enum hashes separately for response validation.
+            sample = ("esscan-test" + ("x" * 64))[:max(1, min(maximum_length, max(11, minimum_length)))]
         elif schema_type == "array":
             sample = []
         elif schema_type == "object":
