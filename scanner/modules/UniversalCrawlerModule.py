@@ -1,6 +1,8 @@
 # /scanner/modules/UniversalCrawlerModule.py
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -42,7 +44,13 @@ from ..discovery_intelligence import (
     discover_sitemaps,
     record_javascript_analysis,
 )
-from ..protocol_adapters import JSONRPCAdapter, XMLRPCAdapter
+from ..protocol_adapters import (
+    JSONRPCAdapter,
+    XMLRPCAdapter,
+    GRPCAdapter,
+    GRPCWebAdapter,
+    build_protobuf_descriptor_registry,
+)
 
 # --- Module Constants ---
 TEXT_MIME_PREFIXES = (
@@ -140,6 +148,45 @@ class UniversalCrawlerModule(ScannerModule):
         self._browser_session_id = uuid.uuid4().hex
         self._browser_frame_pages: Dict[str, str] = {}
         self._browser_frame_loaders: Dict[str, str] = {}
+
+        scan_options = getattr(self.context, "options", {}) or {}
+        descriptor_text = str(scan_options.get("grpc_descriptor_set_base64") or "")
+        descriptor_trusted = scan_options.get("grpc_descriptor_set_trusted") is True
+        self._grpc_descriptor_registry = (
+            build_protobuf_descriptor_registry(descriptor_text)
+            if descriptor_trusted and descriptor_text else {"status": "not_configured"}
+        )
+        self._grpc_message_decode_enabled = bool(
+            descriptor_trusted
+            and scan_options.get("grpc_message_decode_authorized") is True
+            and scan_options.get("grpc_synthetic_messages_confirmed") is True
+            and self._grpc_descriptor_registry.get("status") == "loaded"
+        )
+        self._grpc_message_observations = []
+        self._grpc_payload_capture_summary = {
+            "capture_authorized": self._grpc_message_decode_enabled,
+            "descriptor_status": self._grpc_descriptor_registry.get("status", "not_configured"),
+            "descriptor_files_loaded": int(self._grpc_descriptor_registry.get("files_loaded", 0) or 0),
+            "descriptor_services_loaded": int(self._grpc_descriptor_registry.get("services_loaded", 0) or 0),
+            "descriptor_methods_loaded": int(self._grpc_descriptor_registry.get("methods_loaded", 0) or 0),
+            "descriptor_source_sha256": self._grpc_descriptor_registry.get("descriptor_source_sha256", ""),
+            "grpc_requests_observed": 0,
+            "grpc_responses_observed": 0,
+            "grpc_response_bodies_read": 0,
+            "grpc_messages_inspected": 0,
+            "grpc_messages_schema_resolved": 0,
+            "grpc_messages_skipped": 0,
+            "raw_message_values_persisted": False,
+            "field_values_persisted": False,
+            "active_rpc_requests_sent": 0,
+            "skip_reasons": {},
+        }
+        self.context.set_shared_data("grpc_descriptor_registry_summary", {
+            key: value for key, value in self._grpc_payload_capture_summary.items()
+            if key not in {"skip_reasons"}
+        })
+        self.context.set_shared_data("grpc_payload_capture_summary", self._grpc_payload_capture_summary)
+        self.context.set_shared_data("grpc_message_observations", self._grpc_message_observations)
 
     def run(self):
         self.logger.info(f"Starting Universal Crawler (Dynamic: {self.dynamic_analysis}, Async: {self.async_enabled})")
@@ -691,6 +738,166 @@ class UniversalCrawlerModule(ScannerModule):
         self._browser_frame_pages[frame_key] = safe_url
         if effective_loader_id:
             self._browser_frame_loaders[frame_key] = effective_loader_id
+
+    @staticmethod
+    def _header_value(headers, name):
+        if not isinstance(headers, dict):
+            return ""
+        wanted = str(name or "").casefold()
+        return next(
+            (str(value)[:160] for key, value in headers.items() if str(key).casefold() == wanted),
+            "",
+        )
+
+    def _grpc_descriptor_method(self, url):
+        try:
+            path = urlparse(str(url or "")).path.rstrip("/")
+        except (TypeError, ValueError):
+            return ""
+        methods = self._grpc_descriptor_registry.get("methods_by_path", {})
+        return path if isinstance(methods, dict) and path in methods else ""
+
+    def _record_grpc_skip(self, reason):
+        summary = self._grpc_payload_capture_summary
+        summary["grpc_messages_skipped"] = int(summary.get("grpc_messages_skipped", 0) or 0) + 1
+        reasons = summary.setdefault("skip_reasons", {})
+        reason = str(reason or "unspecified")[:100]
+        reasons[reason] = min(10000, int(reasons.get(reason, 0) or 0) + 1)
+        self.context.set_shared_data("grpc_payload_capture_summary", summary)
+
+    def _store_grpc_message_inventory(self, inventory, *, method_path, direction, record):
+        if not isinstance(inventory, dict):
+            self._record_grpc_skip("grpc_frame_inventory_unavailable")
+            return False
+        messages = inventory.get("protobuf_messages", [])
+        messages = messages if isinstance(messages, list) else []
+        safe_messages = [
+            item for item in messages[:100] if isinstance(item, dict)
+        ]
+        schema_resolved = sum(
+            item.get("protobuf_schema_resolved") is True for item in safe_messages
+        )
+        summary = self._grpc_payload_capture_summary
+        summary["grpc_messages_inspected"] = min(
+            10000, int(summary.get("grpc_messages_inspected", 0) or 0) + len(safe_messages)
+        )
+        summary["grpc_messages_schema_resolved"] = min(
+            10000, int(summary.get("grpc_messages_schema_resolved", 0) or 0) + schema_resolved
+        )
+        observation = {
+            "endpoint": str(record.get("url") or "")[:1024],
+            "method_path": str(method_path or "")[:240],
+            "protocol": str(inventory.get("protocol") or record.get("protocol") or "")[:24],
+            "transport": str(inventory.get("transport") or "")[:40],
+            "direction": "request" if direction == "request" else "response",
+            "http_status": int(record.get("response_status", 0) or 0),
+            "frame_count": min(100, int(inventory.get("frame_count", 0) or 0)),
+            "protobuf_schema_resolved": bool(inventory.get("protobuf_schema_resolved")),
+            "protobuf_messages": safe_messages,
+            "field_values_persisted": False,
+            "raw_payload_persisted": False,
+        }
+        if len(self._grpc_message_observations) < 200:
+            self._grpc_message_observations.append(observation)
+        self.context.set_shared_data("grpc_message_observations", self._grpc_message_observations)
+        self.context.set_shared_data("grpc_payload_capture_summary", summary)
+        return True
+
+    def _capture_grpc_response_body(self, driver, request_id, record):
+        """Read a bounded browser response only for trusted descriptors and synthetic test traffic."""
+        summary = self._grpc_payload_capture_summary
+        summary["grpc_responses_observed"] = min(
+            10000, int(summary.get("grpc_responses_observed", 0) or 0) + 1
+        )
+        if not self._grpc_message_decode_enabled:
+            self._record_grpc_skip("descriptor_decode_not_authorized")
+            return
+        method_path = str(record.get("grpc_method_path") or "")
+        if not record.get("grpc_descriptor_matched") or not method_path:
+            self._record_grpc_skip("grpc_method_descriptor_not_matched")
+            return
+        try:
+            encoded_length = int(record.get("encoded_data_length", 0) or 0)
+        except (TypeError, ValueError, OverflowError):
+            encoded_length = 0
+        if encoded_length > MAX_WEBSOCKET_FRAME_BYTES:
+            self._record_grpc_skip("grpc_response_exceeds_capture_limit")
+            return
+        getter = getattr(driver, "execute_cdp_cmd", None)
+        if not callable(getter):
+            self._record_grpc_skip("cdp_response_body_api_unavailable")
+            return
+        try:
+            body_record = getter("Network.getResponseBody", {"requestId": request_id})
+        except Exception:
+            self._record_grpc_skip("cdp_response_body_unavailable")
+            return
+        if not isinstance(body_record, dict):
+            self._record_grpc_skip("cdp_response_body_invalid")
+            return
+        body = body_record.get("body", "")
+        if not isinstance(body, str) or len(body) > 360_000:
+            self._record_grpc_skip("grpc_response_body_encoded_size_limit")
+            return
+        try:
+            if body_record.get("base64Encoded") is True:
+                payload = base64.b64decode(body, validate=True)
+            else:
+                payload = body.encode("ascii")
+        except (ValueError, UnicodeError, binascii.Error):
+            self._record_grpc_skip("grpc_response_body_encoding_unsupported")
+            return
+        if not payload or len(payload) > MAX_WEBSOCKET_FRAME_BYTES:
+            self._record_grpc_skip("grpc_response_body_decoded_size_limit")
+            return
+
+        content_type = str(record.get("response_mime_type") or record.get("request_content_type") or "").casefold()
+        adapter = GRPCWebAdapter() if "grpc-web" in content_type else GRPCAdapter()
+        inventory = adapter.inspect(
+            payload,
+            **({"text_encoded": True} if isinstance(adapter, GRPCWebAdapter) and "grpc-web-text" in content_type else {}),
+            descriptor_registry=self._grpc_descriptor_registry,
+            method_path=method_path,
+            direction="response",
+        )
+        if not inventory:
+            self._record_grpc_skip("grpc_frame_parse_failed")
+            return
+        summary["grpc_response_bodies_read"] = min(
+            10000, int(summary.get("grpc_response_bodies_read", 0) or 0) + 1
+        )
+        self._store_grpc_message_inventory(
+            inventory, method_path=method_path, direction="response", record=record
+        )
+        self.context.set_shared_data("grpc_payload_capture_summary", summary)
+
+    def _inspect_grpc_web_request_body(self, request, record):
+        if not self._grpc_message_decode_enabled:
+            return
+        content_type = str(record.get("request_content_type") or "").casefold()
+        if "grpc-web-text" not in content_type:
+            return
+        method_path = str(record.get("grpc_method_path") or "")
+        body = request.get("postData")
+        if not method_path or not record.get("grpc_descriptor_matched") or not isinstance(body, str):
+            self._record_grpc_skip("grpc_web_text_request_body_unavailable")
+            return
+        if len(body) > 360_000:
+            self._record_grpc_skip("grpc_web_text_request_body_size_limit")
+            return
+        inventory = GRPCWebAdapter().inspect(
+            body.encode("ascii", "strict"),
+            text_encoded=True,
+            descriptor_registry=self._grpc_descriptor_registry,
+            method_path=method_path,
+            direction="request",
+        )
+        if not inventory:
+            self._record_grpc_skip("grpc_web_text_request_frame_parse_failed")
+            return
+        self._store_grpc_message_inventory(
+            inventory, method_path=method_path, direction="request", record=record
+        )
 
     def _extract_network_logs(self, driver, base_url: str):
         """Capture navigation and scoped XHR/Fetch events across browser log drains."""
