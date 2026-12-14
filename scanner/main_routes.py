@@ -1869,33 +1869,143 @@ def _safe_export_finding(finding):
 
     verification = finding.get("verification")
     if isinstance(verification, dict):
-        allowed_statuses = {"evidence_supported", "manual_review_required", "invalid_record"}
-        allowed_modes = {"offline_evidence_integrity", "active_retest"}
+        allowed_statuses = {
+            "candidate", "verified", "rejected", "inconclusive", "not_tested",
+            "evidence_supported", "manual_review_required", "invalid_record",
+        }
+        allowed_modes = {
+            "offline_evidence_integrity",
+            "active_retest",
+            "active_read_only_retest_with_evidence_integrity",
+            "active_read_only_retest",
+            "active_read_only_retest_reused",
+            "candidate_requires_strategy",
+            "policy_preflight",
+            "candidate_and_policy_assessment_with_evidence_integrity",
+        }
         safe_verification = {}
-        if isinstance(verification.get("verification_status"), str) and verification.get("verification_status") in allowed_statuses:
-            safe_verification["verification_status"] = verification["verification_status"]
+        status = verification.get("verification_status")
+        if isinstance(status, str) and status in allowed_statuses:
+            safe_verification["verification_status"] = status
+        integrity_status = verification.get("evidence_integrity_status")
+        if isinstance(integrity_status, str) and integrity_status in {
+            "evidence_supported", "manual_review_required", "invalid_record"
+        }:
+            safe_verification["evidence_integrity_status"] = integrity_status
         mode = verification.get("verification_mode")
         if isinstance(mode, str) and mode in allowed_modes:
             safe_verification["verification_mode"] = mode
         safe_verification["active_verification_performed"] = bool(
             verification.get("active_verification_performed", False)
         )
+        safe_verification["verification_reused"] = bool(
+            verification.get("verification_reused", False)
+        )
+        for field in (
+            "original_request_reference", "reused_from_finding_id",
+            "reason_code", "verified_at", "verification_completed_at",
+        ):
+            value = verification.get(field)
+            if not isinstance(value, str) or not value:
+                continue
+            if field == "original_request_reference" and not re.fullmatch(r"REQ-[0-9a-fA-F]{24}", value):
+                continue
+            if field == "reused_from_finding_id" and not re.fullmatch(r"FND-[0-9a-fA-F]{24}", value):
+                continue
+            if field == "reason_code" and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                continue
+            safe_verification[field] = value[:64]
+        reason = verification.get("reason")
+        if isinstance(reason, str):
+            safe_verification["reason"] = redact_sensitive_text(reason, max_length=240)
+
         for field in ("evidence_level", "evidence_strength"):
             value = verification.get(field)
             if isinstance(value, str):
                 safe_verification[field] = value[:48]
-        try:
-            safe_verification["observation_count"] = max(
-                0, min(1000, int(verification.get("observation_count", 0)))
-            )
-        except (TypeError, ValueError, OverflowError):
-            pass
+        for field in (
+            "observation_count", "source_engine_count",
+            "independent_observation_count", "independent_engine_proof_count",
+        ):
+            try:
+                safe_verification[field] = max(0, min(1000, int(verification.get(field, 0))))
+            except (TypeError, ValueError, OverflowError):
+                pass
         missing = _safe_export_identifier_list(verification.get("missing_signals"), limit=12)
         if missing:
             safe_verification["missing_signals"] = missing
         safe_verification["cross_engine_corroborated"] = bool(
             verification.get("cross_engine_corroborated", len(safe_sources) >= 2)
         )
+
+        comparison = verification.get("comparison")
+        if isinstance(comparison, dict):
+            safe_comparison = {}
+            for key in (
+                "baseline_to_true_similarity", "baseline_to_false_similarity",
+                "true_to_false_similarity", "true_branch_repeatability",
+                "false_branch_repeatability",
+            ):
+                value = comparison.get(key)
+                if isinstance(value, (int, float)) and 0 <= value <= 1:
+                    safe_comparison[key] = round(float(value), 4)
+            if safe_comparison:
+                safe_verification["comparison"] = safe_comparison
+
+        fingerprints = verification.get("response_fingerprints")
+        if isinstance(fingerprints, dict):
+            safe_fingerprints = {
+                key: value.lower()
+                for key, value in fingerprints.items()
+                if key in {"baseline", "true", "false", "repeat_true", "repeat_false"}
+                and isinstance(value, str)
+                and re.fullmatch(r"[0-9a-fA-F]{64}", value)
+            }
+            if safe_fingerprints:
+                safe_verification["response_fingerprints"] = safe_fingerprints
+
+        attempts = verification.get("attempts")
+        if isinstance(attempts, list):
+            safe_attempts = []
+            for attempt in attempts[:5]:
+                if not isinstance(attempt, dict):
+                    continue
+                item = {}
+                for field in ("probe_kind", "request_status", "recorded_at"):
+                    value = attempt.get(field)
+                    if isinstance(value, str):
+                        item[field] = _safe_export_scalar(value, max_length=64)
+                request_ref = attempt.get("request_reference")
+                if isinstance(request_ref, str) and re.fullmatch(r"VRQ-[0-9a-fA-F]{24}", request_ref):
+                    item["request_reference"] = request_ref
+                value_hash = attempt.get("value_sha256")
+                if isinstance(value_hash, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value_hash):
+                    item["value_sha256"] = value_hash.lower()
+                try:
+                    response_status = int(attempt.get("response_status"))
+                    if 100 <= response_status <= 599:
+                        item["response_status"] = response_status
+                except (TypeError, ValueError, OverflowError):
+                    pass
+                response_reference = attempt.get("response_reference")
+                if isinstance(response_reference, dict):
+                    response_id = response_reference.get("id")
+                    fingerprint = response_reference.get("fingerprint")
+                    if (
+                        isinstance(response_id, str)
+                        and re.fullmatch(r"RSP-[0-9a-fA-F]{24}", response_id)
+                        and isinstance(fingerprint, str)
+                        and re.fullmatch(r"[0-9a-fA-F]{64}", fingerprint)
+                    ):
+                        item["response_reference"] = {
+                            "id": response_id,
+                            "fingerprint": fingerprint.lower(),
+                        }
+                if item:
+                    safe_attempts.append(item)
+            if safe_attempts:
+                safe_verification["attempts"] = safe_attempts
+
         if verification.get("confidence_cap") is not None:
             cap = _safe_export_scalar(verification.get("confidence_cap"))
             if isinstance(cap, (int, float)) and 0 <= cap <= 1:
@@ -1929,6 +2039,8 @@ def _safe_export_pipeline(pipeline):
         "findings_considered", "linked_to_application_assets", "unmapped_findings",
         "corroborated_by_multiple_engines", "evidence_supported",
         "manual_review_required", "invalid_record", "cross_engine_corroborated",
+        "candidate", "verified", "rejected", "inconclusive", "not_tested",
+        "verification_reused_count", "requests_sent", "requests_blocked",
         "active_verification_performed", "verification_mode", "graph_fingerprint",
         "reason_code", "reason", "prerequisites",
     }
