@@ -574,6 +574,24 @@ class ScanContext:
         with self._shared_lock:
             self.shared_data[key] = value
 
+        # Persist bounded engine summaries into the scan result, not raw
+        # browser frames, RPC payloads, or transient request/response values.
+        if key in {
+            "api_security_summary",
+            "protocol_security_summary",
+            "websocket_frame_capture_summary",
+            "browser_workflow_summary",
+        }:
+            scanner = getattr(self, "_scanner", None)
+            results = getattr(scanner, "results", None)
+            if isinstance(results, dict):
+                try:
+                    summary = deepcopy(value)
+                    with getattr(scanner, "vulnerability_lock", self._shared_lock):
+                        results[key] = summary
+                except Exception:
+                    pass
+
     def merge_javascript_analysis(self, analysis: dict):
         """Merge safe JS structure and its originating pages into the scan graph."""
         if not isinstance(analysis, dict):
