@@ -530,6 +530,7 @@ class APIContractSecurityModule(ScannerModule):
                     params=params or None,
                     timeout=8,
                     allow_redirects=False,
+                    stream=True,
                 )
             else:
                 response = self.context.make_request(
@@ -538,12 +539,70 @@ class APIContractSecurityModule(ScannerModule):
                     params=params or None,
                     timeout=8,
                     allow_redirects=False,
+                    stream=True,
                     observe_passive=False,
                 )
         except Exception as exc:
             self.logger.debug("API contract request stopped safely (%s).", type(exc).__name__)
             return None, type(exc).__name__, False
         return response, "response_received" if response is not None else "request_blocked_or_unavailable", True
+
+    @staticmethod
+    def _close_response(response):
+        """Close a streamed HTTP response without masking the scanner result."""
+        close = getattr(response, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _read_bounded_response_text(response, max_bytes: int = MAX_BODY_BYTES):
+        """Read response content incrementally and reject bodies above the evidence cap."""
+        if response is None:
+            return None
+        try:
+            limit = max(1, int(max_bytes))
+            headers = getattr(response, "headers", {}) or {}
+            try:
+                declared_length = int(
+                    headers.get("Content-Length", headers.get("content-length", 0)) or 0
+                )
+            except (TypeError, ValueError):
+                declared_length = 0
+            if declared_length > limit:
+                return None
+
+            iterator = getattr(response, "iter_content", None)
+            if callable(iterator):
+                body = bytearray()
+                for chunk in iterator(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                        chunk = str(chunk).encode("utf-8", "replace")
+                    if len(body) + len(chunk) > limit:
+                        return None
+                    body.extend(chunk)
+                encoding = str(getattr(response, "encoding", None) or "utf-8")
+                try:
+                    return bytes(body).decode(encoding, errors="replace")
+                except LookupError:
+                    return bytes(body).decode("utf-8", errors="replace")
+
+            # Small test doubles and compatibility adapters may expose text only.
+            # Production requests responses use iter_content because stream=True.
+            raw = getattr(response, "text", "") or ""
+            if not isinstance(raw, str):
+                raw = str(raw)
+            if len(raw.encode("utf-8", "replace")) > limit:
+                return None
+            return raw
+        except Exception:
+            return None
+        finally:
+            APIContractSecurityModule._close_response(response)
 
     @staticmethod
     def _query_parameters(contract: dict) -> dict:
@@ -588,7 +647,7 @@ class APIContractSecurityModule(ScannerModule):
         expected_codes = list(response_contract.keys())
         matched_status = _matches_status(baseline_status, expected_codes)
         media_records = _expected_media(response_contract, baseline_status)
-        body_text = str(getattr(baseline, "text", "") or "")[:MAX_BODY_BYTES]
+        body_text = self._read_bounded_response_text(baseline) or ""
         response_hash = hashlib.sha256(
             body_text.encode("utf-8", "replace")
         ).hexdigest()
@@ -666,7 +725,9 @@ class APIContractSecurityModule(ScannerModule):
             result["requests_sent"] += int(sent and response is not None)
             result["requests_blocked"] += int(sent and response is None)
             result["request_contract_probes"] += 1
-            if response is not None and _is_success(getattr(response, "status_code", 0)):
+            probe_status = int(getattr(response, "status_code", 0) or 0) if response is not None else 0
+            self._close_response(response)
+            if response is not None and _is_success(probe_status):
                 result["contract_mismatches"] += 1
                 self._add_contract_finding(
                     name="OpenAPI Required Parameter Accepted When Omitted",
@@ -682,7 +743,7 @@ class APIContractSecurityModule(ScannerModule):
                         "parameter": missing_name,
                         "input_location": "query",
                         "baseline_status": baseline_status,
-                        "probe_status": int(response.status_code),
+                        "probe_status": probe_status,
                         "probe_kind": "required_parameter_omitted",
                         "candidate_only": True,
                     },
@@ -708,7 +769,9 @@ class APIContractSecurityModule(ScannerModule):
             result["requests_sent"] += int(sent and response is not None)
             result["requests_blocked"] += int(sent and response is None)
             result["request_contract_probes"] += 1
-            if response is not None and _is_success(getattr(response, "status_code", 0)):
+            probe_status = int(getattr(response, "status_code", 0) or 0) if response is not None else 0
+            self._close_response(response)
+            if response is not None and _is_success(probe_status):
                 result["contract_mismatches"] += 1
                 self._add_contract_finding(
                     name="OpenAPI Parameter Type Validation Candidate",
@@ -724,7 +787,7 @@ class APIContractSecurityModule(ScannerModule):
                         "parameter": name,
                         "input_location": "query",
                         "declared_type": parameter.get("schema", {}).get("type"),
-                        "probe_status": int(response.status_code),
+                        "probe_status": probe_status,
                         "probe_kind": "incompatible_primitive_type",
                         "candidate_only": True,
                     },
@@ -754,7 +817,9 @@ class APIContractSecurityModule(ScannerModule):
                         pass
                 result["requests_sent"] += int(sent and anonymous is not None)
                 result["requests_blocked"] += int(sent and anonymous is None)
-                if anonymous is not None and _is_success(getattr(anonymous, "status_code", 0)):
+                anonymous_status = int(getattr(anonymous, "status_code", 0) or 0) if anonymous is not None else 0
+                self._close_response(anonymous)
+                if anonymous is not None and _is_success(anonymous_status):
                     result["authentication_contract_candidates"] += 1
                     self._add_contract_finding(
                         name="OpenAPI Authentication Requirement Mismatch Candidate",
@@ -770,7 +835,7 @@ class APIContractSecurityModule(ScannerModule):
                             "security_required": True,
                             "security_schemes": contract.get("security_schemes", [])[:10],
                             "authenticated_status": baseline_status,
-                            "anonymous_status": int(anonymous.status_code),
+                            "anonymous_status": anonymous_status,
                             "candidate_only": True,
                             "anonymous_response_body_persisted": False,
                         },
@@ -1020,18 +1085,22 @@ class APIContractSecurityModule(ScannerModule):
                 result["requests_sent"] += int(owner_sent and owner_response is not None) + int(other_sent and other_response is not None)
                 result["requests_blocked"] += int(owner_sent and owner_response is None) + int(other_sent and other_response is None)
                 if owner_response is None or other_response is None:
+                    self._close_response(owner_response)
+                    self._close_response(other_response)
                     mark_not_tested("owner_or_other_identity_request_unavailable")
                     continue
                 result["tested"] += 1
-                owner_body = str(getattr(owner_response, "text", "") or "")[:MAX_BODY_BYTES]
-                other_body = str(getattr(other_response, "text", "") or "")[:MAX_BODY_BYTES]
-                owner_ok = _is_success(owner_response.status_code) and marker in owner_body
-                other_ok = _is_success(other_response.status_code) and marker in other_body
+                owner_status = int(getattr(owner_response, "status_code", 0) or 0)
+                other_status = int(getattr(other_response, "status_code", 0) or 0)
+                owner_body = self._read_bounded_response_text(owner_response) or ""
+                other_body = self._read_bounded_response_text(other_response) or ""
+                owner_ok = _is_success(owner_status) and marker in owner_body
+                other_ok = _is_success(other_status) and marker in other_body
 
                 if restricted_properties:
                     try:
                         owner_json = json.loads(owner_body)
-                        other_json = json.loads(other_body) if _is_success(other_response.status_code) else None
+                        other_json = json.loads(other_body) if _is_success(other_status) else None
                     except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
                         owner_json = other_json = None
                     owner_paths = _json_property_paths(owner_json) if owner_json is not None else set()
@@ -1054,7 +1123,7 @@ class APIContractSecurityModule(ScannerModule):
                     if (
                         owner_ok
                         and owner_visible
-                        and _is_success(other_response.status_code)
+                        and _is_success(other_status)
                         and same_synthetic_resource
                     ):
                         result["bopla_tested"] += 1
@@ -1078,8 +1147,8 @@ class APIContractSecurityModule(ScannerModule):
                                     "method": "GET",
                                     "operation_id": operation_id,
                                     "owner_account": owner,
-                                    "owner_status": int(owner_response.status_code),
-                                    "other_account_status": int(other_response.status_code),
+                                    "owner_status": int(owner_status),
+                                    "other_account_status": int(other_status),
                                     "owner_restricted_property_paths": owner_visible,
                                     "foreign_restricted_property_paths": foreign_visible,
                                     "owner_body_sha256": _sha256(owner_body),
@@ -1101,7 +1170,7 @@ class APIContractSecurityModule(ScannerModule):
                         reason = (
                             "owner_response_marker_missing" if not owner_ok
                             else "owner_restricted_properties_not_present" if not owner_visible
-                            else "other_identity_response_not_successful" if not _is_success(other_response.status_code)
+                            else "other_identity_response_not_successful" if not _is_success(other_status)
                             else "shared_synthetic_resource_marker_not_observed" if not same_synthetic_resource
                             else "restricted_property_comparison_unavailable"
                         )
@@ -1127,8 +1196,8 @@ class APIContractSecurityModule(ScannerModule):
                             "method": "GET",
                             "operation_id": operation_id,
                             "owner_account": owner,
-                            "owner_status": int(owner_response.status_code),
-                            "other_account_status": int(other_response.status_code),
+                            "owner_status": int(owner_status),
+                            "other_account_status": int(other_status),
                             "owner_body_sha256": _sha256(owner_body),
                             "other_body_sha256": _sha256(other_body),
                             "owner_marker_sha256": _sha256(marker),
@@ -1139,7 +1208,7 @@ class APIContractSecurityModule(ScannerModule):
                         confidence=0.95,
                         source_module=self.__class__.__name__,
                     )
-                elif owner_ok and not _is_success(other_response.status_code):
+                elif owner_ok and not _is_success(other_status):
                     result["rejected"] += 1
                 else:
                     mark_not_tested("owner_marker_not_confirmed_or_foreign_marker_not_observed")
@@ -1283,7 +1352,7 @@ class APIContractSecurityModule(ScannerModule):
                         continue
 
                     status = int(getattr(response, "status_code", 0) or 0)
-                    body = str(getattr(response, "text", "") or "")[:MAX_BODY_BYTES]
+                    body = self._read_bounded_response_text(response) or ""
                     marker_observed = bool(
                         200 <= status < 300 and resource_marker in body
                     )

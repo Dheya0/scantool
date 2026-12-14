@@ -33,6 +33,10 @@ class _Response:
         self.status_code = status
         self.text = body
         self.headers = {"Content-Type": content_type}
+        self.closed = False
+
+    def close(self):
+        self.closed = True
 
 
 class _Context:
@@ -141,6 +145,7 @@ def test_response_schema_type_mismatch_is_reported_without_retaining_body():
     module.run()
 
     assert len(context.calls) == 1
+    assert context.calls[0][3].get("stream") is True
     assert any(
         finding["name"] == "OpenAPI Response Contract Mismatch"
         and "response_type_mismatch:id" in finding["evidence"]["contract_violation_codes"]
@@ -772,3 +777,97 @@ def test_contract_engine_never_uses_methods_other_than_get():
 
     assert context.calls == []
     assert context.shared["api_security_summary"]["operations_tested"] == 0
+
+
+
+class _StreamingResponse:
+    def __init__(self, chunks, status=200, content_length=None):
+        self.chunks = list(chunks)
+        self.status_code = status
+        self.headers = {"Content-Type": "application/json"}
+        if content_length is not None:
+            self.headers["Content-Length"] = str(content_length)
+        self.encoding = "utf-8"
+        self.closed = False
+        self.iterations = 0
+
+    def iter_content(self, chunk_size=8192):
+        self.chunk_size = chunk_size
+        for chunk in self.chunks:
+            self.iterations += 1
+            yield chunk
+
+    @property
+    def text(self):
+        raise AssertionError("API contract engine must not materialize a streamed response body")
+
+    def close(self):
+        self.closed = True
+
+
+def test_api_contract_response_reader_streams_and_closes_within_the_evidence_limit():
+    response = _StreamingResponse([b'{"id":', b'1}'])
+
+    body = APIContractSecurityModule._read_bounded_response_text(response, 64)
+
+    assert body == '{"id":1}'
+    assert response.chunk_size == 8192
+    assert response.closed is True
+
+
+def test_api_contract_response_reader_stops_on_overflow_and_closes_response():
+    response = _StreamingResponse([b"12345", b"67890", b"must-not-be-read"])
+
+    body = APIContractSecurityModule._read_bounded_response_text(response, 8)
+
+    assert body is None
+    assert response.iterations == 2
+    assert response.closed is True
+
+
+def test_api_contract_response_reader_rejects_oversized_declared_length_before_reading():
+    response = _StreamingResponse([b'{"id":1}'], content_length=100)
+
+    body = APIContractSecurityModule._read_bounded_response_text(response, 8)
+
+    assert body is None
+    assert response.iterations == 0
+    assert response.closed is True
+
+
+
+def test_bola_closes_remaining_stream_when_one_identity_request_is_unavailable():
+    class PartialBOLAContext(_Context):
+        def __init__(self, forms, options=None):
+            super().__init__(forms, options=options)
+            self.foreign_response = _Response(403, '{"error":"forbidden"}')
+
+        def make_scoped_session_request(self, session, method, url, **kwargs):
+            identity = session.cookies.values.get("identity", "")
+            self.calls.append(("scoped:" + identity, method, url, kwargs))
+            if identity == "primary":
+                return None
+            return self.foreign_response
+
+    fixture = {
+        "url": "https://api.example.test/v1/resources/fixture-001",
+        "owner_account": "primary",
+        "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
+        "operation_id": "getRecord",
+        "synthetic": True,
+    }
+    context = PartialBOLAContext(
+        [_form(url="https://api.example.test/v1/resources/{recordId}", operation_id="getRecord")],
+        options={
+            "api_bola_test_authorized": True,
+            "api_bola_synthetic_records_confirmed": True,
+            "api_bola_test_resources": [fixture],
+            "cookies": [{"name": "identity", "value": "primary"}],
+            "victim_cookies": [{"name": "identity", "value": "secondary"}],
+        },
+    )
+
+    APIContractSecurityModule(context).run()
+
+    assert context.foreign_response.closed is True
+    assert context.shared["api_security_summary"]["bola_not_tested"] == 1
