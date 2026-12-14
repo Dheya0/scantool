@@ -875,7 +875,26 @@ class APIContractSecurityModule(ScannerModule):
             json.dumps(sorted(values), separators=(",", ":")).encode("utf-8", "replace")
         ).hexdigest()
 
-    def _build_identity_session(self, cookies):
+    @staticmethod
+    def _identity_fingerprint(cookies, headers=None, anonymous=False) -> str:
+        cookie_fingerprint = APIContractSecurityModule._cookie_fingerprint(cookies)
+        header_material = sorted(
+            (str(name).casefold(), str(value))
+            for name, value in (headers.items() if isinstance(headers, dict) else [])
+        )
+        if anonymous and not cookie_fingerprint and not header_material:
+            return hashlib.sha256(b"anonymous-test-identity").hexdigest()
+        if not cookie_fingerprint and not header_material:
+            return ""
+        material = {
+            "cookie_fingerprint": cookie_fingerprint,
+            "headers": header_material,
+        }
+        return hashlib.sha256(
+            json.dumps(material, separators=(",", ":")).encode("utf-8", "replace")
+        ).hexdigest()
+
+    def _build_identity_session(self, cookies, headers=None):
         session = self.context.create_scoped_session()
         if isinstance(cookies, str):
             cookies = [cookies]
@@ -895,6 +914,12 @@ class APIContractSecurityModule(ScannerModule):
             elif isinstance(item, str) and "=" in item:
                 key, value = item.split("=", 1)
                 session.cookies.set(key.strip(), value.strip())
+        if isinstance(headers, dict) and headers:
+            session_headers = getattr(session, "headers", None)
+            if callable(getattr(session_headers, "update", None)):
+                session_headers.update(headers)
+            else:
+                setattr(session, "_scanner_identity_headers", dict(headers))
         return session
 
     def _run_bola_fixtures(self, operations: list[tuple[dict, dict]]) -> dict:
@@ -1174,21 +1199,24 @@ class APIContractSecurityModule(ScannerModule):
                     continue
                 identity_id = str(identity.get("identity_id") or "")
                 role = str(identity.get("role") or "").casefold()
-                cookies = identity.get("cookies")
-                fingerprint = self._cookie_fingerprint(cookies)
+                cookies = identity.get("cookies", [])
+                headers = identity.get("headers", {})
+                anonymous = identity.get("anonymous") is True
+                fingerprint = self._identity_fingerprint(cookies, headers, anonymous)
                 if not identity_id or not role or not fingerprint:
-                    skip("identity_cookie_session_missing")
+                    skip("identity_authentication_material_missing")
                     continue
                 if any(
                     existing.get("fingerprint") == fingerprint
                     for existing in sessions.values()
                 ):
-                    skip("duplicate_identity_cookie_session")
+                    skip("duplicate_identity_authentication_session")
                     continue
                 sessions[identity_id] = {
                     "role": role,
                     "fingerprint": fingerprint,
-                    "session": self._build_identity_session(cookies),
+                    "anonymous": anonymous,
+                    "session": self._build_identity_session(cookies, headers),
                 }
 
             for fixture in fixtures[:12]:
