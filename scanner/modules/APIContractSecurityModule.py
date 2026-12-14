@@ -1224,14 +1224,15 @@ class APIContractSecurityModule(ScannerModule):
                     skip("no_matching_openapi_get_path_template")
                     continue
 
-                for identity_id, identity in sessions.items():
+                fixture_cells = []
+                for identity_index, (identity_id, identity) in enumerate(sessions.items()):
                     role = identity["role"]
                     expected = str(expectations.get(role) or "").casefold()
                     if expected not in {"allow", "deny"}:
                         skip("role_expectation_missing")
                         continue
                     if self.context.remaining_scan_seconds <= 1 or self._requests >= self.MAX_REQUESTS:
-                        skip("verification_time_or_request_budget_exhausted", len(sessions))
+                        skip("verification_time_or_request_budget_exhausted", len(sessions) - identity_index)
                         break
                     response, _reason, sent = self._request(
                         url, {}, isolated_session=identity["session"]
@@ -1263,13 +1264,17 @@ class APIContractSecurityModule(ScannerModule):
                         "response_values_persisted": False,
                         "cookie_values_persisted": False,
                     }
+                    fixture_cells.append((cell, expected, marker_observed, status))
 
+                # A deny response is only a policy pass when the same fixture has
+                # first been proven reachable by at least one explicitly allowed role.
+                allow_fixture_confirmed = any(
+                    expected == "allow" and marker_observed
+                    for _cell, expected, marker_observed, _status in fixture_cells
+                )
+
+                for cell, expected, marker_observed, status in fixture_cells:
                     if expected == "allow" and marker_observed:
-                        cell["outcome"] = "passed"
-                        result["cells_passed"] += 1
-                    elif expected == "deny" and not marker_observed and (
-                        status in {401, 403, 404} or 200 <= status < 300
-                    ):
                         cell["outcome"] = "passed"
                         result["cells_passed"] += 1
                     elif expected == "deny" and marker_observed:
@@ -1292,13 +1297,13 @@ class APIContractSecurityModule(ScannerModule):
                                 "url": url,
                                 "method": "GET",
                                 "operation_id": operation_id,
-                                "identity_id": identity_id[:48],
-                                "role": role[:48],
+                                "identity_id": cell["identity_id"],
+                                "role": cell["role"],
                                 "expected_access": "deny",
                                 "observed_access": "allow",
                                 "http_status": status,
                                 "resource_marker_sha256": _sha256(resource_marker),
-                                "response_sha256": _sha256(body),
+                                "response_sha256": cell["response_sha256"],
                                 "synthetic_fixture_confirmed": True,
                                 "state_change_attempted": False,
                                 "response_values_persisted": False,
@@ -1310,9 +1315,22 @@ class APIContractSecurityModule(ScannerModule):
                     elif expected == "allow" and status in {401, 403, 404}:
                         cell["outcome"] = "unexpected_denial"
                         result["unexpected_denials"] += 1
+                    elif (
+                        expected == "deny"
+                        and status in {401, 403, 404}
+                        and allow_fixture_confirmed
+                    ):
+                        cell["outcome"] = "passed"
+                        result["cells_passed"] += 1
                     else:
                         cell["outcome"] = "inconclusive"
-                        skip("response_did_not_prove_declared_access_policy")
+                        reason = (
+                            "deny_policy_not_proven_by_http_status_and_allowed_identity"
+                            if expected == "deny"
+                            else "allow_policy_not_proven_by_synthetic_resource_marker"
+                        )
+                        skip(reason)
+
                     # Matrix output contains only labels, status, hashes, and booleans.
                     matrix_cells = self.context.get_shared_data("authorization_matrix_cells", []) or []
                     if isinstance(matrix_cells, list) and len(matrix_cells) < 256:
