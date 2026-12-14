@@ -2231,6 +2231,56 @@ def _safe_export_coverage(coverage):
     return safe
 
 
+def _safe_export_engine_summary(value, allowed_fields):
+    """Export numeric/boolean engine summaries only; exclude endpoints, method names and request data."""
+    if not isinstance(value, dict):
+        return {}
+    safe = {}
+    for field in allowed_fields:
+        item = value.get(field)
+        if isinstance(item, bool):
+            safe[field] = item
+        elif isinstance(item, int) and not isinstance(item, bool) and 0 <= item <= 10**9:
+            safe[field] = item
+        elif isinstance(item, float) and item == item and 0 <= item <= 10**9:
+            safe[field] = round(item, 4)
+    return safe
+
+
+_API_SECURITY_EXPORT_FIELDS = (
+    "operations_discovered", "operations_eligible", "operations_tested",
+    "operations_skipped", "requests_sent", "requests_blocked",
+    "request_contract_probes", "response_contracts_checked",
+    "contract_mismatches", "authentication_contract_candidates",
+    "authentication_checks_skipped_no_authenticated_session",
+    "mass_assignment_review_candidates",
+    "bola_fixtures_configured", "bola_fixtures_tested", "bola_verified",
+    "bola_rejected", "bola_not_tested",
+    "bopla_fixtures_tested", "bopla_verified", "bopla_rejected",
+    "bopla_not_tested", "state_changing_requests_sent",
+)
+_PROTOCOL_SECURITY_EXPORT_FIELDS = (
+    "rpc_endpoints_observed", "rpc_methods_observed",
+    "read_only_methods_allowlisted", "active_authorization_enabled",
+    "authenticated_session_configured", "active_methods_tested",
+    "anonymous_success_candidates", "protected_methods_observed",
+    "methods_not_tested", "requests_sent", "requests_blocked",
+    "websocket_frames_observed", "websocket_payload_values_persisted",
+    "grpc_active_methods_tested", "state_changing_requests_sent",
+)
+_WEBSOCKET_EXPORT_FIELDS = (
+    "frames_observed", "frames_metadata_retained",
+    "maximum_frames_retained", "maximum_frame_bytes_for_protocol_inspection",
+    "payload_values_persisted", "frame_capture_complete",
+)
+_BROWSER_WORKFLOW_EXPORT_FIELDS = (
+    "websocket_handshakes_observed", "websocket_frames_observed",
+    "websocket_frame_metadata_retained", "websocket_frames_sent",
+    "websocket_frames_received", "websocket_frame_payloads_persisted",
+    "websocket_frame_capture_complete",
+)
+
+
 def _build_safe_export_bundle(scan, results, status, warning=None):
     results = results if isinstance(results, dict) else {}
     raw_findings = results.get("vulnerabilities")
@@ -2286,6 +2336,18 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
         "scan_stats": safe_stats,
         "pipeline": _safe_export_pipeline(results.get("pipeline")),
         "scan_coverage": _safe_export_coverage(results.get("scan_coverage")),
+        "api_security": _safe_export_engine_summary(
+            results.get("api_security_summary"), _API_SECURITY_EXPORT_FIELDS
+        ),
+        "protocol_security": _safe_export_engine_summary(
+            results.get("protocol_security_summary"), _PROTOCOL_SECURITY_EXPORT_FIELDS
+        ),
+        "websocket_frame_capture": _safe_export_engine_summary(
+            results.get("websocket_frame_capture_summary"), _WEBSOCKET_EXPORT_FIELDS
+        ),
+        "browser_workflow": _safe_export_engine_summary(
+            results.get("browser_workflow_summary"), _BROWSER_WORKFLOW_EXPORT_FIELDS
+        ),
         "findings": safe_findings,
         "export_safety": {
             "raw_request_and_response_bodies_included": False,
