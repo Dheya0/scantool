@@ -266,6 +266,8 @@ def test_workflow_report_inventory_includes_websocket_and_sse_without_payloads()
     graph = context.data["browser_workflow_graph"]
     assert summary["websocket_observations"] == 1
     assert summary["websocket_handshakes_observed"] == 1
+    assert summary["websocket_frame_capture_status"] == "not_reported"
+    assert summary["websocket_frame_capture_complete"] is False
     assert summary["sse_streams_observed"] == 1
     assert summary["sse_messages_observed"] == 7
     steps = graph["flows"][0]["steps"]
