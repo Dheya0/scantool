@@ -5,6 +5,7 @@ import logging
 
 from scanner.modules.ProtocolSecurityModule import ProtocolSecurityModule
 from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
+from scanner.protocol_adapters import build_protobuf_descriptor_registry
 
 
 class _Response:
@@ -262,6 +263,224 @@ def test_browser_crawler_records_websocket_frame_direction_hash_and_rpc_metadata
         received_payload,
     ):
         assert secret not in serialized
+
+
+def _trusted_grpc_descriptor_registry():
+    import base64
+    from google.protobuf.descriptor_pb2 import FileDescriptorProto, FileDescriptorSet
+
+    file_proto = FileDescriptorProto(name="security_test.proto", package="testing")
+    request = file_proto.message_type.add(name="GetRequest")
+    field = request.field.add(name="query")
+    field.number = 1
+    field.label = field.LABEL_OPTIONAL
+    field.type = field.TYPE_STRING
+
+    response = file_proto.message_type.add(name="GetResponse")
+    field = response.field.add(name="result_name")
+    field.number = 1
+    field.label = field.LABEL_OPTIONAL
+    field.type = field.TYPE_STRING
+    secret = response.field.add(name="access_token")
+    secret.number = 2
+    secret.label = secret.LABEL_OPTIONAL
+    secret.type = secret.TYPE_STRING
+
+    service = file_proto.service.add(name="Catalog")
+    method = service.method.add(name="Get")
+    method.input_type = ".testing.GetRequest"
+    method.output_type = ".testing.GetResponse"
+
+    descriptor_set = FileDescriptorSet()
+    descriptor_set.file.add().CopyFrom(file_proto)
+    encoded = base64.b64encode(descriptor_set.SerializeToString()).decode("ascii")
+    return build_protobuf_descriptor_registry(encoded)
+
+
+class _GrpcPerformanceDriver(_PerformanceDriver):
+    def __init__(self, messages, response_body):
+        super().__init__(messages)
+        self.response_body = response_body
+        self.commands = []
+
+    def execute_cdp_cmd(self, command, params):
+        self.commands.append((command, params))
+        if command != "Network.getResponseBody":
+            raise AssertionError("Unexpected CDP command")
+        return {"body": self.response_body, "base64Encoded": True}
+
+
+def _grpc_response_frame(message_bytes):
+    return bytes([0]) + len(message_bytes).to_bytes(4, "big") + message_bytes
+
+
+def test_captured_grpc_response_is_decoded_with_trusted_descriptor_and_reported_without_values():
+    import base64
+    from google.protobuf import message_factory
+
+    registry = _trusted_grpc_descriptor_registry()
+    assert registry["status"] == "loaded"
+    method_path = "/testing.Catalog/Get"
+    descriptor = registry["pool"].FindMessageTypeByName("testing.GetResponse")
+    response_class = message_factory.GetMessageClass(descriptor)
+    payload = response_class(
+        result_name="synthetic-result-value",
+        access_token="synthetic-private-token",
+    ).SerializeToString()
+    framed = _grpc_response_frame(payload)
+    request_id = "grpc-request-1"
+    driver = _GrpcPerformanceDriver([
+        {
+            "method": "Network.requestWillBeSent",
+            "params": {
+                "requestId": request_id,
+                "timestamp": 1.0,
+                "type": "XHR",
+                "documentURL": "https://api.example.test/page",
+                "request": {
+                    "url": "https://api.example.test" + method_path,
+                    "method": "POST",
+                    "headers": {"Content-Type": "application/grpc"},
+                    "postData": "",
+                },
+            },
+        },
+        {
+            "method": "Network.responseReceived",
+            "params": {
+                "requestId": request_id,
+                "response": {"status": 200, "mimeType": "application/grpc"},
+            },
+        },
+        {
+            "method": "Network.loadingFinished",
+            "params": {
+                "requestId": request_id,
+                "encodedDataLength": len(framed),
+            },
+        },
+    ], base64.b64encode(framed).decode("ascii"))
+
+    module = _crawler_for_browser_events()
+    module._grpc_descriptor_registry = registry
+    module._grpc_message_decode_enabled = True
+    module._grpc_message_observations = []
+    module._grpc_payload_capture_summary = {
+        "capture_authorized": True,
+        "descriptor_status": "loaded",
+        "descriptor_files_loaded": 1,
+        "descriptor_services_loaded": 1,
+        "descriptor_methods_loaded": 1,
+        "descriptor_source_sha256": registry["descriptor_source_sha256"],
+        "grpc_requests_observed": 0,
+        "grpc_responses_observed": 0,
+        "grpc_response_bodies_read": 0,
+        "grpc_messages_inspected": 0,
+        "grpc_messages_schema_resolved": 0,
+        "grpc_messages_skipped": 0,
+        "raw_message_values_persisted": False,
+        "field_values_persisted": False,
+        "active_rpc_requests_sent": 0,
+        "skip_reasons": {},
+    }
+    module.context.set_shared_data("grpc_descriptor_registry_summary", {
+        "descriptor_status": "loaded",
+        "descriptor_files_loaded": 1,
+        "descriptor_services_loaded": 1,
+        "descriptor_methods_loaded": 1,
+    })
+    module._extract_network_logs(driver, "https://api.example.test/page")
+
+    observations = module.context.shared["browser_network_observations"]
+    grpc_request = next(item for item in observations if item.get("protocol") == "grpc")
+    messages = module.context.shared["grpc_message_observations"]
+    capture = module.context.shared["grpc_payload_capture_summary"]
+    assert grpc_request["grpc_method_path"] == method_path
+    assert grpc_request["grpc_descriptor_matched"] is True
+    assert len(driver.commands) == 1
+    assert len(messages) == 1
+    assert messages[0]["protobuf_schema_resolved"] is True
+    assert messages[0]["direction"] == "response"
+    fields = messages[0]["protobuf_messages"][0]["protobuf_fields"]
+    assert [field["field_name"] for field in fields] == ["result_name"]
+    assert messages[0]["protobuf_messages"][0]["sensitive_field_names_omitted"] == 1
+    assert capture["grpc_response_bodies_read"] == 1
+    assert capture["grpc_messages_schema_resolved"] == 1
+    assert capture["raw_message_values_persisted"] is False
+    assert "synthetic-result-value" not in repr(module.context.shared)
+    assert "synthetic-private-token" not in repr(module.context.shared)
+
+    module.context.snapshot_shared_data = lambda key, default=None: module.context.shared.get(key, default)
+    ProtocolSecurityModule(module.context).run()
+    protocol_summary = module.context.shared["protocol_security_summary"]
+    assert protocol_summary["grpc_endpoints_observed"] == 1
+    assert protocol_summary["grpc_descriptor_matched_endpoints"] == 1
+    assert protocol_summary["grpc_messages_schema_resolved"] == 1
+    assert protocol_summary["grpc_active_methods_tested"] == 0
+    assert protocol_summary["grpc_field_values_persisted"] is False
+
+
+def test_grpc_response_body_is_not_read_without_explicit_synthetic_decode_consent():
+    registry = _trusted_grpc_descriptor_registry()
+    request_id = "grpc-request-no-consent"
+    driver = _GrpcPerformanceDriver([
+        {
+            "method": "Network.requestWillBeSent",
+            "params": {
+                "requestId": request_id,
+                "timestamp": 1.0,
+                "type": "XHR",
+                "documentURL": "https://api.example.test/page",
+                "request": {
+                    "url": "https://api.example.test/testing.Catalog/Get",
+                    "method": "POST",
+                    "headers": {"Content-Type": "application/grpc"},
+                },
+            },
+        },
+        {
+            "method": "Network.responseReceived",
+            "params": {
+                "requestId": request_id,
+                "response": {"status": 200, "mimeType": "application/grpc"},
+            },
+        },
+        {
+            "method": "Network.loadingFinished",
+            "params": {"requestId": request_id, "encodedDataLength": 12},
+        },
+    ], "")
+
+    module = _crawler_for_browser_events()
+    module._grpc_descriptor_registry = registry
+    module._grpc_message_decode_enabled = False
+    module._grpc_message_observations = []
+    module._grpc_payload_capture_summary = {
+        "capture_authorized": False,
+        "descriptor_status": "loaded",
+        "descriptor_files_loaded": 1,
+        "descriptor_services_loaded": 1,
+        "descriptor_methods_loaded": 1,
+        "descriptor_source_sha256": registry["descriptor_source_sha256"],
+        "grpc_requests_observed": 0,
+        "grpc_responses_observed": 0,
+        "grpc_response_bodies_read": 0,
+        "grpc_messages_inspected": 0,
+        "grpc_messages_schema_resolved": 0,
+        "grpc_messages_skipped": 0,
+        "raw_message_values_persisted": False,
+        "field_values_persisted": False,
+        "active_rpc_requests_sent": 0,
+        "skip_reasons": {},
+    }
+
+    module._extract_network_logs(driver, "https://api.example.test/page")
+
+    assert driver.commands == []
+    assert module.context.shared["grpc_message_observations"] == []
+    summary = module.context.shared["grpc_payload_capture_summary"]
+    assert summary["grpc_response_bodies_read"] == 0
+    assert summary["skip_reasons"] == {"descriptor_decode_not_authorized": 1}
 
 
 def test_websocket_capture_limits_retained_frame_metadata():
