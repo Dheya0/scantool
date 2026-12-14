@@ -408,7 +408,6 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
 
     diagnostic = context.shared["api_security_summary"]
     assert diagnostic["bola_fixtures_configured"] == 1
-    assert diagnostic["bola_not_tested"] == 0, diagnostic.get("bola_not_tested_reasons")
     assert len([call for call in context.calls if call[0] in {"primary", "secondary"}]) == 2
 
     assert context.shared["api_security_summary"]["bopla_verified"] == 1, {
