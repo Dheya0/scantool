@@ -397,6 +397,117 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         if val:
             options[key] = val
 
+    def _explicit_true(value):
+        return value is True or str(value or "").strip().casefold() in {"1", "true", "yes", "on"}
+
+    # Protocol RPC execution is opt-in and restricted to exact read-only method names.
+    options["protocol_active_test_authorized"] = _explicit_true(
+        form_data.get("protocol_active_test_authorized")
+    )
+    raw_rpc_methods = form_data.get("protocol_read_only_methods", [])
+    if isinstance(raw_rpc_methods, str):
+        raw_rpc_methods = [
+            item.strip() for item in re.split(r"[,;\n]", raw_rpc_methods) if item.strip()
+        ]
+    if not isinstance(raw_rpc_methods, (list, tuple, set)):
+        raise ValueError("protocol_read_only_methods must be a list of exact RPC method names.")
+    rpc_methods = []
+    for method_name in list(raw_rpc_methods)[:30]:
+        method_name = str(method_name or "").strip()
+        if (
+            not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{1,119}", method_name)
+            or re.search(r"(?i)(password|token|secret|credential|email|phone)", method_name)
+            or re.search(
+                r"(?i)(^|[._:-])(create|update|delete|remove|destroy|transfer|purchase|"
+                r"reset|submit|write|set|grant|revoke|execute|run|publish|mutate)([._:-]|$)",
+                method_name,
+            )
+        ):
+            raise ValueError("Only explicit, non-sensitive read-only RPC method names may be allowlisted.")
+        if method_name not in rpc_methods:
+            rpc_methods.append(method_name)
+    options["protocol_read_only_methods"] = rpc_methods
+    if rpc_methods and not options["protocol_active_test_authorized"]:
+        raise ValueError("Explicit authorization is required before enabling active RPC method checks.")
+
+    # BOLA is never inferred from ordinary authorization to scan. It requires
+    # two separate identities and an operator-confirmed synthetic owner-only record.
+    options["api_bola_test_authorized"] = _explicit_true(
+        form_data.get("api_bola_test_authorized")
+    )
+    options["api_bola_synthetic_records_confirmed"] = _explicit_true(
+        form_data.get("api_bola_synthetic_records_confirmed")
+    )
+    raw_bola_fixtures = form_data.get("api_bola_test_resources", [])
+    if isinstance(raw_bola_fixtures, str):
+        try:
+            raw_bola_fixtures = json.loads(raw_bola_fixtures) if raw_bola_fixtures.strip() else []
+        except (json.JSONDecodeError, TypeError, ValueError):
+            raise ValueError("api_bola_test_resources must be valid JSON.")
+    if raw_bola_fixtures is None:
+        raw_bola_fixtures = []
+    if not isinstance(raw_bola_fixtures, list):
+        raise ValueError("api_bola_test_resources must be a list of synthetic GET-resource fixtures.")
+    bola_fixtures = []
+    target_parts = urlparse(target_url)
+    scope_domain_tokens = {
+        item.strip().casefold().lstrip(".")
+        for item in re.split(r"[,;\s]+", str(options.get("scope_domains") or ""))
+        if item.strip()
+    }
+    for fixture in raw_bola_fixtures[:20]:
+        if not isinstance(fixture, dict):
+            raise ValueError("Every BOLA fixture must be an object.")
+        fixture_url = str(fixture.get("url") or "").strip()
+        fixture_parts = urlparse(fixture_url)
+        fixture_host = (fixture_parts.hostname or "").casefold().rstrip(".")
+        host_allowed = bool(
+            fixture_host
+            and (
+                fixture_host == (target_parts.hostname or "").casefold().rstrip(".")
+                or any(
+                    fixture_host == domain or fixture_host.endswith("." + domain)
+                    for domain in scope_domain_tokens
+                )
+            )
+        )
+        owner_account = str(fixture.get("owner_account") or "").casefold()
+        marker = str(fixture.get("owner_marker") or "")
+        operation_id = str(fixture.get("operation_id") or "").strip()
+        if (
+            not is_valid_url(fixture_url)
+            or not host_allowed
+            or fixture_parts.username is not None
+            or fixture_parts.password is not None
+            or fixture_parts.query
+            or fixture_parts.fragment
+            or owner_account not in {"primary", "secondary"}
+            or fixture.get("synthetic") is not True
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", marker)
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", operation_id)
+        ):
+            raise ValueError(
+                "BOLA fixtures must be exact in-scope HTTP(S) GET URLs for confirmed synthetic records, "
+                "with a primary/secondary owner, an owner marker, and an OpenAPI operationId."
+            )
+        bola_fixtures.append({
+            "url": fixture_url,
+            "method": "GET",
+            "owner_account": owner_account,
+            "owner_marker": marker,
+            "operation_id": operation_id,
+            "synthetic": True,
+        })
+    if bola_fixtures and not (
+        options["api_bola_test_authorized"]
+        and options["api_bola_synthetic_records_confirmed"]
+    ):
+        raise ValueError(
+            "BOLA fixture testing requires explicit api_bola_test_authorized and "
+            "api_bola_synthetic_records_confirmed acknowledgements."
+        )
+    options["api_bola_test_resources"] = bola_fixtures
+
     raw_modules = form_data.get('modules')
     if isinstance(raw_modules, list):  # صيغة الـ JSON (API)
         options['modules'] = [str(m) for m in raw_modules]
