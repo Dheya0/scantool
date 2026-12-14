@@ -474,6 +474,16 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         owner_account = str(fixture.get("owner_account") or "").casefold()
         marker = str(fixture.get("owner_marker") or "")
         operation_id = str(fixture.get("operation_id") or "").strip()
+        raw_restricted_properties = fixture.get("restricted_property_names", [])
+        if not isinstance(raw_restricted_properties, list):
+            raise ValueError("restricted_property_names must be a list of exact JSON property names.")
+        restricted_properties = []
+        for property_name in raw_restricted_properties[:20]:
+            property_name = str(property_name or "").strip()
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", property_name):
+                raise ValueError("Every restricted BOPLA property name must be a safe JSON property identifier.")
+            if property_name.casefold() not in {item.casefold() for item in restricted_properties}:
+                restricted_properties.append(property_name)
         if (
             not is_valid_url(fixture_url)
             or not host_allowed
@@ -496,6 +506,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             "owner_account": owner_account,
             "owner_marker": marker,
             "operation_id": operation_id,
+            "restricted_property_names": restricted_properties,
             "synthetic": True,
         })
     if bola_fixtures and not (
