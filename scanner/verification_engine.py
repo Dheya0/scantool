@@ -531,10 +531,10 @@ class ActiveVerificationEngine:
             if key:
                 self._seen.add(key)
             unique_findings.append(finding)
-        if len(unique_findings) > _MAX_FINDINGS:
-            overflow = len(unique_findings) - _MAX_FINDINGS
+        deferred_findings = unique_findings[_MAX_FINDINGS:]
+        if deferred_findings:
+            summary["findings_deferred_by_limit"] = len(deferred_findings)
             unique_findings = unique_findings[:_MAX_FINDINGS]
-            summary["findings_deferred_by_limit"] = overflow
 
         for finding in unique_findings:
             summary["findings_considered"] += 1
@@ -653,6 +653,34 @@ class ActiveVerificationEngine:
             finding["verification_status"] = status
             finding["finding_state"] = status
             summary[status] = summary.get(status, 0) + 1
+
+        # Findings beyond the bounded active-verification window still receive
+        # an explicit terminal assessment state instead of silently remaining
+        # without a verification result in the report.
+        for finding in deferred_findings:
+            summary["findings_considered"] += 1
+            integrity = verify_finding_evidence(finding)
+            integrity_status = integrity.get("verification_status", "invalid_record")
+            summary[integrity_status] = summary.get(integrity_status, 0) + 1
+            if integrity.get("cross_engine_corroborated") is True:
+                summary["cross_engine_corroborated"] += 1
+            verification = {
+                **integrity,
+                "evidence_integrity_status": integrity_status,
+                "evidence_integrity": integrity,
+                "verification_status": "not_tested",
+                "verification_mode": "policy_preflight",
+                "active_verification_performed": False,
+                "original_request_reference": finding.get("request_reference"),
+                "original_request_locator": finding.get("request_locator") or "",
+                "verification_reused": False,
+                "reason_code": "verification_finding_limit_reached",
+                "reason": "The bounded finding-verification limit was reached; no active retest was scheduled for this finding.",
+            }
+            finding["verification"] = verification
+            finding["verification_status"] = "not_tested"
+            finding["finding_state"] = "not_tested"
+            summary["not_tested"] += 1
 
         summary["requests_sent"] = self.requests_sent
         summary["requests_blocked"] = self.requests_blocked
