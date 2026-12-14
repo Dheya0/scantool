@@ -402,7 +402,11 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
     )
     APIContractSecurityModule(context).run()
 
-    assert context.shared["api_security_summary"]["bopla_verified"] == 1, context.shared["api_security_summary"]
+    assert context.shared["api_security_summary"]["bopla_verified"] == 1, (
+        context.shared["api_security_summary"],
+        context.calls,
+        context.findings,
+    )
     finding = next(
         item for item in context.findings
         if item["name"].startswith("Broken Object Property Level Authorization")
