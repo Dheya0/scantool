@@ -233,6 +233,27 @@ def test_bopla_fixture_without_shared_marker_remains_bola_only(monkeypatch):
     assert normalized["owner_marker"] == "SYNTHETIC-OWNER-MARKER-123"
 
 
+def test_sensitive_matrix_and_grpc_fields_are_excluded_from_dashboard_session_storage():
+    source = read("scanner/static/js/index.js")
+    never_persist_match = re.search(
+        r"const neverPersist = new Set\(\[(.*?)\]\);",
+        source,
+        flags=re.DOTALL,
+    )
+    assert never_persist_match
+    excluded = set(re.findall(r"['\"]([^'\"]+)['\"]", never_persist_match.group(1)))
+    assert {
+        "api_authorization_test_identities",
+        "api_authorization_matrix_fixtures",
+        "api_authorization_matrix_authorized",
+        "api_authorization_matrix_synthetic_records_confirmed",
+        "grpc_descriptor_set_base64",
+        "grpc_descriptor_set_trusted",
+        "grpc_message_decode_authorized",
+        "grpc_synthetic_messages_confirmed",
+    } <= excluded
+
+
 def _valid_authorization_matrix_form():
     import json
 
