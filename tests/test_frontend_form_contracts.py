@@ -1,8 +1,10 @@
 """Deeper UI-to-backend contracts for forms, security actions, and live polling."""
 import ast
+import json
 from pathlib import Path
 import re
 
+import pytest
 from werkzeug.datastructures import MultiDict
 
 from scanner.utils import validate_scan_options
@@ -182,6 +184,53 @@ def test_site_intelligence_hidden_checkbox_pair_is_interpreted_as_a_multi_value_
     ]))
     assert enabled["site_intelligence_enabled"] is True
     assert disabled["site_intelligence_enabled"] is False
+
+
+def test_bopla_fixture_validator_preserves_shared_synthetic_resource_marker(monkeypatch):
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    fixture = {
+        "url": "https://example.com/api/records/synthetic-001",
+        "owner_account": "primary",
+        "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
+        "resource_marker": "SYNTHETIC-RESOURCE-MARKER-456",
+        "operation_id": "getSyntheticRecord",
+        "restricted_property_names": ["salary", "profile.ssn"],
+        "synthetic": True,
+    }
+    options = validate_scan_options(MultiDict([
+        ("target_url", "https://example.com"),
+        ("authorization_confirmed", "on"),
+        ("api_bola_test_authorized", "on"),
+        ("api_bola_synthetic_records_confirmed", "on"),
+        ("api_bola_test_resources", json.dumps([fixture])),
+    ]))
+
+    normalized = options["api_bola_test_resources"][0]
+    assert normalized["resource_marker"] == "SYNTHETIC-RESOURCE-MARKER-456"
+    assert normalized["restricted_property_names"] == ["salary", "profile.ssn"]
+
+
+def test_bopla_fixture_without_shared_marker_remains_bola_only(monkeypatch):
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    fixture = {
+        "url": "https://example.com/api/records/synthetic-001",
+        "owner_account": "primary",
+        "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
+        "operation_id": "getSyntheticRecord",
+        "restricted_property_names": ["salary"],
+        "synthetic": True,
+    }
+    options = validate_scan_options(MultiDict([
+        ("target_url", "https://example.com"),
+        ("authorization_confirmed", "on"),
+        ("api_bola_test_authorized", "on"),
+        ("api_bola_synthetic_records_confirmed", "on"),
+        ("api_bola_test_resources", json.dumps([fixture])),
+    ]))
+
+    normalized = options["api_bola_test_resources"][0]
+    assert normalized["resource_marker"] == ""
+    assert normalized["owner_marker"] == "SYNTHETIC-OWNER-MARKER-123"
 
 
 def test_every_first_party_page_controller_is_referenced_by_a_template():
