@@ -630,6 +630,54 @@ def test_multi_role_authorization_matrix_checks_each_identity_against_declared_s
     assert "SYNTHETIC-MATRIX-RESOURCE-001" not in serialized
 
 
+def test_multi_role_matrix_does_not_treat_http_200_without_owner_marker_as_a_denial_proof():
+    class InconclusiveMatrixContext(_Context):
+        def make_scoped_session_request(self, session, method, url, **kwargs):
+            identity = session.cookies.values.get("identity", "")
+            self.calls.append(("matrix:" + identity, method, url, kwargs))
+            if identity == "admin-cookie":
+                return _Response(200, '{"resource_marker":"SYNTHETIC-MATRIX-RESOURCE-001"}')
+            # HTTP 200 alone does not establish a successful denial.
+            return _Response(200, '{"message":"not available"}')
+
+    options = {
+        "api_authorization_matrix_authorized": True,
+        "api_authorization_matrix_synthetic_records_confirmed": True,
+        "api_authorization_test_identities": [
+            {"identity_id": "administrator", "role": "admin",
+             "cookies": [{"name": "identity", "value": "admin-cookie"}]},
+            {"identity_id": "standard-user", "role": "user",
+             "cookies": [{"name": "identity", "value": "user-cookie"}]},
+        ],
+        "api_authorization_matrix_fixtures": [{
+            "url": "https://api.example.test/v1/catalog/synthetic-001",
+            "operation_id": "getCatalogItem",
+            "resource_marker": "SYNTHETIC-MATRIX-RESOURCE-001",
+            "expected_access_by_role": {"admin": "allow", "user": "deny"},
+            "synthetic": True,
+        }],
+    }
+    context = InconclusiveMatrixContext(
+        [_form(url="https://api.example.test/v1/catalog/{itemId}", operation_id="getCatalogItem")],
+        options=options,
+    )
+
+    APIContractSecurityModule(context).run()
+
+    summary = context.shared["api_security_summary"]
+    cells = context.shared["authorization_matrix_cells"]
+    assert summary["authorization_matrix_cells_tested"] == 2
+    assert summary["authorization_matrix_cells_passed"] == 1
+    assert summary["authorization_matrix_violations"] == 0
+    assert summary["authorization_matrix_not_tested"] == 1
+    assert {cell["role"]: cell["outcome"] for cell in cells} == {
+        "admin": "passed",
+        "user": "inconclusive",
+    }
+    assert not any(item["name"] == "Multi-Role Authorization Policy Violation (Synthetic Resource)"
+                   for item in context.findings)
+
+
 def test_multi_role_authorization_matrix_is_not_run_without_both_explicit_consents():
     fixture = {
         "url": "https://api.example.test/v1/catalog/synthetic-001",
