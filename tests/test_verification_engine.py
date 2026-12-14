@@ -250,6 +250,36 @@ def test_out_of_scope_endpoint_is_not_tested_and_sends_no_request():
     assert summary["requests_sent"] == 0
 
 
+def test_identical_endpoint_parameter_plans_reuse_one_active_retest():
+    context = _FakeContext(
+        lambda value, _call_number: (
+            "No records"
+            if " AND " in value
+            and value.rsplit(" AND ", 1)[-1].split("=", 1)[0]
+            != value.rsplit(" AND ", 1)[-1].split("=", 1)[1]
+            else "Records: alpha, beta, gamma"
+        )
+    )
+    first = _finding("finding-1")
+    second = _finding("finding-2")
+    plan = _plan()
+    summary = ActiveVerificationEngine(
+        context,
+        {
+            first["identity_key"]: [plan],
+            second["identity_key"]: [plan],
+        },
+    ).run([first, second])
+
+    assert first["verification_status"] == "verified"
+    assert second["verification_status"] == "verified"
+    assert second["verification"]["verification_reused"] is True
+    assert second["verification"]["reused_from_finding_id"] == first["finding_id"]
+    assert len(context.calls) == 5
+    assert summary["requests_sent"] == 5
+    assert summary["verification_reused_count"] == 1
+
+
 def test_attempt_records_store_hashes_and_references_not_probe_values():
     def respond(value, _call_number):
         return "No records" if value.endswith("x") else "Records: alpha"
