@@ -1,13 +1,31 @@
 from datetime import datetime, timezone
+import hashlib
+import secrets
 import uuid
 from flask_login import UserMixin
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import String, Integer, Text, Boolean, Float, ForeignKey, DateTime
 from werkzeug.security import generate_password_hash, check_password_hash
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from . import db
 from .crypto_fields import EncryptedText
+
+
+# [تحصين 2026-12 — خارطة الطريق التجارية: "Hash and rotate API keys"]
+# تنسيق المفتاح: "sk_" + token_urlsafe(32) (~256-bit entropy). يُخزَّن فقط:
+#   - SHA-256 hexdigest للمفتاح في api_key_hash (لا يمكن استرجاع الأصل منه)
+#   - أول 12 حرفًا في api_key_prefix للعرض الآمن في الواجهة
+# لا يُخزَّن المفتاح الصريح إطلاقًا. عمود api_key القديم يبقى للترحيل فقط
+# (يُصفَّر NULL بعد backfill، والمصادقة القديمة تُرقَّى شفافًا وقت الطلب).
+API_KEY_PREFIX = "sk_"
+API_KEY_HASH_ALGORITHM = "sha256"
+API_KEY_DISPLAY_PREFIX_LENGTH = 12
+
+
+def hash_api_key(raw_key: str) -> str:
+    """Return the hex digest used for API-key lookup and storage."""
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
 # [تحسين] استخدام SQLAlchemy 2.0 Modern Declarative Mapped Style
@@ -30,7 +48,12 @@ class User(db.Model, UserMixin):
 
     # --- Account Status & API ---
     is_email_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    api_key: Mapped[str] = mapped_column(String(36), unique=True, index=True, default=lambda: str(uuid.uuid4()))
+    # Legacy plaintext column kept ONLY for one-way migration backfill. It must
+    # stay NULL for every account issued or rotated through the secure path.
+    api_key: Mapped[Optional[str]] = mapped_column(String(36), unique=True, index=True)
+    api_key_hash: Mapped[Optional[str]] = mapped_column(String(64), unique=True, index=True)
+    api_key_prefix: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    api_key_rotated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     # --- Relationships ---
@@ -49,6 +72,44 @@ class User(db.Model, UserMixin):
     def check_password(self, password: str) -> bool:
         """Verifies a password against the stored hash."""
         return check_password_hash(self.password_hash, password)
+
+    # --- Secure API-key lifecycle ---
+
+    @staticmethod
+    def generate_api_key() -> str:
+        """Generate a high-entropy API key. The raw value is shown to the operator exactly once."""
+        return API_KEY_PREFIX + secrets.token_urlsafe(32)
+
+    @staticmethod
+    def api_key_fingerprint(raw_key: str) -> str:
+        """Human-safe display prefix that never exposes the full key."""
+        return raw_key[:API_KEY_DISPLAY_PREFIX_LENGTH]
+
+    def set_api_key(self, raw_key: str) -> None:
+        """Store only a verifiable hash and display prefix for the given key."""
+        self.api_key_hash = hash_api_key(raw_key)
+        self.api_key_prefix = self.api_key_fingerprint(raw_key)
+        self.api_key_rotated_at = datetime.now(timezone.utc)
+        self.api_key = None  # Legacy plaintext must never survive a secure write.
+
+    def issue_api_key(self) -> str:
+        """Generate, persist (hashed), and return a new raw API key."""
+        raw_key = self.generate_api_key()
+        self.set_api_key(raw_key)
+        return raw_key
+
+    def rotate_api_key(self) -> Tuple[str, str]:
+        """Rotate the API key and return (raw_key, previous_hash) for cache invalidation."""
+        previous_hash = self.api_key_hash
+        raw_key = self.issue_api_key()
+        return raw_key, previous_hash or ""
+
+    @property
+    def api_key_display(self) -> str:
+        """Safe display form of the current API key (prefix only)."""
+        if not self.api_key_prefix:
+            return "—"
+        return f"{self.api_key_prefix}…"
 
 
 class Scan(db.Model):
