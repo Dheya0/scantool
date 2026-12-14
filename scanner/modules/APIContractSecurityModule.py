@@ -890,6 +890,7 @@ class APIContractSecurityModule(ScannerModule):
             "bopla_verified": 0,
             "bopla_rejected": 0,
             "bopla_not_tested": 0,
+            "bopla_not_tested_reasons": {},
             "requests_sent": 0,
             "requests_blocked": 0,
             "not_tested_reasons": {},
@@ -1029,6 +1030,14 @@ class APIContractSecurityModule(ScannerModule):
                             result["bopla_rejected"] += 1
                     else:
                         result["bopla_not_tested"] += 1
+                        reason = (
+                            "owner_response_marker_missing" if not owner_ok
+                            else "owner_restricted_properties_not_present" if not owner_visible
+                            else "other_identity_response_not_successful" if not _is_success(other_response.status_code)
+                            else "restricted_property_comparison_unavailable"
+                        )
+                        bopla_reasons = result["bopla_not_tested_reasons"]
+                        bopla_reasons[reason] = bopla_reasons.get(reason, 0) + 1
 
                 if owner_ok and other_ok:
                     result["verified"] += 1
