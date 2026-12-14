@@ -105,6 +105,95 @@ class ProtocolAdapter:
         }
 
 
+def _valid_read_only_rpc_method(method_name: object, options: dict) -> bool:
+    if options.get("protocol_active_test_authorized") is not True:
+        return False
+    name = str(method_name or "").strip()
+    allowlist = options.get("protocol_read_only_methods", [])
+    if not isinstance(allowlist, (list, tuple, set)) or name not in allowlist:
+        return False
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{1,119}", name) or _sensitive(name):
+        return False
+    action_tokens = {
+        "create", "update", "delete", "remove", "destroy", "transfer",
+        "purchase", "reset", "submit", "write", "set", "grant", "revoke",
+        "execute", "run", "publish", "mutate", "invoke",
+    }
+    tokens = set(re.findall(r"[A-Za-z0-9]+", name.casefold()))
+    return not bool(tokens.intersection(action_tokens))
+
+
+def _execute_scoped_read_only_rpc(
+    context, endpoint: str, method_name: str, options: dict,
+    request_body: dict | None = None, raw_body: str | None = None,
+    session=None,
+):
+    """Use the scanner's central scoped POST gate for one parameterless RPC call."""
+    from urllib.parse import urlsplit
+    from .safe_assessment import (
+        is_critical_route_active_test_allowed,
+        is_stateful_request_target,
+    )
+
+    if not _valid_read_only_rpc_method(method_name, options):
+        raise PermissionError("An exact explicitly authorized read-only RPC method is required.")
+    try:
+        parsed = urlsplit(str(endpoint or ""))
+    except (TypeError, ValueError):
+        raise PermissionError("The RPC endpoint is invalid.")
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or is_stateful_request_target(endpoint)
+        or not is_critical_route_active_test_allowed(endpoint, options)
+        or not context.is_in_scope(endpoint)
+    ):
+        raise PermissionError("The RPC endpoint is outside the approved read-only scope.")
+
+    kwargs = {
+        "headers": {"Content-Type": "application/json" if request_body is not None else "text/xml"},
+        "timeout": 8,
+        "allow_redirects": False,
+        "assessment_read_only": True,
+        "assessment_read_only_explicit": True,
+    }
+    if request_body is not None:
+        kwargs["json"] = request_body
+    else:
+        kwargs["data"] = raw_body or ""
+
+    if session is None:
+        response = context.make_request("POST", endpoint, observe_passive=False, **kwargs)
+    else:
+        response = context.make_scoped_session_request(
+            session, "POST", endpoint, **kwargs
+        )
+    if response is None:
+        return {
+            "request_sent": False,
+            "request_status": "blocked_or_unavailable",
+            "response_status": None,
+            "response_hash": None,
+            "response_inventory": None,
+        }
+    body = getattr(response, "content", None)
+    if not isinstance(body, (bytes, bytearray)):
+        body = str(getattr(response, "text", "") or "").encode("utf-8", "replace")
+    response_hash = hashlib.sha256(bytes(body)[:MAX_MESSAGE_BYTES]).hexdigest()
+    return {
+        "request_sent": True,
+        "request_status": "response_received",
+        "response_status": int(getattr(response, "status_code", 0) or 0),
+        "response_hash": response_hash,
+        "response_inventory": None,
+        "_response": response,
+    }
+
+
 class JSONRPCAdapter(ProtocolAdapter):
     """JSON-RPC 2.0 parser that never retains message values or identifiers."""
 
@@ -180,6 +269,33 @@ class JSONRPCAdapter(ProtocolAdapter):
             "message_values_persisted": False,
             "raw_message_persisted": False,
         }
+
+    def execute_read_only(
+        self, context, endpoint: str, method_name: str, options: dict | None = None,
+        *, session=None, request_id="esscan-rpc",
+    ):
+        options = options if isinstance(options, dict) else {}
+        result = _execute_scoped_read_only_rpc(
+            context, endpoint, method_name, options,
+            request_body={
+                "jsonrpc": "2.0",
+                "method": method_name,
+                "params": {},
+                "id": str(request_id)[:64],
+            },
+            session=session,
+        )
+        response = result.pop("_response", None)
+        if response is not None:
+            payload = getattr(response, "content", None)
+            if not isinstance(payload, (bytes, bytearray)):
+                payload = str(getattr(response, "text", "") or "")
+            result["response_inventory"] = self.inspect(payload)
+        result["protocol"] = self.protocol
+        result["method"] = _safe_name(method_name)
+        result["parameters_sent"] = 0
+        result["request_values_persisted"] = False
+        return result
 
     def build_test_plan(self, inventory=None):
         plan = super().build_test_plan(inventory)
@@ -283,6 +399,34 @@ class XMLRPCAdapter(ProtocolAdapter):
                 "raw_message_persisted": False,
             }
         return None
+
+    def execute_read_only(
+        self, context, endpoint: str, method_name: str, options: dict | None = None,
+        *, session=None,
+    ):
+        from xml.sax.saxutils import escape
+        options = options if isinstance(options, dict) else {}
+        xml_body = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<methodCall><methodName>' + escape(str(method_name)) +
+            '</methodName><params/></methodCall>'
+        )
+        result = _execute_scoped_read_only_rpc(
+            context, endpoint, method_name, options,
+            raw_body=xml_body,
+            session=session,
+        )
+        response = result.pop("_response", None)
+        if response is not None:
+            payload = getattr(response, "content", None)
+            if not isinstance(payload, (bytes, bytearray)):
+                payload = str(getattr(response, "text", "") or "")
+            result["response_inventory"] = self.inspect(payload)
+        result["protocol"] = self.protocol
+        result["method"] = _safe_name(method_name)
+        result["parameters_sent"] = 0
+        result["request_values_persisted"] = False
+        return result
 
     def build_test_plan(self, inventory=None):
         plan = super().build_test_plan(inventory)
