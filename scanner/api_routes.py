@@ -417,6 +417,10 @@ def get_scan_report(user, scan_id):
             'scan_coverage': results.get('scan_coverage', {}),
             'pipeline': results.get('pipeline', {}),
             'site_intelligence': results.get('site_intelligence', {}),
+            'api_security_summary': results.get('api_security_summary', {}),
+            'protocol_security_summary': results.get('protocol_security_summary', {}),
+            'websocket_frame_capture_summary': results.get('websocket_frame_capture_summary', {}),
+            'browser_workflow_summary': results.get('browser_workflow_summary', {}),
             'vulnerabilities': results.get('vulnerabilities', [])
         }
         return jsonify(report_data)
