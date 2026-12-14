@@ -233,6 +233,103 @@ def test_bopla_fixture_without_shared_marker_remains_bola_only(monkeypatch):
     assert normalized["owner_marker"] == "SYNTHETIC-OWNER-MARKER-123"
 
 
+def _valid_authorization_matrix_form():
+    import json
+
+    identities = [
+        {
+            "identity_id": "admin-session",
+            "role": "admin",
+            "cookies": [{"name": "sid", "value": "SYNTHETIC-ADMIN-SESSION"}],
+        },
+        {
+            "identity_id": "user-session",
+            "role": "user",
+            "cookies": [{"name": "sid", "value": "SYNTHETIC-USER-SESSION"}],
+        },
+    ]
+    fixtures = [{
+        "url": "https://example.com/api/catalog/test-001",
+        "operation_id": "getTestResource",
+        "resource_marker": "SYNTHETIC-RESOURCE-001",
+        "expected_access_by_role": {"admin": "allow", "user": "deny"},
+        "synthetic": True,
+    }]
+    return [
+        ("target_url", "https://example.com"),
+        ("authorization_confirmed", "on"),
+        ("api_authorization_matrix_authorized", "on"),
+        ("api_authorization_matrix_synthetic_records_confirmed", "on"),
+        ("api_authorization_test_identities", json.dumps(identities)),
+        ("api_authorization_matrix_fixtures", json.dumps(fixtures)),
+    ]
+
+
+def test_multi_role_authorization_matrix_validator_preserves_distinct_encrypted_worker_sessions(monkeypatch):
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    options = validate_scan_options(MultiDict(_valid_authorization_matrix_form()))
+
+    identities = options["api_authorization_test_identities"]
+    assert [(item["identity_id"], item["role"]) for item in identities] == [
+        ("admin-session", "admin"),
+        ("user-session", "user"),
+    ]
+    assert identities[0]["cookies"][0]["value"] == "SYNTHETIC-ADMIN-SESSION"
+    fixture = options["api_authorization_matrix_fixtures"][0]
+    assert fixture["expected_access_by_role"] == {"admin": "allow", "user": "deny"}
+    assert fixture["method"] == "GET"
+    assert fixture["synthetic"] is True
+
+
+def test_multi_role_matrix_rejects_duplicate_cookie_sessions_and_missing_role_expectations(monkeypatch):
+    import json
+
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    duplicate = _valid_authorization_matrix_form()
+    identities = json.loads(duplicate[-2][1])
+    identities[1]["cookies"] = identities[0]["cookies"]
+    duplicate[-2] = ("api_authorization_test_identities", json.dumps(identities))
+    with pytest.raises(ValueError, match="distinct cookie session"):
+        validate_scan_options(MultiDict(duplicate))
+
+    missing_role = _valid_authorization_matrix_form()
+    fixtures = json.loads(missing_role[-1][1])
+    fixtures[0]["expected_access_by_role"] = {"admin": "allow"}
+    missing_role[-1] = ("api_authorization_matrix_fixtures", json.dumps(fixtures))
+    with pytest.raises(ValueError, match="allow/deny expectation"):
+        validate_scan_options(MultiDict(missing_role))
+
+
+def test_grpc_descriptor_input_requires_trust_and_both_active_decode_acknowledgements(monkeypatch):
+    import base64
+
+    monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
+    encoded = base64.b64encode(b"bounded-descriptor-input").decode("ascii")
+    common = [
+        ("target_url", "https://example.com"),
+        ("authorization_confirmed", "on"),
+        ("grpc_descriptor_set_base64", encoded),
+    ]
+    with pytest.raises(ValueError, match="trusted operator-provided schema"):
+        validate_scan_options(MultiDict(common))
+
+    enabled = validate_scan_options(MultiDict(common + [
+        ("grpc_descriptor_set_trusted", "on"),
+        ("grpc_message_decode_authorized", "on"),
+        ("grpc_synthetic_messages_confirmed", "on"),
+    ]))
+    assert enabled["grpc_descriptor_set_trusted"] is True
+    assert enabled["grpc_message_decode_authorized"] is True
+    assert enabled["grpc_synthetic_messages_confirmed"] is True
+    assert enabled["grpc_descriptor_set_base64"] == encoded
+
+    with pytest.raises(ValueError, match="both explicit authorization"):
+        validate_scan_options(MultiDict(common + [
+            ("grpc_descriptor_set_trusted", "on"),
+            ("grpc_message_decode_authorized", "on"),
+        ]))
+
+
 def test_every_first_party_page_controller_is_referenced_by_a_template():
     references = set()
     for template in TEMPLATES.rglob("*.html"):
