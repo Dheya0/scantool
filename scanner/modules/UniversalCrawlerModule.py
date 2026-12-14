@@ -830,6 +830,13 @@ class UniversalCrawlerModule(ScannerModule):
                             "failed": False,
                             "loading_finished": False,
                             "websocket_frames_recorded": False,
+                            "websocket_frames_sent": 0,
+                            "websocket_frames_received": 0,
+                            "websocket_frame_bytes": 0,
+                            "websocket_payloads_persisted": False,
+                            "websocket_observation_id": "WS-" + hashlib.sha256(
+                                f"{ws_url}|{self._browser_observation_sequence}".encode("utf-8", "replace")
+                            ).hexdigest()[:24],
                         }
                         observations.append(ws_record)
                         if request_id:
@@ -890,7 +897,7 @@ class UniversalCrawlerModule(ScannerModule):
                                 ws_record["rpc_methods_observed"] = prior_methods[:30]
                             if len(self._websocket_frame_observations) < MAX_WEBSOCKET_FRAMES:
                                 self._websocket_frame_observations.append({
-                                    "websocket_observation_index": index,
+                                    "websocket_observation_id": ws_record.get("websocket_observation_id", ""),
                                     **frame_record,
                                 })
 
