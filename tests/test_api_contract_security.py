@@ -406,10 +406,17 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
     APIContractSecurityModule(context).run()
 
     assert context.shared["api_security_summary"]["bopla_verified"] == 1, {
-        "bopla_not_tested_reasons": context.shared["api_security_summary"].get("bopla_not_tested_reasons"),
-        "bopla_tested": context.shared["api_security_summary"].get("bopla_fixtures_tested"),
-        "bopla_not_tested": context.shared["api_security_summary"].get("bopla_not_tested"),
-        "bopla_rejected": context.shared["api_security_summary"].get("bopla_rejected"),
+        "summary": context.shared.get("api_security_summary"),
+        "fixture_count": len(context.options.get("api_bola_test_resources", [])),
+        "authorization_flags": {
+            key: context.options.get(key)
+            for key in ("api_bola_test_authorized", "api_bola_synthetic_records_confirmed")
+        },
+        "identity_cookie_counts": {
+            "primary": len(context.options.get("cookies", [])),
+            "secondary": len(context.options.get("victim_cookies", [])),
+        },
+        "scoped_calls": [call[0] for call in context.calls if call[0] in {"scoped:primary", "scoped:secondary"}],
     }
     finding = next(
         item for item in context.findings
@@ -469,6 +476,18 @@ def test_bopla_is_not_verified_when_second_identity_gets_a_different_resource():
     assert summary["bopla_not_tested"] == 1
     assert summary["bopla_not_tested_reasons"] == {
         "shared_synthetic_resource_marker_not_observed": 1
+    }, {
+        "summary": summary,
+        "fixture_count": len(context.options.get("api_bola_test_resources", [])),
+        "authorization_flags": {
+            key: context.options.get(key)
+            for key in ("api_bola_test_authorized", "api_bola_synthetic_records_confirmed")
+        },
+        "identity_cookie_counts": {
+            "primary": len(context.options.get("cookies", [])),
+            "secondary": len(context.options.get("victim_cookies", [])),
+        },
+        "scoped_calls": [call[0] for call in context.calls if call[0] in {"scoped:primary", "scoped:secondary"}],
     }
     assert not any(
         item["name"].startswith("Broken Object Property Level Authorization")
