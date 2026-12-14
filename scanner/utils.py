@@ -1,6 +1,9 @@
 # /scanner/utils.py
 
 # --- 1. Standard Library Imports ---
+import base64
+import binascii
+import hashlib
 import json
 import logging
 import os
@@ -523,6 +526,232 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             "api_bola_synthetic_records_confirmed acknowledgements."
         )
     options["api_bola_test_resources"] = bola_fixtures
+
+    # Multi-role identity matrix. Cookie material stays inside encrypted scan options.
+    options["api_authorization_matrix_authorized"] = _explicit_true(
+        form_data.get("api_authorization_matrix_authorized")
+    )
+    options["api_authorization_matrix_synthetic_records_confirmed"] = _explicit_true(
+        form_data.get("api_authorization_matrix_synthetic_records_confirmed")
+    )
+    raw_identities = form_data.get("api_authorization_test_identities", [])
+    if isinstance(raw_identities, str):
+        try:
+            raw_identities = json.loads(raw_identities) if raw_identities.strip() else []
+        except (json.JSONDecodeError, TypeError, ValueError):
+            raise ValueError("api_authorization_test_identities must be valid JSON.")
+    if raw_identities is None:
+        raw_identities = []
+    if not isinstance(raw_identities, list) or len(raw_identities) > 8:
+        raise ValueError("api_authorization_test_identities must be a list of at most eight test identities.")
+
+    def _matrix_cookie_records(raw_cookies):
+        if isinstance(raw_cookies, str):
+            raw_cookies = [raw_cookies]
+        elif isinstance(raw_cookies, dict):
+            if "name" in raw_cookies and "value" in raw_cookies:
+                raw_cookies = [raw_cookies]
+            else:
+                raw_cookies = [
+                    {"name": key, "value": value}
+                    for key, value in raw_cookies.items()
+                ]
+        if not isinstance(raw_cookies, (list, tuple)) or not 1 <= len(raw_cookies) <= 32:
+            raise ValueError("Each matrix identity must provide between one and 32 cookies.")
+        normalized = []
+        for item in raw_cookies:
+            if isinstance(item, str) and "=" in item:
+                name, value = item.split("=", 1)
+                cookie = {"name": name.strip(), "value": value.strip()}
+            elif isinstance(item, dict):
+                cookie = {
+                    "name": str(item.get("name") or "").strip(),
+                    "value": item.get("value"),
+                }
+                if item.get("domain"):
+                    cookie["domain"] = str(item.get("domain")).strip().casefold().lstrip(".")
+                if item.get("path"):
+                    cookie["path"] = str(item.get("path")).strip()
+            else:
+                raise ValueError("Matrix identity cookies must be name/value records.")
+            name = cookie["name"]
+            value = cookie.get("value")
+            if (
+                not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_|~-]{1,128}", name)
+                or not isinstance(value, str)
+                or not value
+                or len(value) > 4096
+                or any(ord(char) < 32 or ord(char) == 127 for char in value)
+            ):
+                raise ValueError("A matrix identity contains an invalid cookie record.")
+            domain = cookie.get("domain", "")
+            if domain and not (
+                domain == (target_parts.hostname or "").casefold().rstrip(".")
+                or any(domain == approved or domain.endswith("." + approved) for approved in scope_domain_tokens)
+            ):
+                raise ValueError("A matrix identity cookie domain is outside the declared scan scope.")
+            path = cookie.get("path", "/")
+            if not path.startswith("/") or len(path) > 256 or any(ord(char) < 32 for char in path):
+                raise ValueError("A matrix identity cookie path is invalid.")
+            normalized.append(cookie)
+        return normalized
+
+    identities = []
+    identity_ids = set()
+    role_names = set()
+    identity_fingerprints = set()
+    for profile in raw_identities:
+        if not isinstance(profile, dict):
+            raise ValueError("Every matrix identity must be a JSON object.")
+        identity_id = str(profile.get("identity_id") or "").strip()
+        role = str(profile.get("role") or "").strip()
+        if (
+            not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}", identity_id)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}", role)
+            or identity_id.casefold() in identity_ids
+        ):
+            raise ValueError("Matrix identity IDs must be unique safe labels and each identity must have a role.")
+        cookies = _matrix_cookie_records(profile.get("cookies"))
+        fingerprint_material = sorted(
+            (
+                item["name"].casefold(),
+                item["value"],
+                item.get("domain", ""),
+                item.get("path", "/"),
+            )
+            for item in cookies
+        )
+        fingerprint = hashlib.sha256(
+            json.dumps(fingerprint_material, separators=(",", ":")).encode("utf-8", "replace")
+        ).hexdigest()
+        if fingerprint in identity_fingerprints:
+            raise ValueError("Every matrix identity must use a distinct cookie session.")
+        identity_fingerprints.add(fingerprint)
+        identity_ids.add(identity_id.casefold())
+        role_names.add(role.casefold())
+        identities.append({
+            "identity_id": identity_id,
+            "role": role,
+            "cookies": cookies,
+        })
+
+    raw_matrix_fixtures = form_data.get("api_authorization_matrix_fixtures", [])
+    if isinstance(raw_matrix_fixtures, str):
+        try:
+            raw_matrix_fixtures = (
+                json.loads(raw_matrix_fixtures) if raw_matrix_fixtures.strip() else []
+            )
+        except (json.JSONDecodeError, TypeError, ValueError):
+            raise ValueError("api_authorization_matrix_fixtures must be valid JSON.")
+    if raw_matrix_fixtures is None:
+        raw_matrix_fixtures = []
+    if not isinstance(raw_matrix_fixtures, list) or len(raw_matrix_fixtures) > 12:
+        raise ValueError("api_authorization_matrix_fixtures must be a list of at most 12 synthetic resources.")
+
+    matrix_fixtures = []
+    for fixture in raw_matrix_fixtures:
+        if not isinstance(fixture, dict):
+            raise ValueError("Every authorization matrix fixture must be a JSON object.")
+        fixture_url = str(fixture.get("url") or "").strip()
+        fixture_parts = urlparse(fixture_url)
+        fixture_host = (fixture_parts.hostname or "").casefold().rstrip(".")
+        host_allowed = bool(
+            fixture_host
+            and (
+                fixture_host == (target_parts.hostname or "").casefold().rstrip(".")
+                or any(
+                    fixture_host == domain or fixture_host.endswith("." + domain)
+                    for domain in scope_domain_tokens
+                )
+            )
+        )
+        operation_id = str(fixture.get("operation_id") or "").strip()
+        resource_marker = str(fixture.get("resource_marker") or "").strip()
+        raw_expectations = fixture.get("expected_access_by_role")
+        if not isinstance(raw_expectations, dict):
+            raise ValueError("expected_access_by_role must map every configured role to allow or deny.")
+        expectations = {}
+        for raw_role, raw_access in raw_expectations.items():
+            role_key = str(raw_role or "").strip().casefold()
+            access = str(raw_access or "").strip().casefold()
+            if role_key not in role_names or access not in {"allow", "deny"}:
+                raise ValueError("Matrix expectations must use configured roles and allow/deny values.")
+            expectations[role_key] = access
+        if (
+            not is_valid_url(fixture_url)
+            or not host_allowed
+            or fixture_parts.username is not None
+            or fixture_parts.password is not None
+            or fixture_parts.query
+            or fixture_parts.fragment
+            or fixture.get("synthetic") is not True
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", resource_marker)
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", operation_id)
+            or set(expectations) != role_names
+            or not {"allow", "deny"}.issubset(set(expectations.values()))
+        ):
+            raise ValueError(
+                "Authorization fixtures require an exact in-scope synthetic GET URL, a resource marker, "
+                "an OpenAPI operationId, and an explicit allow/deny expectation for every role."
+            )
+        matrix_fixtures.append({
+            "url": fixture_url,
+            "method": "GET",
+            "operation_id": operation_id,
+            "resource_marker": resource_marker,
+            "expected_access_by_role": expectations,
+            "synthetic": True,
+        })
+
+    if identities or matrix_fixtures:
+        if len(identities) < 2 or len(role_names) < 2 or not matrix_fixtures:
+            raise ValueError(
+                "A multi-role matrix requires at least two distinct identities, two roles, and one synthetic fixture."
+            )
+        if not (
+            options["api_authorization_matrix_authorized"]
+            and options["api_authorization_matrix_synthetic_records_confirmed"]
+        ):
+            raise ValueError(
+                "Explicit authorization and synthetic-resource confirmation are required for the multi-role matrix."
+            )
+    options["api_authorization_test_identities"] = identities
+    options["api_authorization_matrix_fixtures"] = matrix_fixtures
+
+    # A descriptor set is accepted only as an explicitly trusted operator-provided schema.
+    raw_descriptor_set = str(form_data.get("grpc_descriptor_set_base64") or "").strip()
+    raw_descriptor_set = re.sub(r"\s+", "", raw_descriptor_set)
+    descriptor_trusted = _explicit_true(form_data.get("grpc_descriptor_set_trusted"))
+    options["grpc_descriptor_set_base64"] = ""
+    options["grpc_descriptor_set_trusted"] = descriptor_trusted
+    options["grpc_message_decode_authorized"] = _explicit_true(
+        form_data.get("grpc_message_decode_authorized")
+    )
+    options["grpc_synthetic_messages_confirmed"] = _explicit_true(
+        form_data.get("grpc_synthetic_messages_confirmed")
+    )
+    if raw_descriptor_set:
+        if not descriptor_trusted:
+            raise ValueError("Confirm that the supplied FileDescriptorSet is a trusted operator-provided schema.")
+        if len(raw_descriptor_set) > 512_000:
+            raise ValueError("The Base64 FileDescriptorSet exceeds the 512 KB input limit.")
+        try:
+            descriptor_bytes = base64.b64decode(raw_descriptor_set, validate=True)
+        except (ValueError, binascii.Error):
+            raise ValueError("grpc_descriptor_set_base64 must contain valid Base64 descriptor data.")
+        if not descriptor_bytes or len(descriptor_bytes) > 256_000:
+            raise ValueError("The decoded FileDescriptorSet must be between one byte and 256 KB.")
+        options["grpc_descriptor_set_base64"] = base64.b64encode(descriptor_bytes).decode("ascii")
+    elif (
+        descriptor_trusted
+        or options["grpc_message_decode_authorized"]
+        or options["grpc_synthetic_messages_confirmed"]
+    ):
+        raise ValueError("A trusted FileDescriptorSet is required before enabling descriptor-based gRPC decoding.")
+    if options["grpc_message_decode_authorized"] != options["grpc_synthetic_messages_confirmed"]:
+        raise ValueError("gRPC message decoding requires both explicit authorization and synthetic-message confirmation.")
+    if options["grpc_message_decode_authorized"] and not descriptor_trusted:
+        raise ValueError("gRPC message decoding requires a trusted FileDescriptorSet.")
 
     raw_modules = form_data.get('modules')
     if isinstance(raw_modules, list):  # صيغة الـ JSON (API)
