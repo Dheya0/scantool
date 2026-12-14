@@ -610,17 +610,58 @@ def test_protocol_router_reports_inventory_parsers_without_enabling_active_check
     assert routes["json-rpc"]["execution_policy"] == "metadata_parser_available_active_execution_disabled"
     assert routes["grpc"]["protocol_adapter"]["status"] == "inventory_parser_available"
     assert routes["grpc-web"]["protocol_adapter"]["status"] == "inventory_parser_available"
-    assert routes["grpc"]["execution_policy"] == "metadata_parser_available_active_execution_disabled"
+    assert routes["grpc"]["execution_policy"] == "grpc_inventory_only_trusted_descriptor_set_required_for_field_resolution"
+    assert routes["grpc"]["descriptor_registry_status"] == "not_configured"
     assert routes["grpc-web"]["protocol_adapter"]["protobuf_payloads_decoded"] is True
-    assert routes["grpc-web"]["protocol_adapter"]["protobuf_decode_level"] == "wire_metadata_only"
-    assert routes["grpc-web"]["protocol_adapter"]["protobuf_schema_resolved"] is False
+    assert routes["grpc-web"]["protocol_adapter"]["protobuf_decode_level"] == "wire_metadata_or_operator_trusted_descriptor_set"
+    assert routes["grpc-web"]["protocol_adapter"]["protobuf_schema_resolved"] == "when_matching_descriptor_set_is_supplied"
     assert routing["active_modules_auto_enabled"] == []
-    for protocol in ("json-rpc", "grpc", "grpc-web"):
-        assert any(
-            item["surface"] == protocol
-            and item["status"] == "metadata_parser_available_active_testing_not_implemented"
-            for item in routing["coverage_gaps"]
-        )
+    assert any(
+        item["surface"] == "grpc"
+        and item["status"] == "wire_metadata_available_descriptor_set_required"
+        for item in routing["coverage_gaps"]
+    )
+    assert any(
+        item["surface"] == "grpc-web"
+        and item["status"] == "wire_metadata_available_descriptor_set_required"
+        for item in routing["coverage_gaps"]
+    )
+    assert any(
+        item["surface"] == "json-rpc"
+        and item["status"] == "metadata_parser_available_active_testing_not_implemented"
+        for item in routing["coverage_gaps"]
+    )
+
+
+def test_browser_observed_grpc_method_uses_loaded_descriptor_registry_for_routing():
+    context = FakeContext()
+    context.shared["browser_network_observations"] = [{
+        "url": "https://api.example.test/sample.Inventory/Get",
+        "method": "POST",
+        "resource_type": "XHR",
+        "protocol": "grpc",
+        "request_content_type": "application/grpc",
+        "response_mime_type": "application/grpc",
+        "grpc_method_path": "/sample.Inventory/Get",
+        "grpc_descriptor_matched": True,
+    }]
+    context.shared["grpc_descriptor_registry_summary"] = {
+        "descriptor_status": "loaded",
+        "descriptor_methods_loaded": 4,
+    }
+
+    routing = _module(context)._routing_plan({
+        "asyncapi": [], "wsdl": [], "wadl": [], "openapi": [],
+    })
+    grpc_route = next(item for item in routing["routes"] if item["surface"] == "grpc")
+    grpc_gap = next(item for item in routing["coverage_gaps"] if item["surface"] == "grpc")
+
+    assert "grpc" in routing["detected_protocols"]
+    assert grpc_route["descriptor_registry_status"] == "loaded"
+    assert grpc_route["descriptor_methods_loaded"] == 4
+    assert grpc_route["execution_policy"] == "descriptor_aware_passive_decode_active_rpc_disabled"
+    assert grpc_route["active_rpc_invocation_enabled"] is False
+    assert grpc_gap["status"] == "descriptor_aware_passive_decoder_available_active_rpc_disabled"
 
 
 def test_browser_protocol_marker_discovers_graphql_on_custom_route():
