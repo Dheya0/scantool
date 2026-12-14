@@ -234,6 +234,106 @@
     </section>
 
 
+    {% set scan_context_raw = results.get('context', {}) %}
+    {% set scan_context = scan_context_raw if scan_context_raw is mapping else {} %}
+    {% set api_security = scan_context.get('api_security_summary', {}) %}
+    {% set protocol_security = scan_context.get('protocol_security_summary', {}) %}
+    {% set authorization_cells = scan_context.get('authorization_matrix_cells', []) %}
+    {% set grpc_messages = scan_context.get('grpc_message_observations', []) %}
+    {% set grpc_capture = scan_context.get('grpc_payload_capture_summary', {}) %}
+    {% if api_security or protocol_security or grpc_messages %}
+    <section class="card recon-card mb-4 text-start" aria-labelledby="authorization-protocol-heading">
+      <div class="card-header">
+        <strong id="authorization-protocol-heading"><i class="bi bi-shield-lock me-2 text-primary"></i>مصفوفة الصلاحيات وتحليل gRPC</strong>
+      </div>
+      <div class="card-body">
+        {% if api_security %}
+        <h5 class="finding-section-title">هوية المستخدم وصلاحيات API</h5>
+        <div class="report-coverage-grid mb-3">
+          <div class="report-coverage-item"><small>هويات الاختبار</small><strong>{{ api_security.get('authorization_matrix_identities_configured',0) }}</strong></div>
+          <div class="report-coverage-item"><small>الأدوار</small><strong>{{ api_security.get('authorization_matrix_roles_configured',0) }}</strong></div>
+          <div class="report-coverage-item"><small>الخلايا المختبرة</small><strong>{{ api_security.get('authorization_matrix_cells_tested',0) }}</strong></div>
+          <div class="report-coverage-item"><small>انتهاكات سياسة الوصول</small><strong>{{ api_security.get('authorization_matrix_violations',0) }}</strong></div>
+        </div>
+        <p class="small text-secondary">
+          تم فحص {{ api_security.get('authorization_matrix_cells_passed',0) }} حالة مطابقة للسياسة،
+          و{{ api_security.get('authorization_matrix_unexpected_denials',0) }} رفض غير متوقع،
+          و{{ api_security.get('authorization_matrix_not_tested',0) }} حالة لم يكتمل اختبارها.
+          الاختبارات مقيدة بموارد اصطناعية وطلبات GET.
+        </p>
+        {% if authorization_cells %}
+        <details class="report-coverage-details mt-2">
+          <summary>تفاصيل المصفوفة · {{ authorization_cells|length }} خلية</summary>
+          <div class="report-coverage-detail-body table-responsive">
+            <table class="table table-sm align-middle">
+              <thead><tr><th>الهوية</th><th>الدور</th><th>العملية</th><th>الوصول المتوقع</th><th>HTTP</th><th>النتيجة</th></tr></thead>
+              <tbody>
+              {% for cell in authorization_cells %}
+                <tr>
+                  <td><code>{{ cell.get('identity_id','—') }}</code></td>
+                  <td>{{ cell.get('role','—') }}</td>
+                  <td><code>{{ cell.get('operation_id','—') }}</code></td>
+                  <td>{{ cell.get('expected_access','—') }}</td>
+                  <td>{{ cell.get('http_status','—') }}</td>
+                  <td>
+                    {% if cell.get('outcome') == 'verified_violation' %}<span class="badge bg-danger">انتهاك مؤكد</span>
+                    {% elif cell.get('outcome') == 'passed' %}<span class="badge bg-success">مطابق</span>
+                    {% elif cell.get('outcome') == 'unexpected_denial' %}<span class="badge bg-warning text-dark">رفض غير متوقع</span>
+                    {% else %}<span class="badge bg-secondary">{{ cell.get('outcome','غير محسوم') }}</span>{% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {% endif %}
+        {% endif %}
+
+        {% if protocol_security or grpc_messages %}
+        <h5 class="finding-section-title mt-4">تحليل gRPC / Protobuf المعتمد على Descriptor</h5>
+        <div class="report-coverage-grid mb-3">
+          <div class="report-coverage-item"><small>طرق gRPC المطابقة</small><strong>{{ protocol_security.get('grpc_descriptor_matched_endpoints',0) }}</strong></div>
+          <div class="report-coverage-item"><small>رسائل حُلّ مخططها</small><strong>{{ protocol_security.get('grpc_messages_schema_resolved',0) }}</strong></div>
+          <div class="report-coverage-item"><small>استجابات قُرئت</small><strong>{{ protocol_security.get('grpc_response_bodies_read',0) }}</strong></div>
+          <div class="report-coverage-item"><small>استدعاءات RPC نشطة</small><strong>{{ protocol_security.get('grpc_active_methods_tested',0) }}</strong></div>
+        </div>
+        <p class="small text-secondary">
+          حالة ملف Descriptor: <strong>{{ grpc_capture.get('descriptor_status','not_configured') }}</strong>.
+          تم حفظ metadata فقط؛ لم تُحفظ قيم Protobuf أو الأجسام الخام، ولم تُرسل استدعاءات gRPC نشطة.
+        </p>
+        {% if grpc_messages %}
+        <details class="report-coverage-details mt-2">
+          <summary>الرسائل والحقول المكتشفة · {{ grpc_messages|length }}</summary>
+          <div class="report-coverage-detail-body table-responsive">
+            <table class="table table-sm align-middle">
+              <thead><tr><th>Endpoint</th><th>Service / Method</th><th>الاتجاه</th><th>الحقول والأنواع</th></tr></thead>
+              <tbody>
+              {% for observation in grpc_messages %}
+                {% for message in observation.get('protobuf_messages', []) %}
+                  <tr>
+                    <td><code dir="ltr">{{ observation.get('endpoint','—') }}</code></td>
+                    <td><code dir="ltr">{{ observation.get('method_path','—') }}</code></td>
+                    <td>{{ observation.get('direction','—') }}</td>
+                    <td>
+                      {% for field in message.get('protobuf_fields', []) %}
+                        <code>{{ field.get('field_path',field.get('field_name','')) }}</code>
+                        <small class="text-secondary">{{ field.get('field_type','') }}</small>{% if not loop.last %} · {% endif %}
+                      {% else %}—{% endfor %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {% endif %}
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
     {% set pipe_raw = results.get('pipeline', {}) %}
     {% set pipe = pipe_raw if pipe_raw is mapping else {} %}
     {% set stages = pipe.get('stages', {}) %}
