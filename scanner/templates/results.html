@@ -258,7 +258,8 @@
         <p class="small text-secondary">
           تم فحص {{ api_security.get('authorization_matrix_cells_passed',0) }} حالة مطابقة للسياسة،
           و{{ api_security.get('authorization_matrix_unexpected_denials',0) }} رفض غير متوقع،
-          و{{ api_security.get('authorization_matrix_not_tested',0) }} حالة لم يكتمل اختبارها.
+          و{{ api_security.get('authorization_matrix_cells_inconclusive',0) }} حالة غير محسومة،
+          و{{ api_security.get('authorization_matrix_not_tested',0) }} حالة لم تُختبر.
           الاختبارات مقيدة بموارد اصطناعية وطلبات GET.
         </p>
         {% if authorization_cells %}

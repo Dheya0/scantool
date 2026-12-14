@@ -482,6 +482,8 @@ class APIContractSecurityModule(ScannerModule):
             "authorization_matrix_fixtures_configured": authorization_matrix["fixtures_configured"],
             "authorization_matrix_cells_tested": authorization_matrix["cells_tested"],
             "authorization_matrix_cells_passed": authorization_matrix["cells_passed"],
+            "authorization_matrix_cells_inconclusive": authorization_matrix["cells_inconclusive"],
+            "authorization_matrix_inconclusive_reasons": dict(authorization_matrix["inconclusive_reasons"]),
             "authorization_matrix_violations": authorization_matrix["violations"],
             "authorization_matrix_unexpected_denials": authorization_matrix["unexpected_denials"],
             "authorization_matrix_not_tested": authorization_matrix["not_tested"],
@@ -1167,6 +1169,8 @@ class APIContractSecurityModule(ScannerModule):
             "fixtures_configured": len(fixtures),
             "cells_tested": 0,
             "cells_passed": 0,
+            "cells_inconclusive": 0,
+            "inconclusive_reasons": {},
             "violations": 0,
             "unexpected_denials": 0,
             "not_tested": 0,
@@ -1179,6 +1183,11 @@ class APIContractSecurityModule(ScannerModule):
             result["not_tested"] += count
             reasons = result["not_tested_reasons"]
             reasons[reason] = reasons.get(reason, 0) + count
+
+        def mark_inconclusive(reason: str):
+            result["cells_inconclusive"] += 1
+            reasons = result["inconclusive_reasons"]
+            reasons[reason] = reasons.get(reason, 0) + 1
 
         if not identities and not fixtures:
             return result
@@ -1357,7 +1366,7 @@ class APIContractSecurityModule(ScannerModule):
                             if expected == "deny"
                             else "allow_policy_not_proven_by_synthetic_resource_marker"
                         )
-                        skip(reason)
+                        mark_inconclusive(reason)
 
                     # Matrix output contains only labels, status, hashes, and booleans.
                     matrix_cells = self.context.get_shared_data("authorization_matrix_cells", []) or []

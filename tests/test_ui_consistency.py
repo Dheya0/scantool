@@ -73,6 +73,8 @@ def test_reports_expose_multi_role_authorization_and_descriptor_decoded_grpc_met
         "authorization_matrix_identities_configured",
         "authorization_matrix_roles_configured",
         "authorization_matrix_cells_tested",
+        "authorization_matrix_cells_inconclusive",
+        "authorization_matrix_not_tested",
         "authorization_matrix_violations",
         "authorization_matrix_cells",
         "cell.get('url'",

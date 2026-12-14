@@ -723,7 +723,11 @@ def test_multi_role_matrix_does_not_treat_http_200_without_owner_marker_as_a_den
     assert summary["authorization_matrix_cells_tested"] == 2
     assert summary["authorization_matrix_cells_passed"] == 1
     assert summary["authorization_matrix_violations"] == 0
-    assert summary["authorization_matrix_not_tested"] == 1
+    assert summary["authorization_matrix_cells_inconclusive"] == 1
+    assert summary["authorization_matrix_not_tested"] == 0
+    assert summary["authorization_matrix_inconclusive_reasons"] == {
+        "deny_policy_not_proven_by_http_status_and_allowed_identity": 1
+    }
     assert {cell["role"]: cell["outcome"] for cell in cells} == {
         "admin": "passed",
         "user": "inconclusive",
