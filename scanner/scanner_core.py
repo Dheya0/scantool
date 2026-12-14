@@ -2046,6 +2046,7 @@ class EthicalSecurityScannerV7:
         assessment_probe_kind: str | None = None,
         assessment_oast_host: str | None = None,
         assessment_read_only_explicit: bool = False,
+        passive_discovery: bool = False,
     ) -> bool:
         # Critical routes require the separately audited, exact-path consent
         # workflow in every scan profile, not just inside individual modules.
@@ -2120,6 +2121,27 @@ class EthicalSecurityScannerV7:
                 "Blocked %s request containing a state-changing operation field.",
                 str(method).upper(),
             )
+            return False
+
+        # Passive discovery transports (for example the bounded aiohttp crawler)
+        # must still use this central gate. They may issue only bodyless GETs;
+        # the full adaptive policy below still evaluates the URL and headers.
+        if passive_discovery and (
+            str(method or "GET").upper() != "GET"
+            or any(kwargs.get(field) not in (None, "", {}, []) for field in ("params", "data", "json"))
+        ):
+            reason = "passive_discovery_requires_bodyless_get"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish passive-discovery block counter.", exc_info=True)
+            self.logger.warning("Blocked non-GET or body-bearing passive discovery request.")
             return False
 
         if not is_safe_assessment(self.options):
