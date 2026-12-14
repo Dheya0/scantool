@@ -469,6 +469,8 @@ class APIContractSecurityModule(ScannerModule):
             "bopla_verified": bola["bopla_verified"],
             "bopla_rejected": bola["bopla_rejected"],
             "bopla_not_tested": bola["bopla_not_tested"],
+            "bopla_not_tested_reasons": dict(bola.get("bopla_not_tested_reasons", {})),
+            "bola_not_tested_reasons": dict(bola.get("not_tested_reasons", {})),
         })
         summary["requests_sent"] += bola["requests_sent"]
         summary["requests_blocked"] += bola["requests_blocked"]
