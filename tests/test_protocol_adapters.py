@@ -8,6 +8,115 @@ from scanner.protocol_adapters import (
 )
 
 
+class _RPCFakeResponse:
+    def __init__(self, body, status=200, content_type="application/json"):
+        self.content = body.encode("utf-8")
+        self.text = body
+        self.status_code = status
+        self.headers = {"Content-Type": content_type}
+
+
+class _RPCFakeContext:
+    def __init__(self, response):
+        self.response = response
+        self.options = {}
+        self.calls = []
+
+    def is_in_scope(self, _url):
+        return True
+
+    def make_request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        return self.response
+
+    def make_scoped_session_request(self, session, method, url, **kwargs):
+        self.calls.append(("anonymous:" + method, url, kwargs))
+        return self.response
+
+
+def test_jsonrpc_active_execution_requires_explicit_allowlisted_parameterless_method():
+    context = _RPCFakeContext(_RPCFakeResponse(
+        '{"jsonrpc":"2.0","result":{"status":"ok"},"id":"esscan-rpc"}'
+    ))
+    options = {
+        "protocol_active_test_authorized": True,
+        "protocol_read_only_methods": ["status.get"],
+    }
+
+    result = JSONRPCAdapter().execute_read_only(
+        context,
+        "https://api.example.test/rpc",
+        "status.get",
+        options,
+    )
+
+    assert result["request_sent"] is True
+    assert result["response_inventory"]["message_kind"] == "success_response"
+    method, url, kwargs = context.calls[0]
+    assert method == "POST"
+    assert url == "https://api.example.test/rpc"
+    assert kwargs["json"] == {
+        "jsonrpc": "2.0",
+        "method": "status.get",
+        "params": {},
+        "id": "esscan-rpc",
+    }
+    assert kwargs["assessment_read_only"] is True
+    assert kwargs["assessment_read_only_explicit"] is True
+    assert kwargs["allow_redirects"] is False
+    assert result["parameters_sent"] == 0
+    assert "status" not in repr(result)
+
+
+def test_jsonrpc_active_execution_rejects_unallowlisted_or_state_changing_methods():
+    context = _RPCFakeContext(_RPCFakeResponse(
+        '{"jsonrpc":"2.0","result":true,"id":1}'
+    ))
+    options = {
+        "protocol_active_test_authorized": True,
+        "protocol_read_only_methods": ["status.get"],
+    }
+
+    with pytest.raises(PermissionError):
+        JSONRPCAdapter().execute_read_only(
+            context, "https://api.example.test/rpc", "user.delete", options
+        )
+    with pytest.raises(PermissionError):
+        JSONRPCAdapter().execute_read_only(
+            context, "https://api.example.test/rpc", "status.get",
+            {"protocol_active_test_authorized": False,
+             "protocol_read_only_methods": ["status.get"]},
+        )
+    assert context.calls == []
+
+
+def test_xmlrpc_active_execution_sends_only_empty_params_and_discards_response_values():
+    response = (
+        '<?xml version="1.0"?>'
+        '<methodResponse><params><param><value><string>private-server-value</string>'
+        '</value></param></params></methodResponse>'
+    )
+    context = _RPCFakeContext(_RPCFakeResponse(response, content_type="text/xml"))
+    options = {
+        "protocol_active_test_authorized": True,
+        "protocol_read_only_methods": ["system.status"],
+    }
+
+    result = XMLRPCAdapter().execute_read_only(
+        context, "https://api.example.test/xmlrpc", "system.status", options
+    )
+
+    assert result["request_sent"] is True
+    assert result["response_inventory"]["message_kind"] == "success_response"
+    method, url, kwargs = context.calls[0]
+    assert method == "POST"
+    assert url.endswith("/xmlrpc")
+    assert "<methodName>system.status</methodName>" in kwargs["data"]
+    assert "<params/>" in kwargs["data"]
+    assert "private-server-value" not in repr(result)
+    assert result["parameters_sent"] == 0
+
+
 def test_jsonrpc_request_inventory_keeps_metadata_and_discards_values():
     inventory = JSONRPCAdapter().inspect(json.dumps({
         "jsonrpc": "2.0", "method": "orders.lookup",
