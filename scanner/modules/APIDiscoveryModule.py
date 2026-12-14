@@ -202,6 +202,109 @@ class APIDiscoveryModule(ScannerModule):
             return self._resolve_local_ref(node, document, seen)
         return node if isinstance(node, dict) else {}
 
+    def _contract_schema(self, schema, document, depth=0, seen=None):
+        """Project only validation-relevant OpenAPI schema metadata, never examples or values."""
+        if depth > 5 or not isinstance(schema, dict):
+            return {}
+        resolved = self._resolve_local_ref(schema, document, seen)
+        if not isinstance(resolved, dict) or not resolved:
+            resolved = schema
+        seen = set(seen or ())
+        reference = schema.get("$ref")
+        if reference:
+            if reference in seen:
+                return {}
+            seen.add(reference)
+
+        allowed = (
+            "type", "format", "minimum", "maximum", "exclusiveMinimum",
+            "exclusiveMaximum", "multipleOf", "minLength", "maxLength",
+            "pattern", "minItems", "maxItems", "uniqueItems", "minProperties",
+            "maxProperties", "nullable", "readOnly", "writeOnly",
+            "additionalProperties",
+        )
+        output = {}
+        schema_type = resolved.get("type")
+        if isinstance(schema_type, str) and schema_type in {
+            "object", "array", "string", "integer", "number", "boolean"
+        }:
+            output["type"] = schema_type
+        elif isinstance(schema_type, list):
+            types = [
+                item for item in schema_type
+                if isinstance(item, str) and item in {
+                    "object", "array", "string", "integer", "number", "boolean", "null"
+                }
+            ][:6]
+            if types:
+                output["type"] = types
+
+        for key in allowed:
+            if key == "type" or key not in resolved:
+                continue
+            value = resolved.get(key)
+            if key == "pattern":
+                if isinstance(value, str) and len(value) <= 160:
+                    output[key] = value
+            elif key == "format":
+                if isinstance(value, str):
+                    output[key] = re.sub(r"[^A-Za-z0-9_.-]", "", value)[:48]
+            elif key == "additionalProperties":
+                if isinstance(value, bool):
+                    output[key] = value
+                elif isinstance(value, dict):
+                    output[key] = self._contract_schema(value, document, depth + 1, seen)
+            elif isinstance(value, bool):
+                output[key] = value
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                if abs(value) < 10**12:
+                    output[key] = value
+
+        enum = resolved.get("enum")
+        if isinstance(enum, list):
+            output["enum_count"] = min(len(enum), 100)
+
+        required = resolved.get("required")
+        if isinstance(required, list):
+            output["required"] = [
+                str(name)[:80]
+                for name in required[:50]
+                if isinstance(name, str) and name
+                and not self._is_sensitive_input_name(name)
+            ]
+
+        properties = resolved.get("properties")
+        if isinstance(properties, dict):
+            clean_properties = {}
+            for name, child in list(properties.items())[:50]:
+                if (
+                    not isinstance(name, str)
+                    or not name
+                    or self._is_sensitive_input_name(name)
+                    or not isinstance(child, dict)
+                ):
+                    continue
+                clean_properties[name[:80]] = self._contract_schema(
+                    child, document, depth + 1, seen
+                )
+            if clean_properties:
+                output["properties"] = clean_properties
+
+        items = resolved.get("items")
+        if isinstance(items, dict):
+            output["items"] = self._contract_schema(
+                items, document, depth + 1, seen
+            )
+
+        for composition_key in ("oneOf", "anyOf", "allOf"):
+            branches = resolved.get(composition_key)
+            if isinstance(branches, list):
+                output[composition_key] = [
+                    self._contract_schema(item, document, depth + 1, seen)
+                    for item in branches[:8] if isinstance(item, dict)
+                ]
+        return output
+
     def _build_json_schema_sample(self, schema, document, path=(), depth=0, seen=None):
         """Create a bounded JSON request template and primitive input points from a schema."""
         if depth > 5 or not isinstance(schema, dict):
@@ -234,35 +337,48 @@ class APIDiscoveryModule(ScannerModule):
                 )
                 body[name] = child_value
                 inputs.extend(child_inputs)
-            if not sensitive_path and "example" in resolved and isinstance(resolved["example"], dict):
-                body = self._redact_sensitive_schema_values(resolved["example"])
-            elif not sensitive_path and "default" in resolved and isinstance(resolved["default"], dict):
-                body = self._redact_sensitive_schema_values(resolved["default"])
             return body, inputs
 
         if schema_type == "array" or "items" in resolved:
             item_value, item_inputs = self._build_json_schema_sample(
                 resolved.get("items", {}), document, path + (0,), depth + 1, seen
             )
-            sample = resolved.get("example", resolved.get("default", [item_value]))
+            minimum_items = resolved.get("minItems", 0)
+            try:
+                minimum_items = max(0, min(int(minimum_items), 3))
+            except (TypeError, ValueError, OverflowError):
+                minimum_items = 0
+            sample = [item_value for _ in range(minimum_items)] if item_value is not None else []
             if sensitive_path:
-                sample = [item_value] if item_value is not None else []
-            elif isinstance(sample, (dict, list)):
-                sample = self._redact_sensitive_schema_values(sample)
+                sample = []
             return sample, item_inputs
 
-        if "example" in resolved:
-            sample = resolved["example"]
-        elif "default" in resolved:
-            sample = resolved["default"]
-        elif isinstance(resolved.get("enum"), list) and resolved["enum"]:
-            sample = resolved["enum"][0]
-        elif schema_type in ("integer", "number"):
-            sample = 1 if schema_type == "integer" else 1.0
+        if schema_type in ("integer", "number"):
+            sample = resolved.get("minimum", 1)
+            try:
+                sample = int(sample) if schema_type == "integer" else float(sample)
+            except (TypeError, ValueError, OverflowError):
+                sample = 1 if schema_type == "integer" else 1.0
         elif schema_type == "boolean":
             sample = True
+        elif schema_type == "string":
+            minimum_length = resolved.get("minLength", 0)
+            try:
+                minimum_length = max(0, min(int(minimum_length), 64))
+            except (TypeError, ValueError, OverflowError):
+                minimum_length = 0
+            maximum_length = resolved.get("maxLength", 64)
+            try:
+                maximum_length = max(1, min(int(maximum_length), 128))
+            except (TypeError, ValueError, OverflowError):
+                maximum_length = 64
+            sample = ("esscan-test" + ("x" * 64))[:max(1, min(maximum_length, max(11, minimum_length)))]
+        elif schema_type == "array":
+            sample = []
+        elif schema_type == "object":
+            sample = {}
         else:
-            sample = "scanner-test"
+            sample = "esscan-test"
 
         if sensitive_path:
             sample = ""
@@ -429,6 +545,7 @@ class APIDiscoveryModule(ScannerModule):
                             "explode": parameter.get("explode"),
                             "deprecated": bool(parameter.get("deprecated", False)),
                             "format": parameter_schema.get("format", parameter.get("format", "")),
+                            "schema": self._contract_schema(parameter_schema, spec_data),
                         })
 
                     body_variants = []
@@ -503,6 +620,97 @@ class APIDiscoveryModule(ScannerModule):
                         method in {"get", "head", "options"}
                         or details.get("x-readOnly") is True
                     )
+                    response_contract = {}
+                    raw_responses = details.get("responses", {})
+                    if isinstance(raw_responses, dict):
+                        for response_code, response_data in list(raw_responses.items())[:20]:
+                            if not isinstance(response_data, dict):
+                                continue
+                            response_content = response_data.get("content", {})
+                            response_media = []
+                            if isinstance(response_content, dict):
+                                for response_type, media_data in list(response_content.items())[:12]:
+                                    if not isinstance(media_data, dict):
+                                        continue
+                                    response_schema = media_data.get("schema", {})
+                                    response_media.append({
+                                        "content_type": str(response_type).lower()[:100],
+                                        "schema": self._contract_schema(response_schema, spec_data),
+                                    })
+                            swagger_response_schema = response_data.get("schema")
+                            if not response_media and isinstance(swagger_response_schema, dict):
+                                response_media.append({
+                                    "content_type": "application/json",
+                                    "schema": self._contract_schema(swagger_response_schema, spec_data),
+                                })
+                            response_contract[str(response_code)[:16]] = {
+                                "content": response_media,
+                            }
+
+                    request_body_contract = {
+                        "required": bool(request_body.get("required", False))
+                        if isinstance(request_body, dict) else False,
+                        "content": [],
+                    }
+                    for variant in body_variants[:12]:
+                        media_name = str(variant.get("body_content_type") or "")[:100]
+                        contract_schema = {}
+                        if isinstance(media_definitions, dict):
+                            media_record = media_definitions.get(media_name, {})
+                            if isinstance(media_record, dict):
+                                contract_schema = self._contract_schema(
+                                    media_record.get("schema", {}), spec_data
+                                )
+                        request_body_contract["content"].append({
+                            "content_type": media_name,
+                            "schema": contract_schema,
+                        })
+
+                    security_requirements = details.get("security", spec_data.get("security", []))
+                    security_names = sorted({
+                        str(name)[:100]
+                        for requirement in (security_requirements if isinstance(security_requirements, list) else [])[:20]
+                        if isinstance(requirement, dict)
+                        for name in requirement.keys()
+                        if isinstance(name, str) and name and not self._is_sensitive_input_name(name)
+                    })[:20]
+                    security_definitions = (
+                        spec_data.get("components", {}).get("securitySchemes", {})
+                        if isinstance(spec_data.get("components"), dict)
+                        else spec_data.get("securityDefinitions", {})
+                    )
+                    security_types = sorted({
+                        str(security_definitions.get(name, {}).get("type") or "")[:40]
+                        for name in security_names
+                        if isinstance(security_definitions, dict)
+                        and isinstance(security_definitions.get(name), dict)
+                        and security_definitions.get(name, {}).get("type")
+                    })[:10]
+                    api_contract = {
+                        "kind": "openapi",
+                        "version": str(spec_data.get("openapi") or spec_data.get("swagger") or "unknown")[:24],
+                        "document_url": self._safe_discovery_url(spec_url),
+                        "path_template": path[:500],
+                        "method": method.upper(),
+                        "operation_id": operation_id,
+                        "parameters": [
+                            {
+                                "name": item.get("name", "")[:80],
+                                "in": item.get("in", "")[:16],
+                                "required": bool(item.get("required", False)),
+                                "schema": item.get("schema", {}),
+                            }
+                            for item in inputs[:100]
+                            if isinstance(item, dict)
+                        ],
+                        "request_body": request_body_contract,
+                        "responses": response_contract,
+                        "security_required": bool(security_names),
+                        "security_schemes": security_names,
+                        "security_types": security_types,
+                        "read_only": read_only,
+                    }
+
                     api_routes.append({
                         "url": full_path_url,
                         "document_url": self._safe_discovery_url(spec_url),
@@ -522,6 +730,13 @@ class APIDiscoveryModule(ScannerModule):
                         ],
                         "source": "openapi",
                         "read_only": read_only,
+                        "contract_summary": {
+                            "version": api_contract["version"],
+                            "response_status_codes": list(response_contract.keys())[:20],
+                            "request_body_required": request_body_contract["required"],
+                            "security_required": api_contract["security_required"],
+                            "security_schemes": security_names,
+                        },
                     })
                     for body_variant in body_variants:
                         new_forms.append({
@@ -537,6 +752,7 @@ class APIDiscoveryModule(ScannerModule):
                             "content_type": body_variant["content_type"],
                             "body_content_type": body_variant["body_content_type"],
                             "body_template": body_variant["body_template"],
+                            "api_contract": api_contract,
                         })
 
         if new_urls or new_forms:
