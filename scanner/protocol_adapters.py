@@ -489,6 +489,268 @@ def _read_protobuf_varint(payload: bytes, offset: int):
     return None, offset
 
 
+def build_protobuf_descriptor_registry(descriptor_set_base64: str):
+    """Load an operator-trusted FileDescriptorSet into an isolated, bounded pool."""
+    result = {
+        "status": "not_configured",
+        "files_loaded": 0,
+        "services_loaded": 0,
+        "methods_loaded": 0,
+        "methods": [],
+        "methods_by_path": {},
+        "pool": None,
+        "error_code": "",
+    }
+    if not isinstance(descriptor_set_base64, str) or not descriptor_set_base64.strip():
+        return result
+    try:
+        encoded = descriptor_set_base64.strip()
+        if len(encoded) > 512_000:
+            result.update(status="rejected", error_code="descriptor_set_encoded_size_limit")
+            return result
+        raw = base64.b64decode(encoded, validate=True)
+        if not raw or len(raw) > 256_000:
+            result.update(status="rejected", error_code="descriptor_set_size_limit")
+            return result
+
+        from google.protobuf import descriptor_pool, message_factory
+        from google.protobuf.descriptor_pb2 import FileDescriptorSet
+
+        descriptor_set = FileDescriptorSet()
+        descriptor_set.ParseFromString(raw)
+        files = list(descriptor_set.file)
+        if not files or len(files) > 64:
+            result.update(status="rejected", error_code="descriptor_file_count_limit")
+            return result
+        file_by_name = {}
+        total_services = 0
+        total_methods = 0
+        total_message_types = 0
+        total_fields = 0
+
+        def count_messages(messages, depth=0):
+            nonlocal total_message_types, total_fields
+            if depth > 8:
+                raise ValueError("descriptor_message_depth_limit")
+            for message in messages:
+                total_message_types += 1
+                total_fields += len(message.field)
+                if total_message_types > 1024 or total_fields > 8192 or len(message.field) > 256:
+                    raise ValueError("descriptor_type_or_field_limit")
+                count_messages(message.nested_type, depth + 1)
+
+        for file_proto in files:
+            name = str(file_proto.name or "")
+            if not name or len(name) > 240 or name in file_by_name:
+                result.update(status="rejected", error_code="invalid_or_duplicate_descriptor_file")
+                return result
+            if len(file_proto.service) > 128:
+                result.update(status="rejected", error_code="descriptor_service_limit")
+                return result
+            total_services += len(file_proto.service)
+            for service in file_proto.service:
+                if len(service.method) > 256:
+                    result.update(status="rejected", error_code="descriptor_method_limit")
+                    return result
+                total_methods += len(service.method)
+            count_messages(file_proto.message_type)
+            file_by_name[name] = file_proto
+        if total_services > 128 or total_methods > 512:
+            result.update(status="rejected", error_code="descriptor_service_or_method_limit")
+            return result
+
+        pool = descriptor_pool.DescriptorPool()
+        default_pool = descriptor_pool.Default()
+        loaded_default = set()
+
+        def add_default_dependency(name, depth=0):
+            if name in loaded_default or depth > 8:
+                return
+            try:
+                descriptor = default_pool.FindFileByName(name)
+            except KeyError:
+                raise ValueError("missing_descriptor_dependency")
+            for dependency in descriptor.dependencies:
+                add_default_dependency(dependency.name, depth + 1)
+            try:
+                pool.AddSerializedFile(descriptor.serialized_pb)
+            except Exception:
+                # A previous transitive dependency may already have registered it.
+                pool.FindFileByName(name)
+            loaded_default.add(name)
+
+        pending = dict(file_by_name)
+        progress = True
+        while pending and progress:
+            progress = False
+            for name, file_proto in list(pending.items()):
+                ready = True
+                for dependency in file_proto.dependency:
+                    if dependency in pending:
+                        ready = False
+                        break
+                    try:
+                        pool.FindFileByName(dependency)
+                    except KeyError:
+                        add_default_dependency(dependency)
+                if not ready:
+                    continue
+                pool.Add(file_proto)
+                del pending[name]
+                progress = True
+        if pending:
+            result.update(status="rejected", error_code="unresolved_descriptor_dependencies")
+            return result
+
+        methods_by_path = {}
+        methods = []
+        for file_name in sorted(file_by_name):
+            file_descriptor = pool.FindFileByName(file_name)
+            for service in file_descriptor.services_by_name.values():
+                for method in service.methods:
+                    method_path = f"/{service.full_name}/{method.name}"
+                    record = {
+                        "method_path": method_path,
+                        "service": service.full_name,
+                        "method": method.name,
+                        "input_type": method.input_type.full_name,
+                        "output_type": method.output_type.full_name,
+                        "client_streaming": bool(method.client_streaming),
+                        "server_streaming": bool(method.server_streaming),
+                    }
+                    methods_by_path[method_path] = record
+                    methods.append(record)
+        result.update({
+            "status": "loaded",
+            "files_loaded": len(file_by_name),
+            "services_loaded": total_services,
+            "methods_loaded": len(methods),
+            "methods": methods[:512],
+            "methods_by_path": methods_by_path,
+            "pool": pool,
+            "message_factory": message_factory,
+            "descriptor_source_sha256": hashlib.sha256(raw).hexdigest(),
+            "field_values_persisted": False,
+        })
+        return result
+    except Exception as exc:
+        result.update(
+            status="rejected",
+            error_code=(
+                str(exc)[:96]
+                if str(exc) in {
+                    "descriptor_message_depth_limit",
+                    "descriptor_type_or_field_limit",
+                    "missing_descriptor_dependency",
+                }
+                else "descriptor_set_parse_or_pool_error"
+            ),
+        )
+        return result
+
+
+_PROTO_FIELD_TYPE_NAMES = {
+    1: "double", 2: "float", 3: "int64", 4: "uint64", 5: "int32",
+    6: "fixed64", 7: "fixed32", 8: "bool", 9: "string", 10: "group",
+    11: "message", 12: "bytes", 13: "uint32", 14: "enum",
+    15: "sfixed32", 16: "sfixed64", 17: "sint32", 18: "sint64",
+}
+
+
+def _descriptor_field_inventory(message, prefix="", depth=0, output=None):
+    """Return field names/types/presence only; never serialize message values."""
+    output = output if output is not None else []
+    sensitive_count = 0
+    if depth >= 6 or len(output) >= 256:
+        return output, sensitive_count
+    try:
+        present_fields = message.ListFields()
+    except Exception:
+        return output, sensitive_count
+    for field, value in present_fields[:256]:
+        if len(output) >= 256:
+            break
+        if _sensitive(field.name):
+            sensitive_count += 1
+            continue
+        safe_name = _safe_name(field.name, 80)
+        if not safe_name:
+            continue
+        field_path = f"{prefix}.{safe_name}" if prefix else safe_name
+        field_type = _PROTO_FIELD_TYPE_NAMES.get(int(field.type), "unknown")
+        item = {
+            "field_name": safe_name,
+            "field_path": field_path[:240],
+            "field_number": int(field.number),
+            "field_type": field_type,
+            "present": True,
+            "repeated": bool(field.label == field.LABEL_REPEATED),
+        }
+        if field.message_type is not None:
+            item["message_type"] = str(field.message_type.full_name)[:180]
+        output.append(item)
+        if field.message_type is not None and depth < 5:
+            children = list(value)[:8] if field.label == field.LABEL_REPEATED else [value]
+            for child in children:
+                if hasattr(child, "ListFields"):
+                    _, nested_sensitive = _descriptor_field_inventory(
+                        child, field_path, depth + 1, output
+                    )
+                    sensitive_count += nested_sensitive
+                    if len(output) >= 256:
+                        break
+    return output, sensitive_count
+
+
+def _decode_protobuf_with_descriptor(payload: bytes, descriptor_registry, method_path, direction="response"):
+    """Decode one message using an explicitly loaded service/method descriptor."""
+    base = {
+        "descriptor_decode_status": "descriptor_unavailable",
+        "protobuf_schema_resolved": False,
+        "field_values_persisted": False,
+    }
+    if not isinstance(payload, bytes) or len(payload) > MAX_MESSAGE_BYTES:
+        base["descriptor_decode_status"] = "invalid_or_oversized"
+        return base
+    if not isinstance(descriptor_registry, dict) or descriptor_registry.get("status") != "loaded":
+        return base
+    methods = descriptor_registry.get("methods_by_path", {})
+    method = methods.get(str(method_path or "")) if isinstance(methods, dict) else None
+    if not isinstance(method, dict):
+        base["descriptor_decode_status"] = "method_descriptor_not_found"
+        return base
+    type_key = "input_type" if str(direction).lower() == "request" else "output_type"
+    message_type_name = str(method.get(type_key) or "")
+    pool = descriptor_registry.get("pool")
+    factory = descriptor_registry.get("message_factory")
+    if not pool or not callable(getattr(factory, "GetMessageClass", None)) or not message_type_name:
+        base["descriptor_decode_status"] = "message_descriptor_unavailable"
+        return base
+    try:
+        descriptor = pool.FindMessageTypeByName(message_type_name)
+        message_class = factory.GetMessageClass(descriptor)
+        instance = message_class()
+        consumed = instance.ParseFromString(payload)
+        if consumed != len(payload):
+            base["descriptor_decode_status"] = "message_parse_incomplete"
+            return base
+        fields, sensitive_count = _descriptor_field_inventory(instance)
+        return {
+            "descriptor_decode_status": "decoded",
+            "protobuf_schema_resolved": True,
+            "grpc_method_path": str(method_path)[:240],
+            "protobuf_message_type": message_type_name[:180],
+            "protobuf_direction": "request" if str(direction).lower() == "request" else "response",
+            "protobuf_field_count": len(fields),
+            "protobuf_fields": fields[:256],
+            "sensitive_field_names_omitted": min(256, sensitive_count),
+            "field_values_persisted": False,
+        }
+    except Exception:
+        base["descriptor_decode_status"] = "message_parse_failed"
+        return base
+
+
 def _decode_protobuf_wire(payload: bytes):
     """Decode bounded Protobuf wire structure while discarding all field values."""
     if not isinstance(payload, bytes) or len(payload) > MAX_MESSAGE_BYTES:
@@ -553,7 +815,10 @@ def _decode_protobuf_wire(payload: bytes):
     }
 
 
-def _inspect_grpc_frames(payload, web=False, text_encoded=False):
+def _inspect_grpc_frames(
+    payload, web=False, text_encoded=False, descriptor_registry=None,
+    method_path=None, direction="response",
+):
     raw = _bounded_bytes(payload)
     if raw is None or not raw:
         return None
@@ -617,6 +882,15 @@ def _inspect_grpc_frames(payload, web=False, text_encoded=False):
                 }
             else:
                 message_metadata = _decode_protobuf_wire(frame_payload)
+                if (
+                    message_metadata.get("protobuf_wire_decoded") is True
+                    and descriptor_registry is not None
+                    and method_path
+                ):
+                    descriptor_metadata = _decode_protobuf_with_descriptor(
+                        frame_payload, descriptor_registry, method_path, direction
+                    )
+                    message_metadata.update(descriptor_metadata)
             protobuf_messages.append({
                 "frame_index": frame_count - 1,
                 **message_metadata,
@@ -645,7 +919,9 @@ def _inspect_grpc_frames(payload, web=False, text_encoded=False):
         "protobuf_wire_decoded": any(
             item.get("protobuf_wire_decoded") is True for item in protobuf_messages
         ),
-        "protobuf_schema_resolved": False,
+        "protobuf_schema_resolved": any(
+            item.get("protobuf_schema_resolved") is True for item in protobuf_messages
+        ),
         "protobuf_messages": protobuf_messages[:MAX_GRPC_FRAMES],
         "frame_payloads_persisted": False,
         "field_values_persisted": False,
@@ -658,8 +934,11 @@ class GRPCAdapter(ProtocolAdapter):
 
     protocol = "grpc"
 
-    def inspect(self, payload):
-        parsed = _inspect_grpc_frames(payload, web=False)
+    def inspect(self, payload, descriptor_registry=None, method_path=None, direction="response"):
+        parsed = _inspect_grpc_frames(
+            payload, web=False, descriptor_registry=descriptor_registry,
+            method_path=method_path, direction=direction,
+        )
         if parsed is None:
             return None
         parsed.update({
@@ -671,8 +950,8 @@ class GRPCAdapter(ProtocolAdapter):
     def describe(self):
         description = super().describe()
         description["protobuf_payloads_decoded"] = True
-        description["protobuf_decode_level"] = "wire_metadata_only"
-        description["protobuf_schema_resolved"] = False
+        description["protobuf_decode_level"] = "wire_metadata_or_operator_trusted_descriptor_set"
+        description["protobuf_schema_resolved"] = "when_matching_descriptor_set_is_supplied"
         description["field_values_persisted"] = False
         description["frame_payloads_persisted"] = False
         return description
@@ -697,8 +976,15 @@ class GRPCWebAdapter(ProtocolAdapter):
 
     protocol = "grpc-web"
 
-    def inspect(self, payload, text_encoded=False):
-        parsed = _inspect_grpc_frames(payload, web=True, text_encoded=text_encoded)
+    def inspect(
+        self, payload, text_encoded=False, descriptor_registry=None,
+        method_path=None, direction="response",
+    ):
+        parsed = _inspect_grpc_frames(
+            payload, web=True, text_encoded=text_encoded,
+            descriptor_registry=descriptor_registry, method_path=method_path,
+            direction=direction,
+        )
         if parsed is None:
             return None
         parsed.update({
