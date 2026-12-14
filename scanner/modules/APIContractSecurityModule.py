@@ -99,6 +99,33 @@ def _type_matches(value, schema_type: str) -> bool:
     return True
 
 
+def _path_template_matches(template_url: str, concrete_url: str) -> bool:
+    """Match one concrete resource path to a single-segment OpenAPI path template."""
+    try:
+        template = urlsplit(str(template_url or ""))
+        concrete = urlsplit(str(concrete_url or ""))
+    except (TypeError, ValueError):
+        return False
+    if (
+        template.scheme.casefold() != concrete.scheme.casefold()
+        or template.netloc.casefold() != concrete.netloc.casefold()
+    ):
+        return False
+    template_path = template.path.rstrip("/") or "/"
+    concrete_path = concrete.path.rstrip("/") or "/"
+    template_segments = template_path.strip("/").split("/") if template_path != "/" else []
+    concrete_segments = concrete_path.strip("/").split("/") if concrete_path != "/" else []
+    if len(template_segments) != len(concrete_segments):
+        return False
+    for template_segment, concrete_segment in zip(template_segments, concrete_segments):
+        if re.fullmatch(r"\{[A-Za-z0-9_.-]+\}", template_segment):
+            if not concrete_segment or "/" in concrete_segment:
+                return False
+        elif template_segment != concrete_segment:
+            return False
+    return True
+
+
 def _schema_value_sha256(value: object) -> str:
     material = json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
@@ -915,7 +942,7 @@ class APIContractSecurityModule(ScannerModule):
                 matching_operation = next((
                     (form, contract) for form, contract in operations
                     if str(contract.get("operation_id") or "") == operation_id
-                    and urlsplit(str(form.get("url") or "")).path == urlsplit(url).path
+                    and _path_template_matches(str(form.get("url") or ""), url)
                     and str(contract.get("method") or "").upper() == "GET"
                 ), None)
                 if matching_operation is None or "{" in url or "}" in url:
