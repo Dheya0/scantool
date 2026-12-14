@@ -312,6 +312,39 @@ class SQLInjectionModuleV5(ScannerModule):
         if not confirmed:
             return False
 
+        verification_plan = None
+        method = str(point.get("method", "GET")).upper()
+        location = str(point.get("input_location", "query")).casefold()
+        point_context = point.get("context", {}) or {}
+        if (
+            method == "GET"
+            and location == "query"
+            and not self._is_sensitive_parameter(point.get("param"))
+            and is_read_only_assessment_endpoint(
+                str(point.get("url") or ""),
+                point_context,
+                ("search", "query", "filter", "lookup", "preview", "validate", "calculate"),
+            )
+        ):
+            safe_query_params = {}
+            raw_query_params = point_context.get("params", {})
+            if isinstance(raw_query_params, dict):
+                for key, value in list(raw_query_params.items())[:30]:
+                    if self._is_sensitive_parameter(key):
+                        continue
+                    safe_query_params[str(key)] = value
+            safe_query_params[str(point.get("param"))] = original
+            verification_plan = {
+                "strategy": "sql_boolean_pair",
+                "url": point.get("url"),
+                "method": "GET",
+                "parameter": point.get("param"),
+                "input_location": "query",
+                "baseline_value": original,
+                "query_params": safe_query_params,
+                "read_only_metadata": point_context,
+            }
+
         self.context.add_vulnerability(
             name="Potential Boolean-Based SQL Injection (Adaptive Differential Pair)",
             severity="Medium",
@@ -371,6 +404,7 @@ class SQLInjectionModuleV5(ScannerModule):
                 "state_change_attempted": False,
             },
             confidence=0.82,
+            verification_plan=verification_plan,
         )
         return True
 
