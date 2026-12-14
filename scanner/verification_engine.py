@@ -7,6 +7,7 @@ intentionally unsupported.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import html
 import json
@@ -195,6 +196,8 @@ class ActiveVerificationEngine:
         self.requests_blocked = 0
         self.request_calls = 0
         self._seen = set()
+        # Identical endpoint/parameter/strategy plans share one bounded retest.
+        self._plan_results = {}
 
     def _preflight(self, plan: dict) -> str:
         if self.options.get("active_verification_enabled") is False:
@@ -430,11 +433,11 @@ class ActiveVerificationEngine:
                     "probe_kind": pair_kind,
                     "attempts": attempts,
                 }
-            if profile["status"] < 200 or profile["status"] >= 400:
+            if profile["status"] < 200 or profile["status"] >= 300:
                 return {
                     "verification_status": "inconclusive",
                     "reason_code": "verification_baseline_or_probe_http_error",
-                    "reason": "A baseline or differential probe returned an HTTP error response.",
+                    "reason": "A baseline or differential probe did not return a successful 2xx response.",
                     "probe_kind": pair_kind,
                     "attempts": attempts,
                 }
@@ -506,6 +509,7 @@ class ActiveVerificationEngine:
             "rejected": 0,
             "inconclusive": 0,
             "not_tested": 0,
+            "verification_reused_count": 0,
             "evidence_supported": 0,
             "manual_review_required": 0,
             "invalid_record": 0,
@@ -551,44 +555,70 @@ class ActiveVerificationEngine:
             plan = next((item for item in plans if item["strategy"] == "sql_boolean_pair"), None)
 
             active_result = None
+            verification_reused = False
+            reused_from_finding_id = None
             if plan is None:
                 status = "candidate"
                 reason_code = "no_registered_safe_verification_plan"
                 reason = "The finding has no registered safe retest plan; it remains a candidate."
                 mode = "candidate_requires_strategy"
             else:
-                reason_code = self._preflight(plan)
-                if reason_code:
-                    status = "not_tested"
-                    reason = {
+                plan_key = _digest({
+                    "strategy": plan.get("strategy"),
+                    "url": plan.get("url"),
+                    "method": plan.get("method"),
+                    "input_location": plan.get("input_location"),
+                    "parameter": plan.get("parameter"),
+                    "baseline_value": plan.get("baseline_value"),
+                    "query_params": plan.get("query_params"),
+                    "read_only_metadata": plan.get("read_only_metadata"),
+                })
+                cached = self._plan_results.get(plan_key)
+                if cached is not None:
+                    active_result = copy.deepcopy(cached["result"])
+                    status = active_result.get("verification_status", "inconclusive")
+                    reason_code = active_result.get("reason_code", "verification_result_reused")
+                    reason = active_result.get("reason", "A previous identical verification plan was reused.")
+                    mode = "active_read_only_retest_reused"
+                    verification_reused = True
+                    reused_from_finding_id = cached.get("finding_id")
+                else:
+                    reason_code = self._preflight(plan)
+                    if reason_code:
+                        status = "not_tested"
+                        reason = {
                         "active_verification_disabled": "Active verification is disabled for this scan.",
                         "critical_route_requires_exact_path_approval": "The route requires explicit exact-path approval.",
                         "stateful_route_not_eligible_for_read_only_verification": "State-changing routes are not eligible for this read-only verifier.",
                         "read_only_endpoint_contract_not_established": "The endpoint could not be established as read-only.",
                         "target_outside_approved_scope": "The endpoint is outside the approved scan scope.",
                         "insufficient_scan_time": "The scan time budget is insufficient for a bounded retest.",
-                    }.get(reason_code, "The verification policy did not permit this test.")
-                    mode = "policy_preflight"
-                elif self.request_calls + 5 > _MAX_REQUESTS:
-                    status = "not_tested"
-                    reason_code = "verification_request_budget_exhausted"
-                    reason = "The scan-wide active verification request budget has been reached."
-                    mode = "policy_preflight"
-                else:
-                    try:
-                        active_result = self._verify_sql_boolean_pair(finding, plan)
-                    except Exception as exc:
-                        active_result = {
-                            "verification_status": "inconclusive",
-                            "reason_code": "verification_strategy_exception",
-                            "reason": "The verification strategy failed safely; no further probes were scheduled.",
-                            "error_type": type(exc).__name__,
-                            "attempts": [],
+                        }.get(reason_code, "The verification policy did not permit this test.")
+                        mode = "policy_preflight"
+                    elif self.request_calls + 5 > _MAX_REQUESTS:
+                        status = "not_tested"
+                        reason_code = "verification_request_budget_exhausted"
+                        reason = "The scan-wide active verification request budget has been reached."
+                        mode = "policy_preflight"
+                    else:
+                        try:
+                            active_result = self._verify_sql_boolean_pair(finding, plan)
+                        except Exception as exc:
+                            active_result = {
+                                "verification_status": "inconclusive",
+                                "reason_code": "verification_strategy_exception",
+                                "reason": "The verification strategy failed safely; no further probes were scheduled.",
+                                "error_type": type(exc).__name__,
+                                "attempts": [],
+                            }
+                        status = active_result.get("verification_status", "inconclusive")
+                        reason_code = active_result.get("reason_code", "verification_inconclusive")
+                        reason = active_result.get("reason", "The active verification did not reach a conclusive result.")
+                        mode = "active_read_only_retest"
+                        self._plan_results[plan_key] = {
+                            "finding_id": finding.get("finding_id"),
+                            "result": copy.deepcopy(active_result),
                         }
-                    status = active_result.get("verification_status", "inconclusive")
-                    reason_code = active_result.get("reason_code", "verification_inconclusive")
-                    reason = active_result.get("reason", "The active verification did not reach a conclusive result.")
-                    mode = "active_read_only_retest"
 
             verification = {
                 **integrity,
@@ -605,6 +635,8 @@ class ActiveVerificationEngine:
                 ),
                 "original_request_reference": finding.get("request_reference"),
                 "original_request_locator": finding.get("request_locator") or "",
+                "verification_reused": verification_reused,
+                "reused_from_finding_id": reused_from_finding_id,
                 "reason_code": reason_code,
                 "reason": reason,
                 "verification_completed_at": _timestamp() if active_result else None,
@@ -616,6 +648,8 @@ class ActiveVerificationEngine:
                     if key not in {"verification_status", "reason_code", "reason"}
                 })
             finding["verification"] = verification
+            if verification_reused:
+                summary["verification_reused_count"] += 1
             finding["verification_status"] = status
             finding["finding_state"] = status
             summary[status] = summary.get(status, 0) + 1
