@@ -1,0 +1,773 @@
+"""Contract-driven API security assessment for bounded, in-scope read-only operations.
+
+The engine treats OpenAPI as a test oracle, not as permission to mutate resources.
+Only GET operations without unresolved path placeholders are probed automatically.
+Cross-account BOLA checks require two distinct configured sessions, an explicit
+operator flag, and an exact synthetic-resource fixture with an owner marker.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from urllib.parse import urlsplit
+
+from ..base_module import ScannerModule, got_response
+from ..safe_assessment import (
+    is_critical_route_active_test_allowed,
+    is_stateful_request_target,
+)
+
+MAX_OPERATIONS = 60
+MAX_REQUESTS = 150
+MAX_BODY_BYTES = 64 * 1024
+MAX_QUERY_PARAMETERS = 12
+MAX_SCHEMA_DEPTH = 6
+MAX_VIOLATIONS = 12
+
+_SENSITIVE_NAME = re.compile(
+    r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|"
+    r"api[_-]?key|csrf|xsrf|email|phone|address|ssn|otp|signature|private[_-]?key)"
+)
+_PRIVILEGED_PROPERTY = re.compile(
+    r"(?i)(^|[_.-])(role|isadmin|admin|ownerid|tenantid|permissions?|balance|"
+    r"verified|isverified|accountstatus|privilege|groups?)(?:$|[_.-])"
+)
+_TYPE_PROBES = {
+    "integer": "__ESSCAN_INVALID_INTEGER__",
+    "number": "__ESSCAN_INVALID_NUMBER__",
+    "boolean": "__ESSCAN_INVALID_BOOLEAN__",
+}
+
+
+def _sha256(value: object) -> str:
+    return hashlib.sha256(
+        str(value or "").encode("utf-8", "replace")
+    ).hexdigest()
+
+
+def _is_success(status: object) -> bool:
+    try:
+        code = int(status)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return 200 <= code < 300
+
+
+def _matches_status(status: int, contract_codes) -> bool:
+    for raw in contract_codes:
+        code = str(raw or "").strip().upper()
+        if code == "DEFAULT" or code == str(status):
+            return True
+        if re.fullmatch(r"[1-5]XX", code) and status // 100 == int(code[0]):
+            return True
+    return False
+
+
+def _expected_media(responses: dict, status: int) -> list[dict]:
+    selected = responses.get(str(status))
+    if selected is None:
+        selected = responses.get(f"{status // 100}XX")
+    if selected is None:
+        selected = responses.get("default")
+    if not isinstance(selected, dict):
+        return []
+    return [
+        item for item in (selected.get("content", []) or [])[:12]
+        if isinstance(item, dict)
+    ]
+
+
+def _type_matches(value, schema_type: str) -> bool:
+    if schema_type == "object":
+        return isinstance(value, dict)
+    if schema_type == "array":
+        return isinstance(value, list)
+    if schema_type == "string":
+        return isinstance(value, str)
+    if schema_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if schema_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if schema_type == "boolean":
+        return isinstance(value, bool)
+    if schema_type == "null":
+        return value is None
+    return True
+
+
+def _validate_json_schema(value, schema: object, path=(), depth=0) -> list[str]:
+    """Validate the bounded JSON Schema subset retained from the API contract."""
+    if depth > MAX_SCHEMA_DEPTH or not isinstance(schema, dict):
+        return []
+    errors = []
+    raw_type = schema.get("type")
+    types = raw_type if isinstance(raw_type, list) else [raw_type]
+    types = [item for item in types if isinstance(item, str)]
+    if types and value is not None and not any(_type_matches(value, item) for item in types):
+        errors.append("response_type_mismatch:" + ".".join(map(str, path))[:160])
+        return errors[:MAX_VIOLATIONS]
+
+    if isinstance(value, dict):
+        for required in schema.get("required", [])[:50] if isinstance(schema.get("required"), list) else []:
+            if isinstance(required, str) and required not in value:
+                errors.append("response_required_property_missing:" + ".".join((*path, required))[:160])
+        properties = schema.get("properties", {})
+        if isinstance(properties, dict):
+            for name, child_schema in list(properties.items())[:50]:
+                if name not in value or not isinstance(child_schema, dict):
+                    continue
+                if child_schema.get("writeOnly") is True:
+                    errors.append("write_only_property_present_in_response:" + ".".join((*path, name))[:160])
+                errors.extend(_validate_json_schema(
+                    value[name], child_schema, (*path, name), depth + 1
+                ))
+    elif isinstance(value, list):
+        minimum = schema.get("minItems")
+        maximum = schema.get("maxItems")
+        if isinstance(minimum, int) and len(value) < minimum:
+            errors.append("response_min_items_violation:" + ".".join(map(str, path))[:160])
+        if isinstance(maximum, int) and len(value) > maximum:
+            errors.append("response_max_items_violation:" + ".".join(map(str, path))[:160])
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for index, item in enumerate(value[:50]):
+                errors.extend(_validate_json_schema(item, item_schema, (*path, index), depth + 1))
+                if len(errors) >= MAX_VIOLATIONS:
+                    break
+    elif isinstance(value, str):
+        minimum = schema.get("minLength")
+        maximum = schema.get("maxLength")
+        if isinstance(minimum, int) and len(value) < minimum:
+            errors.append("response_min_length_violation:" + ".".join(map(str, path))[:160])
+        if isinstance(maximum, int) and len(value) > maximum:
+            errors.append("response_max_length_violation:" + ".".join(map(str, path))[:160]
+            )
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        minimum = schema.get("minimum")
+        maximum = schema.get("maximum")
+        if isinstance(minimum, (int, float)) and value < minimum:
+            errors.append("response_minimum_violation:" + ".".join(map(str, path))[:160])
+        if isinstance(maximum, (int, float)) and value > maximum:
+            errors.append("response_maximum_violation:" + ".".join(map(str, path))[:160])
+    return errors[:MAX_VIOLATIONS]
+
+
+def _synthetic_value(schema: dict):
+    """Generate inert synthetic input; never replay example/default values."""
+    schema = schema if isinstance(schema, dict) else {}
+    schema_type = schema.get("type")
+    if isinstance(schema_type, list):
+        schema_type = next((item for item in schema_type if item != "null"), "string")
+    if schema_type == "integer":
+        value = schema.get("minimum", 1)
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 1
+    if schema_type == "number":
+        value = schema.get("minimum", 1.0)
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 1.0
+    if schema_type == "boolean":
+        return True
+    if schema_type == "array":
+        return []
+    if schema_type == "object":
+        return {}
+    min_length = schema.get("minLength", 0)
+    try:
+        min_length = max(0, min(int(min_length), 64))
+    except (TypeError, ValueError, OverflowError):
+        min_length = 0
+    max_length = schema.get("maxLength", 64)
+    try:
+        max_length = max(1, min(int(max_length), 128))
+    except (TypeError, ValueError, OverflowError):
+        max_length = 64
+    return ("esscan-test" + ("x" * 64))[:max(1, min(max_length, max(11, min_length)))]
+
+
+class APIContractSecurityModule(ScannerModule):
+    """Exercise OpenAPI GET contracts, validation boundaries, auth requirements and opted-in BOLA fixtures."""
+
+    PHASE = 4
+    MAX_OPERATIONS = MAX_OPERATIONS
+    MAX_REQUESTS = MAX_REQUESTS
+
+    def run(self):
+        forms = self.context.snapshot_shared_data("forms_found", []) or []
+        operations = []
+        seen = set()
+        for form in forms:
+            if not isinstance(form, dict) or form.get("source") != "openapi":
+                continue
+            contract = form.get("api_contract")
+            if not isinstance(contract, dict) or contract.get("kind") != "openapi":
+                continue
+            key = (
+                str(form.get("url") or ""),
+                str(form.get("method") or "GET").upper(),
+                str(contract.get("operation_id") or ""),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            operations.append((form, contract))
+        operations = operations[: self.MAX_OPERATIONS]
+
+        summary = {
+            "operations_discovered": len(operations),
+            "operations_eligible": 0,
+            "operations_tested": 0,
+            "operations_skipped": 0,
+            "requests_sent": 0,
+            "requests_blocked": 0,
+            "request_contract_probes": 0,
+            "response_contracts_checked": 0,
+            "contract_mismatches": 0,
+            "authentication_contract_candidates": 0,
+            "mass_assignment_review_candidates": 0,
+            "bola_fixtures_configured": 0,
+            "bola_fixtures_tested": 0,
+            "bola_verified": 0,
+            "bola_rejected": 0,
+            "bola_not_tested": 0,
+            "state_changing_requests_sent": False,
+        }
+        self._requests = 0
+        self._request_cap_reached = False
+
+        for form, contract in operations:
+            if self.context.remaining_scan_seconds <= 1 or self._requests >= self.MAX_REQUESTS:
+                summary["operations_skipped"] += 1
+                continue
+            reason = self._preflight(form, contract)
+            if reason:
+                summary["operations_skipped"] += 1
+                continue
+            summary["operations_eligible"] += 1
+            result = self._test_read_only_operation(form, contract)
+            summary["operations_tested"] += 1
+            summary["requests_sent"] += result["requests_sent"]
+            summary["requests_blocked"] += result["requests_blocked"]
+            summary["request_contract_probes"] += result["request_contract_probes"]
+            summary["response_contracts_checked"] += result["response_contracts_checked"]
+            summary["contract_mismatches"] += result["contract_mismatches"]
+            summary["authentication_contract_candidates"] += result["authentication_contract_candidates"]
+            summary["mass_assignment_review_candidates"] += result["mass_assignment_review_candidates"]
+
+        bola = self._run_bola_fixtures(operations)
+        summary.update({
+            "bola_fixtures_configured": bola["configured"],
+            "bola_fixtures_tested": bola["tested"],
+            "bola_verified": bola["verified"],
+            "bola_rejected": bola["rejected"],
+            "bola_not_tested": bola["not_tested"],
+        })
+        summary["requests_sent"] += bola["requests_sent"]
+        summary["requests_blocked"] += bola["requests_blocked"]
+        summary["state_changing_requests_sent"] = False
+        self.context.set_shared_data("api_security_summary", summary)
+        self.logger.info("API contract security assessment summary: %s", summary)
+
+    def _preflight(self, form: dict, contract: dict) -> str:
+        url = str(form.get("url") or "")
+        method = str(contract.get("method") or form.get("method") or "GET").upper()
+        if method != "GET":
+            return "automatic_contract_probe_is_read_only_get_only"
+        if "{" in url or "}" in url:
+            return "unresolved_path_parameter_requires_fixture"
+        if not self.context.is_in_scope(url):
+            return "endpoint_outside_scope"
+        options = getattr(self.context, "options", {}) or {}
+        if not is_critical_route_active_test_allowed(url, options):
+            return "critical_route_requires_exact_path_approval"
+        if is_stateful_request_target(url):
+            return "stateful_route_not_eligible"
+        parsed = urlsplit(url)
+        return "" if parsed.scheme in {"http", "https"} and parsed.hostname else "invalid_endpoint"
+
+    def _request(self, url: str, params: dict, *, isolated_session=None):
+        if self._requests >= self.MAX_REQUESTS or self.context.remaining_scan_seconds <= 1:
+            self._request_cap_reached = True
+            return None, "request_budget_exhausted", False
+        self._requests += 1
+        try:
+            if isolated_session is not None:
+                response = self.context.make_scoped_session_request(
+                    isolated_session,
+                    "GET",
+                    url,
+                    params=params or None,
+                    timeout=8,
+                    allow_redirects=False,
+                    observe_passive=False,
+                )
+            else:
+                response = self.context.make_request(
+                    "GET",
+                    url,
+                    params=params or None,
+                    timeout=8,
+                    allow_redirects=False,
+                    observe_passive=False,
+                )
+        except Exception as exc:
+            self.logger.debug("API contract request stopped safely (%s).", type(exc).__name__)
+            return None, type(exc).__name__, False
+        return response, "response_received" if response is not None else "request_blocked_or_unavailable", True
+
+    @staticmethod
+    def _query_parameters(contract: dict) -> dict:
+        parameters = contract.get("parameters", [])
+        output = {}
+        for item in (parameters if isinstance(parameters, list) else [])[:MAX_QUERY_PARAMETERS]:
+            if not isinstance(item, dict) or str(item.get("in") or "").casefold() != "query":
+                continue
+            name = str(item.get("name") or "")
+            if not name or _SENSITIVE_NAME.search(name):
+                continue
+            schema = item.get("schema", {})
+            if not isinstance(schema, dict) or schema.get("enum_count"):
+                continue
+            # Required query values are generated; optional values are omitted
+            # unless they are primitive and have a declared type contract.
+            if item.get("required") or schema.get("type") in {"integer", "number", "boolean"}:
+                output[name] = _synthetic_value(schema)
+        return output
+
+    def _test_read_only_operation(self, form: dict, contract: dict) -> dict:
+        result = {
+            "requests_sent": 0,
+            "requests_blocked": 0,
+            "request_contract_probes": 0,
+            "response_contracts_checked": 0,
+            "contract_mismatches": 0,
+            "authentication_contract_candidates": 0,
+            "mass_assignment_review_candidates": 0,
+        }
+        url = str(form.get("url") or "")
+        params = self._query_parameters(contract)
+        baseline, status, sent = self._request(url, params)
+        result["requests_sent"] += int(sent and baseline is not None)
+        result["requests_blocked"] += int(sent and baseline is None)
+        if baseline is None or not got_response(baseline):
+            return result
+
+        baseline_status = int(getattr(baseline, "status_code", 0) or 0)
+        response_contract = contract.get("responses", {})
+        response_contract = response_contract if isinstance(response_contract, dict) else {}
+        expected_codes = list(response_contract.keys())
+        matched_status = _matches_status(baseline_status, expected_codes)
+        media_records = _expected_media(response_contract, baseline_status)
+        body_text = str(getattr(baseline, "text", "") or "")[:MAX_BODY_BYTES]
+        response_hash = hashlib.sha256(
+            body_text.encode("utf-8", "replace")
+        ).hexdigest()
+        response_headers = getattr(baseline, "headers", {}) or {}
+        actual_content_type = str(
+            response_headers.get("Content-Type", response_headers.get("content-type", ""))
+        ).split(";", 1)[0].strip().lower()
+
+        contract_errors = []
+        if expected_codes and not matched_status and _is_success(baseline_status):
+            contract_errors.append("undocumented_success_status")
+        json_media = [
+            item for item in media_records
+            if "json" in str(item.get("content_type") or "").lower()
+        ]
+        response_schema_errors = []
+        if json_media and body_text:
+            try:
+                decoded = json.loads(body_text)
+            except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
+                contract_errors.append("documented_json_response_not_valid_json")
+                decoded = None
+            if decoded is not None:
+                schema = next((
+                    item.get("schema", {}) for item in json_media
+                    if isinstance(item.get("schema"), dict)
+                ), {})
+                response_schema_errors = _validate_json_schema(decoded, schema)
+                contract_errors.extend(response_schema_errors)
+        if json_media and actual_content_type and "json" not in actual_content_type:
+            contract_errors.append("documented_json_content_type_mismatch")
+
+        if _is_success(baseline_status):
+            result["response_contracts_checked"] += 1
+        if contract_errors:
+            result["contract_mismatches"] += 1
+            self._add_contract_finding(
+                name="OpenAPI Response Contract Mismatch",
+                severity="Low",
+                cwe="CWE-20",
+                url=url,
+                contract=contract,
+                parameter="",
+                evidence={
+                    "url": url,
+                    "method": "GET",
+                    "operation_id": contract.get("operation_id") or "",
+                    "response_status": baseline_status,
+                    "response_content_type": actual_content_type,
+                    "response_hash": response_hash,
+                    "contract_response_statuses": expected_codes[:20],
+                    "contract_violation_codes": list(dict.fromkeys(contract_errors))[:MAX_VIOLATIONS],
+                    "candidate_only": True,
+                    "response_body_persisted": False,
+                },
+                confidence=0.45,
+            )
+
+        # Required-input omission test: read-only GET only, one required query
+        # parameter per operation. A successful response is a contract mismatch,
+        # not proof of an exploitable vulnerability.
+        required_queries = [
+            item for item in contract.get("parameters", [])
+            if isinstance(item, dict)
+            and item.get("required") is True
+            and item.get("in") == "query"
+            and item.get("name")
+            and not _SENSITIVE_NAME.search(str(item.get("name")))
+        ]
+        if required_queries and _is_success(baseline_status) and not self._request_cap_reached:
+            parameter = required_queries[0]
+            missing_name = str(parameter["name"])
+            reduced = {key: value for key, value in params.items() if key != missing_name}
+            response, _reason, sent = self._request(url, reduced)
+            result["requests_sent"] += int(sent and response is not None)
+            result["requests_blocked"] += int(sent and response is None)
+            result["request_contract_probes"] += 1
+            if response is not None and _is_success(getattr(response, "status_code", 0)):
+                result["contract_mismatches"] += 1
+                self._add_contract_finding(
+                    name="OpenAPI Required Parameter Accepted When Omitted",
+                    severity="Low",
+                    cwe="CWE-20",
+                    url=url,
+                    contract=contract,
+                    parameter=missing_name,
+                    evidence={
+                        "url": url,
+                        "method": "GET",
+                        "operation_id": contract.get("operation_id") or "",
+                        "parameter": missing_name,
+                        "input_location": "query",
+                        "baseline_status": baseline_status,
+                        "probe_status": int(response.status_code),
+                        "probe_kind": "required_parameter_omitted",
+                        "candidate_only": True,
+                    },
+                    confidence=0.40,
+                )
+
+        # One incompatible primitive type probe per operation. Never test
+        # credentials, path identifiers, body mutation, or write operations.
+        typed_queries = [
+            item for item in contract.get("parameters", [])
+            if isinstance(item, dict)
+            and item.get("in") == "query"
+            and str(item.get("schema", {}).get("type") or "") in _TYPE_PROBES
+            and item.get("name")
+            and not _SENSITIVE_NAME.search(str(item.get("name")))
+        ]
+        if typed_queries and _is_success(baseline_status) and not self._request_cap_reached:
+            parameter = typed_queries[0]
+            name = str(parameter["name"])
+            invalid_params = dict(params)
+            invalid_params[name] = _TYPE_PROBES[str(parameter["schema"]["type"])]
+            response, _reason, sent = self._request(url, invalid_params)
+            result["requests_sent"] += int(sent and response is not None)
+            result["requests_blocked"] += int(sent and response is None)
+            result["request_contract_probes"] += 1
+            if response is not None and _is_success(getattr(response, "status_code", 0)):
+                result["contract_mismatches"] += 1
+                self._add_contract_finding(
+                    name="OpenAPI Parameter Type Validation Candidate",
+                    severity="Info",
+                    cwe="CWE-20",
+                    url=url,
+                    contract=contract,
+                    parameter=name,
+                    evidence={
+                        "url": url,
+                        "method": "GET",
+                        "operation_id": contract.get("operation_id") or "",
+                        "parameter": name,
+                        "input_location": "query",
+                        "declared_type": parameter.get("schema", {}).get("type"),
+                        "probe_status": int(response.status_code),
+                        "probe_kind": "incompatible_primitive_type",
+                        "candidate_only": True,
+                    },
+                    confidence=0.30,
+                )
+
+        # Check security requirements using an isolated empty session. Cookies,
+        # login state, and bearer headers from the primary scan are not forwarded.
+        if contract.get("security_required") is True and _is_success(baseline_status):
+            session = self.context.create_scoped_session()
+            try:
+                anonymous, _reason, sent = self._request(url, params, isolated_session=session)
+            finally:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+            result["requests_sent"] += int(sent and anonymous is not None)
+            result["requests_blocked"] += int(sent and anonymous is None)
+            if anonymous is not None and _is_success(getattr(anonymous, "status_code", 0)):
+                result["authentication_contract_candidates"] += 1
+                self._add_contract_finding(
+                    name="OpenAPI Authentication Requirement Mismatch Candidate",
+                    severity="Info",
+                    cwe="CWE-306",
+                    url=url,
+                    contract=contract,
+                    parameter="",
+                    evidence={
+                        "url": url,
+                        "method": "GET",
+                        "operation_id": contract.get("operation_id") or "",
+                        "security_required": True,
+                        "security_schemes": contract.get("security_schemes", [])[:10],
+                        "authenticated_status": baseline_status,
+                        "anonymous_status": int(anonymous.status_code),
+                        "candidate_only": True,
+                        "anonymous_response_body_persisted": False,
+                    },
+                    confidence=0.35,
+                )
+
+        # Mass-assignment is never probed with a live write by this module.
+        # Contract metadata is surfaced as a review candidate for synthetic staging tests.
+        request_schema_properties = []
+        request_body = contract.get("request_body", {})
+        if isinstance(request_body, dict):
+            for media in (request_body.get("content", []) or [])[:12]:
+                schema = media.get("schema", {}) if isinstance(media, dict) else {}
+                properties = schema.get("properties", {}) if isinstance(schema, dict) else {}
+                if isinstance(properties, dict):
+                    for name, field_schema in properties.items():
+                        if (
+                            isinstance(name, str)
+                            and _PRIVILEGED_PROPERTY.search(name)
+                            and isinstance(field_schema, dict)
+                            and field_schema.get("readOnly") is not True
+                        ):
+                            request_schema_properties.append(name)
+        if request_schema_properties:
+            result["mass_assignment_review_candidates"] += 1
+            self._add_contract_finding(
+                name="API Writable Privileged Property Review Candidate",
+                severity="Info",
+                cwe="CWE-915",
+                url=url,
+                contract=contract,
+                parameter="",
+                evidence={
+                    "url": url,
+                    "method": str(contract.get("method") or "GET"),
+                    "operation_id": contract.get("operation_id") or "",
+                    "writable_privileged_property_names": sorted(set(request_schema_properties))[:20],
+                    "active_mass_assignment_probe_performed": False,
+                    "candidate_only": True,
+                },
+                confidence=0.35,
+            )
+        return result
+
+    def _add_contract_finding(
+        self, *, name, severity, cwe, url, contract, parameter, evidence, confidence
+    ):
+        self.context.add_vulnerability(
+            name=name,
+            severity=severity,
+            description=(
+                "An in-scope read-only API observation did not fully match its OpenAPI contract. "
+                "This is a contract/security review candidate, not proof of exploitable impact."
+            ),
+            cwe=cwe,
+            remediation=(
+                "Keep OpenAPI schemas synchronized with runtime behavior, validate input types and "
+                "required fields on the server, and enforce authentication and object/property-level "
+                "authorization independently of client-supplied values."
+            ),
+            evidence={
+                **evidence,
+                "parameter": parameter or evidence.get("parameter", ""),
+                "input_location": evidence.get("input_location", ""),
+                "url": url,
+                "method": str(contract.get("method") or "GET"),
+                "operation_id": str(contract.get("operation_id") or "")[:120],
+                "contract_version": str(contract.get("version") or "")[:24],
+                "document_url": str(contract.get("document_url") or ""),
+                "finding_type": "api_contract_mismatch",
+            },
+            confidence=confidence,
+        )
+
+    @staticmethod
+    def _cookie_fingerprint(cookies) -> str:
+        values = []
+        if isinstance(cookies, str):
+            cookies = [cookies]
+        elif isinstance(cookies, dict):
+            if "name" in cookies and "value" in cookies:
+                cookies = [cookies]
+            else:
+                cookies = [{"name": key, "value": value} for key, value in cookies.items()]
+        if not isinstance(cookies, (list, tuple, set)):
+            return ""
+        for item in cookies:
+            if isinstance(item, dict):
+                name, value = str(item.get("name") or ""), str(item.get("value") or "")
+            elif isinstance(item, str) and "=" in item:
+                name, value = item.split("=", 1)
+            else:
+                continue
+            if name and value:
+                values.append((name.strip(), value.strip()))
+        if not values:
+            return ""
+        return hashlib.sha256(
+            json.dumps(sorted(values), separators=(",", ":")).encode("utf-8", "replace")
+        ).hexdigest()
+
+    def _build_identity_session(self, cookies):
+        session = self.context.create_scoped_session()
+        if isinstance(cookies, str):
+            cookies = [cookies]
+        elif isinstance(cookies, dict):
+            if "name" in cookies and "value" in cookies:
+                cookies = [cookies]
+            else:
+                cookies = [{"name": key, "value": value} for key, value in cookies.items()]
+        for item in cookies if isinstance(cookies, (list, tuple, set)) else []:
+            if isinstance(item, dict):
+                name, value = item.get("name"), item.get("value")
+                if name and value is not None:
+                    session.cookies.set(
+                        str(name), str(value), domain=item.get("domain") or None,
+                        path=item.get("path", "/"),
+                    )
+            elif isinstance(item, str) and "=" in item:
+                key, value = item.split("=", 1)
+                session.cookies.set(key.strip(), value.strip())
+        return session
+
+    def _run_bola_fixtures(self, operations: list[tuple[dict, dict]]) -> dict:
+        options = getattr(self.context, "options", {}) or {}
+        fixtures = options.get("api_bola_test_resources", [])
+        configured = len(fixtures) if isinstance(fixtures, list) else 0
+        result = {
+            "configured": configured,
+            "tested": 0,
+            "verified": 0,
+            "rejected": 0,
+            "not_tested": 0,
+            "requests_sent": 0,
+            "requests_blocked": 0,
+        }
+        if not configured:
+            return result
+        enabled = (
+            options.get("api_bola_test_authorized") is True
+            and options.get("api_bola_synthetic_records_confirmed") is True
+        )
+        primary_cookies = options.get("cookies")
+        secondary_cookies = options.get("victim_cookies")
+        primary_fingerprint = self._cookie_fingerprint(primary_cookies)
+        secondary_fingerprint = self._cookie_fingerprint(secondary_cookies)
+        if not enabled or not primary_fingerprint or not secondary_fingerprint or primary_fingerprint == secondary_fingerprint:
+            result["not_tested"] = configured
+            return result
+
+        primary_session = self._build_identity_session(primary_cookies)
+        secondary_session = self._build_identity_session(secondary_cookies)
+        try:
+            for fixture in fixtures[:20]:
+                if self.context.remaining_scan_seconds <= 1 or self._requests + 2 > self.MAX_REQUESTS:
+                    result["not_tested"] += 1
+                    continue
+                if not isinstance(fixture, dict):
+                    result["not_tested"] += 1
+                    continue
+                url = str(fixture.get("url") or "")
+                owner = str(fixture.get("owner_account") or "").casefold()
+                marker = str(fixture.get("owner_marker") or "")
+                operation_id = str(fixture.get("operation_id") or "")
+                if (
+                    fixture.get("synthetic") is not True
+                    or owner not in {"primary", "secondary"}
+                    or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", marker)
+                    or not url
+                    or not self.context.is_in_scope(url)
+                    or not is_critical_route_active_test_allowed(url, options)
+                    or is_stateful_request_target(url)
+                ):
+                    result["not_tested"] += 1
+                    continue
+                matching_operation = next((
+                    (form, contract) for form, contract in operations
+                    if str(contract.get("operation_id") or "") == operation_id
+                    and urlsplit(str(form.get("url") or "")).path == urlsplit(url).path
+                    and str(contract.get("method") or "").upper() == "GET"
+                ), None)
+                if matching_operation is None or "{" in url or "}" in url:
+                    result["not_tested"] += 1
+                    continue
+
+                owner_session = primary_session if owner == "primary" else secondary_session
+                other_session = secondary_session if owner == "primary" else primary_session
+                owner_response, _, owner_sent = self._request(url, {}, isolated_session=owner_session)
+                other_response, _, other_sent = self._request(url, {}, isolated_session=other_session)
+                result["requests_sent"] += int(owner_sent and owner_response is not None) + int(other_sent and other_response is not None)
+                result["requests_blocked"] += int(owner_sent and owner_response is None) + int(other_sent and other_response is None)
+                if owner_response is None or other_response is None:
+                    result["not_tested"] += 1
+                    continue
+                result["tested"] += 1
+                owner_body = str(getattr(owner_response, "text", "") or "")[:MAX_BODY_BYTES]
+                other_body = str(getattr(other_response, "text", "") or "")[:MAX_BODY_BYTES]
+                owner_ok = _is_success(owner_response.status_code) and marker in owner_body
+                other_ok = _is_success(other_response.status_code) and marker in other_body
+                if owner_ok and other_ok:
+                    result["verified"] += 1
+                    self.context.add_vulnerability(
+                        name="Broken Object-Level Authorization (Synthetic Cross-Account Read Confirmed)",
+                        severity="High",
+                        description=(
+                            "A synthetic owner-only marker was returned to a different configured test identity "
+                            "from the same inventoried GET operation. No state-changing request was sent."
+                        ),
+                        cwe="CWE-639",
+                        remediation=(
+                            "Enforce object ownership and tenant isolation on every object read. "
+                            "Derive ownership from the authenticated principal, not from client-controlled identifiers."
+                        ),
+                        evidence={
+                            "url": url,
+                            "method": "GET",
+                            "operation_id": operation_id,
+                            "owner_account": owner,
+                            "owner_status": int(owner_response.status_code),
+                            "other_account_status": int(other_response.status_code),
+                            "owner_body_sha256": _sha256(owner_body),
+                            "other_body_sha256": _sha256(other_body),
+                            "owner_marker_sha256": _sha256(marker),
+                            "synthetic_fixture_confirmed": True,
+                            "foreign_marker_observed": True,
+                            "state_change_attempted": False,
+                        },
+                        confidence=0.95,
+                        source_module=self.__class__.__name__,
+                    )
+                elif owner_ok and not _is_success(other_response.status_code):
+                    result["rejected"] += 1
+                else:
+                    result["not_tested"] += 1
+        finally:
+            for session in (primary_session, secondary_session):
+                try:
+                    session.close()
+                except Exception:
+                    pass
+        return result
