@@ -745,8 +745,9 @@ def _decode_protobuf_with_descriptor(payload: bytes, descriptor_registry, method
             "sensitive_field_names_omitted": min(256, sensitive_count),
             "field_values_persisted": False,
         }
-    except Exception:
+    except Exception as exc:
         base["descriptor_decode_status"] = "message_parse_failed"
+        base["descriptor_decode_error_type"] = type(exc).__name__[:80]
         return base
 
 
@@ -881,15 +882,16 @@ def _inspect_grpc_frames(
                 }
             else:
                 message_metadata = _decode_protobuf_wire(frame_payload)
-                if (
-                    message_metadata.get("protobuf_wire_decoded") is True
-                    and descriptor_registry is not None
-                    and method_path
-                ):
+                if descriptor_registry is not None and method_path:
+                    # The descriptor-aware parser validates the full typed message
+                    # independently; a conservative generic wire parser must not
+                    # prevent schema resolution for a valid descriptor-backed frame.
                     descriptor_metadata = _decode_protobuf_with_descriptor(
                         frame_payload, descriptor_registry, method_path, direction
                     )
                     message_metadata.update(descriptor_metadata)
+                    if descriptor_metadata.get("protobuf_schema_resolved") is True:
+                        message_metadata["protobuf_wire_decoded"] = True
             protobuf_messages.append({
                 "frame_index": frame_count - 1,
                 **message_metadata,
