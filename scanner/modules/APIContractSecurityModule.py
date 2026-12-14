@@ -8,9 +8,11 @@ operator flag, and an exact synthetic-resource fixture with an owner marker.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import re
+from datetime import date, datetime, time
 from urllib.parse import urlsplit
 
 from ..base_module import ScannerModule, got_response
@@ -122,6 +124,45 @@ def _safe_schema_pattern(pattern: object, value: str) -> bool | None:
         return None
 
 
+def _schema_format_valid(value: object, format_name: object) -> bool | None:
+    if not isinstance(value, str) or len(value) > 1024 or not isinstance(format_name, str):
+        return None
+    try:
+        if format_name == "date":
+            date.fromisoformat(value)
+            return True
+        if format_name == "time":
+            time.fromisoformat(value.replace("Z", "+00:00"))
+            return True
+        if format_name == "date-time":
+            datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return True
+        if format_name == "uuid":
+            import uuid
+            uuid.UUID(value)
+            return True
+        if format_name == "email":
+            return bool(re.fullmatch(r"[^@\s]{1,64}@[^@\s.]{1,63}(?:\.[^@\s.]{1,63})+", value))
+        if format_name == "hostname":
+            if len(value) > 253:
+                return False
+            labels = value.rstrip(".").split(".")
+            return bool(labels) and all(
+                0 < len(label) <= 63
+                and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+                for label in labels
+            )
+        if format_name in {"ipv4", "ipv6"}:
+            address = ipaddress.ip_address(value)
+            return address.version == (4 if format_name == "ipv4" else 6)
+        if format_name in {"uri", "url"}:
+            parsed = urlsplit(value)
+            return bool(parsed.scheme and (parsed.netloc or format_name == "uri"))
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return None
+
+
 def _validate_json_schema(value, schema: object, path=(), depth=0) -> list[str]:
     """Validate a bounded JSON Schema subset retained from the API contract."""
     if depth > MAX_SCHEMA_DEPTH or not isinstance(schema, dict):
@@ -228,6 +269,9 @@ def _validate_json_schema(value, schema: object, path=(), depth=0) -> list[str]:
         pattern_match = _safe_schema_pattern(schema.get("pattern"), value)
         if pattern_match is False:
             errors.append("response_pattern_violation:" + ".".join(map(str, path))[:160])
+        format_match = _schema_format_valid(value, schema.get("format"))
+        if format_match is False:
+            errors.append("response_format_violation:" + ".".join(map(str, path))[:160])
 
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         minimum = schema.get("minimum")
