@@ -372,11 +372,13 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
             if identity == "primary":
                 return _Response(200, json.dumps({
                     "marker": "SYNTHETIC-OWNER-MARKER-123",
+                    "resource_marker": "SYNTHETIC-RESOURCE-MARKER-456",
                     "salary": 80000,
                     "profile": {"ssn": "synthetic-ssn-only"},
                 }))
             return _Response(200, json.dumps({
                 "marker": "public-record-marker",
+                "resource_marker": "SYNTHETIC-RESOURCE-MARKER-456",
                 "salary": 80000,
                 "profile": {"ssn": "synthetic-ssn-only"},
             }))
@@ -385,6 +387,7 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
         "url": "https://api.example.test/v1/resources/fixture-001",
         "owner_account": "primary",
         "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
+        "resource_marker": "SYNTHETIC-RESOURCE-MARKER-456",
         "operation_id": "getRecord",
         "restricted_property_names": ["salary", "ssn"],
         "synthetic": True,
@@ -413,9 +416,64 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
         if item["name"].startswith("Broken Object Property Level Authorization")
     )
     assert finding["evidence"]["foreign_restricted_property_paths"] == ["profile.ssn", "salary"]
+    assert finding["evidence"]["same_synthetic_resource_observed"] is True
+    assert finding["evidence"]["shared_resource_marker_sha256"]
     assert finding["evidence"]["restricted_property_values_persisted"] is False
     assert "synthetic-ssn-only" not in str(context.findings)
     assert "80000" not in str(context.findings)
+
+
+
+def test_bopla_is_not_verified_when_second_identity_gets_a_different_resource():
+    class DifferentResourceContext(_Context):
+        def make_scoped_session_request(self, session, method, url, **kwargs):
+            identity = session.cookies.values.get("identity", "")
+            self.calls.append((identity, method, url, kwargs))
+            if identity == "primary":
+                return _Response(200, json.dumps({
+                    "marker": "SYNTHETIC-OWNER-MARKER-123",
+                    "resource_marker": "SYNTHETIC-RESOURCE-MARKER-456",
+                    "salary": 80000,
+                }))
+            return _Response(200, json.dumps({
+                "marker": "another-record",
+                "resource_marker": "SYNTHETIC-OTHER-RESOURCE-999",
+                "salary": 80000,
+            }))
+
+    fixture = {
+        "url": "https://api.example.test/v1/resources/fixture-001",
+        "owner_account": "primary",
+        "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
+        "resource_marker": "SYNTHETIC-RESOURCE-MARKER-456",
+        "operation_id": "getRecord",
+        "restricted_property_names": ["salary"],
+        "synthetic": True,
+    }
+    options = {
+        "api_bola_test_authorized": True,
+        "api_bola_synthetic_records_confirmed": True,
+        "api_bola_test_resources": [fixture],
+        "cookies": [{"name": "identity", "value": "primary"}],
+        "victim_cookies": [{"name": "identity", "value": "secondary"}],
+    }
+    context = DifferentResourceContext(
+        [_form(url="https://api.example.test/v1/resources/{resourceId}", operation_id="getRecord")],
+        options=options,
+    )
+
+    APIContractSecurityModule(context).run()
+
+    summary = context.shared["api_security_summary"]
+    assert summary["bopla_verified"] == 0
+    assert summary["bopla_not_tested"] == 1
+    assert summary["bopla_not_tested_reasons"] == {
+        "shared_synthetic_resource_marker_not_observed": 1
+    }
+    assert not any(
+        item["name"].startswith("Broken Object Property Level Authorization")
+        for item in context.findings
+    )
 
 
 def test_contract_engine_never_uses_methods_other_than_get():
