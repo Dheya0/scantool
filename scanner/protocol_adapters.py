@@ -509,7 +509,7 @@ def _inspect_grpc_frames(payload, web=False, text_encoded=False):
 
 
 class GRPCAdapter(ProtocolAdapter):
-    """gRPC five-byte message-frame inventory; protobuf payloads are opaque."""
+    """gRPC frame inventory with bounded Protobuf wire-metadata decoding."""
 
     protocol = "grpc"
 
@@ -525,7 +525,10 @@ class GRPCAdapter(ProtocolAdapter):
 
     def describe(self):
         description = super().describe()
-        description["protobuf_payloads_decoded"] = False
+        description["protobuf_payloads_decoded"] = True
+        description["protobuf_decode_level"] = "wire_metadata_only"
+        description["protobuf_schema_resolved"] = False
+        description["field_values_persisted"] = False
         description["frame_payloads_persisted"] = False
         return description
 
@@ -538,8 +541,8 @@ class GRPCAdapter(ProtocolAdapter):
             "grpc_http_status_and_content_type_review",
         ]
         plan["reason"] = (
-            "Framing metadata only. Protobuf payloads are not decoded, reflection is not queried, "
-            "and no RPC method is invoked."
+            "Bounded Protobuf wire structure is decoded without field values. Descriptors/reflection "
+            "and RPC method invocation remain disabled."
         )
         return plan
 
@@ -561,7 +564,10 @@ class GRPCWebAdapter(ProtocolAdapter):
 
     def describe(self):
         description = super().describe()
-        description["protobuf_payloads_decoded"] = False
+        description["protobuf_payloads_decoded"] = True
+        description["protobuf_decode_level"] = "wire_metadata_only"
+        description["protobuf_schema_resolved"] = False
+        description["field_values_persisted"] = False
         description["frame_payloads_persisted"] = False
         description["trailer_values_persisted"] = False
         return description
