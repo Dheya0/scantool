@@ -197,7 +197,7 @@ def test_openapi_parser_extracts_typed_parameters_and_nested_json_schema():
         "accessToken": "",
     }
     assert json_form["body_template"]["tokens"] == [""]
-    assert json_form["body_template"]["flags"] == ["safe"]
+    assert json_form["body_template"]["flags"] == ["esscan-test"]
 
     locations = {(item["name"], item["in"]) for item in json_form["inputs"]}
     assert {
@@ -257,7 +257,7 @@ def test_json_body_payload_preserves_nested_schema_and_unmodified_fields():
     assert method == "post"
     assert kwargs["json"] == {
         "profile": {"email": "probe@example.test", "password": "", "access_token": ""},
-        "flags": ["safe"],
+        "flags": ["esscan-test"],
         "credentials": {"username": "", "accessToken": ""},
         "tokens": [""],
     }
