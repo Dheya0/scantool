@@ -587,12 +587,12 @@ class ActiveVerificationEngine:
                     if reason_code:
                         status = "not_tested"
                         reason = {
-                        "active_verification_disabled": "Active verification is disabled for this scan.",
-                        "critical_route_requires_exact_path_approval": "The route requires explicit exact-path approval.",
-                        "stateful_route_not_eligible_for_read_only_verification": "State-changing routes are not eligible for this read-only verifier.",
-                        "read_only_endpoint_contract_not_established": "The endpoint could not be established as read-only.",
-                        "target_outside_approved_scope": "The endpoint is outside the approved scan scope.",
-                        "insufficient_scan_time": "The scan time budget is insufficient for a bounded retest.",
+                            "active_verification_disabled": "Active verification is disabled for this scan.",
+                            "critical_route_requires_exact_path_approval": "The route requires explicit exact-path approval.",
+                            "stateful_route_not_eligible_for_read_only_verification": "State-changing routes are not eligible for this read-only verifier.",
+                            "read_only_endpoint_contract_not_established": "The endpoint could not be established as read-only.",
+                            "target_outside_approved_scope": "The endpoint is outside the approved scan scope.",
+                            "insufficient_scan_time": "The scan time budget is insufficient for a bounded retest.",
                         }.get(reason_code, "The verification policy did not permit this test.")
                         mode = "policy_preflight"
                     elif self.request_calls + 5 > _MAX_REQUESTS:
