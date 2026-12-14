@@ -65,6 +65,32 @@ def test_reports_expose_the_actual_execution_and_finding_lineage_contracts():
         assert token in pdf_report
 
 
+def test_reports_expose_multi_role_authorization_and_descriptor_decoded_grpc_metadata():
+    html_report = read("scanner/templates/results.html")
+    pdf_report = read("scanner/templates/report_template.html")
+
+    for token in (
+        "authorization_matrix_identities_configured",
+        "authorization_matrix_roles_configured",
+        "authorization_matrix_cells_tested",
+        "authorization_matrix_violations",
+        "authorization_matrix_cells",
+        "expected_access",
+        "verified_violation",
+        "grpc_descriptor_matched_endpoints",
+        "grpc_messages_schema_resolved",
+        "grpc_message_observations",
+        "protobuf_fields",
+        "field_type",
+    ):
+        assert token in html_report
+        assert token in pdf_report
+
+    for report in (html_report, pdf_report):
+        assert "grpc_field_values_persisted" not in report or "values are not retained" in report or "لا تُحفظ قيم" in report
+        assert "grpc_active_methods_tested" in report
+
+
 def test_report_download_actions_are_backed_by_registered_routes():
     report = read("scanner/templates/results.html")
     routes = read("scanner/main_routes.py")
