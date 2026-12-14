@@ -352,6 +352,34 @@
                                                 <div class="form-text">تُستخدم في الذاكرة أثناء الفحص فقط ولا تُحفظ. يتطلب Chrome (Selenium).</div>
                                             </div>
                                         </div>
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3 h-100">
+                                                <h6 class="fw-bold text-white mb-2">اختبارات RPC للقراءة فقط</h6>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="protocol_active_test_authorized" name="protocol_active_test_authorized" value="1">
+                                                    <label class="form-check-label small" for="protocol_active_test_authorized">أفوّض استدعاء RPC methods المحددة أدناه</label>
+                                                </div>
+                                                <label class="form-label small" for="protocol_read_only_methods">أسماء methods المسموح بها (مفصولة بفاصلة)</label>
+                                                <input type="text" class="form-control form-control-sm bg-black border-secondary" id="protocol_read_only_methods" name="protocol_read_only_methods" placeholder="status.get, catalog.list">
+                                                <div class="form-text">يُرسل المحرك استدعاءً بلا parameters عبر POST فقط للأسماء المدرجة هنا. لا تُدرج create/update/delete أو methods تغيّر الحالة. WebSocket وgRPC لا يُعاد تشغيلهما.</div>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3 h-100">
+                                                <h6 class="fw-bold text-white mb-2">BOLA / BOPLA — موارد اختبار اصطناعية</h6>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="api_bola_test_authorized" name="api_bola_test_authorized" value="1">
+                                                    <label class="form-check-label small" for="api_bola_test_authorized">أفوّض اختبار قراءة الموارد بحسابين مستقلين</label>
+                                                </div>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="api_bola_synthetic_records_confirmed" name="api_bola_synthetic_records_confirmed" value="1">
+                                                    <label class="form-check-label small" for="api_bola_synthetic_records_confirmed">أؤكد أن جميع الموارد المحددة أدناه اصطناعية ومخصصة للاختبار</label>
+                                                </div>
+                                                <label class="form-label small" for="api_bola_test_resources">Synthetic resource fixtures (JSON)</label>
+                                                <textarea class="form-control form-control-sm bg-black border-secondary font-monospace" id="api_bola_test_resources" name="api_bola_test_resources" rows="4" placeholder='[{"url":"https://target.example/api/resources/test-001","owner_account":"primary","owner_marker":"SYNTHETIC-OWNER-MARKER-001","operation_id":"getResource","restricted_property_names":["salary"],"synthetic":true}]'></textarea>
+                                                <div class="form-text">يتطلب حساباً أساسياً وحساباً ثانياً. ضع URL دقيقاً لمورد GET اصطناعي، وقيمة owner_marker لا تظهر إلا للمالك. restricted_property_names اختيارية لاختبار BOPLA. لا تُستخدم سجلات إنتاجية.</div>
+                                            </div>
+                                        </div>
                                         <div class="col-12">
                                             <div class="row g-3">
                                                 <div class="col-md-6">
