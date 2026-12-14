@@ -372,7 +372,7 @@ def test_descriptor_registry_resolves_grpc_method_and_decodes_field_metadata_onl
         direction="request",
     )
 
-    assert inventory["protobuf_schema_resolved"] is True
+    assert inventory["protobuf_schema_resolved"] is True, inventory
     metadata = inventory["protobuf_messages"][0]
     assert metadata["descriptor_decode_status"] == "decoded"
     assert metadata["protobuf_message_type"] == "sample.inventory.GetRequest"
