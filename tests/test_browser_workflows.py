@@ -236,6 +236,28 @@ def test_page_navigation_edges_are_observations_not_causal_claims():
 
 
 
+
+def test_workflow_summary_preserves_websocket_capture_skip_reason():
+    context = WorkflowContext([])
+    context.data["websocket_frame_capture_summary"] = {
+        "capture_status": "not_tested",
+        "skip_reason_code": "dynamic_browser_crawling_disabled_until_request_level_path_interception",
+        "frames_observed": 0,
+        "frames_metadata_retained": 0,
+        "payload_values_persisted": False,
+        "frame_capture_complete": False,
+    }
+
+    make_module(context).run()
+
+    summary = context.data["browser_workflow_summary"]
+    assert summary["websocket_frame_capture_status"] == "not_tested"
+    assert summary["websocket_frame_capture_skip_reason"] == (
+        "dynamic_browser_crawling_disabled_until_request_level_path_interception"
+    )
+    assert summary["websocket_frame_capture_complete"] is False
+
+
 def test_workflow_report_inventory_includes_websocket_and_sse_without_payloads():
     ws = observation(
         1, "WEBSOCKET", "wss://app.example.test/live", 101,
