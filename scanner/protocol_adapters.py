@@ -329,6 +329,85 @@ def _grpc_trailer_names(payload):
     return names
 
 
+def _read_protobuf_varint(payload: bytes, offset: int):
+    value = 0
+    shift = 0
+    for _ in range(10):
+        if offset >= len(payload):
+            return None, offset
+        byte = payload[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return value, offset
+        shift += 7
+    return None, offset
+
+
+def _decode_protobuf_wire(payload: bytes):
+    """Decode bounded Protobuf wire structure while discarding all field values."""
+    if not isinstance(payload, bytes) or len(payload) > MAX_MESSAGE_BYTES:
+        return {"decode_status": "invalid_or_oversized", "protobuf_wire_decoded": False}
+    offset = 0
+    fields = {}
+    field_count = 0
+    while offset < len(payload):
+        tag, offset = _read_protobuf_varint(payload, offset)
+        if tag is None:
+            return {"decode_status": "truncated_tag", "protobuf_wire_decoded": False}
+        field_number = tag >> 3
+        wire_type = tag & 0x07
+        if field_number <= 0 or wire_type in {3, 4, 6, 7}:
+            return {"decode_status": "unsupported_or_invalid_wire_tag", "protobuf_wire_decoded": False}
+        field_count += 1
+        if field_count > 256:
+            return {"decode_status": "field_limit_reached", "protobuf_wire_decoded": False}
+        value_bytes = 0
+        if wire_type == 0:
+            decoded, next_offset = _read_protobuf_varint(payload, offset)
+            if decoded is None:
+                return {"decode_status": "truncated_varint", "protobuf_wire_decoded": False}
+            value_bytes = next_offset - offset
+            offset = next_offset
+        elif wire_type == 1:
+            value_bytes = 8
+            if offset + value_bytes > len(payload):
+                return {"decode_status": "truncated_fixed64", "protobuf_wire_decoded": False}
+            offset += value_bytes
+        elif wire_type == 2:
+            declared, next_offset = _read_protobuf_varint(payload, offset)
+            if declared is None or declared > MAX_MESSAGE_BYTES:
+                return {"decode_status": "invalid_length_delimited_field", "protobuf_wire_decoded": False}
+            offset = next_offset
+            value_bytes = int(declared)
+            if offset + value_bytes > len(payload):
+                return {"decode_status": "truncated_length_delimited_field", "protobuf_wire_decoded": False}
+            offset += value_bytes
+        elif wire_type == 5:
+            value_bytes = 4
+            if offset + value_bytes > len(payload):
+                return {"decode_status": "truncated_fixed32", "protobuf_wire_decoded": False}
+            offset += value_bytes
+        item = fields.setdefault(field_number, {
+            "field_number": field_number,
+            "occurrences": 0,
+            "wire_types": [],
+            "encoded_value_bytes": 0,
+        })
+        item["occurrences"] += 1
+        item["encoded_value_bytes"] += value_bytes
+        if wire_type not in item["wire_types"]:
+            item["wire_types"].append(wire_type)
+    return {
+        "decode_status": "decoded",
+        "protobuf_wire_decoded": True,
+        "protobuf_schema_resolved": False,
+        "field_count": field_count,
+        "fields": [fields[number] for number in sorted(fields)[:128]],
+        "field_values_persisted": False,
+    }
+
+
 def _inspect_grpc_frames(payload, web=False, text_encoded=False):
     raw = _bounded_bytes(payload)
     if raw is None or not raw:
@@ -351,6 +430,7 @@ def _inspect_grpc_frames(payload, web=False, text_encoded=False):
     data_payload_bytes = 0
     max_data_frame_bytes = 0
     trailer_names = []
+    protobuf_messages = []
     truncated = False
 
     while offset < len(raw):
@@ -385,6 +465,17 @@ def _inspect_grpc_frames(payload, web=False, text_encoded=False):
             data_frames += 1
             if flags == 0x01:
                 compressed_frames += 1
+                message_metadata = {
+                    "decode_status": "compressed_frame_not_decoded",
+                    "protobuf_wire_decoded": False,
+                    "field_values_persisted": False,
+                }
+            else:
+                message_metadata = _decode_protobuf_wire(frame_payload)
+            protobuf_messages.append({
+                "frame_index": frame_count - 1,
+                **message_metadata,
+            })
             data_payload_bytes += frame_length
             max_data_frame_bytes = max(max_data_frame_bytes, frame_length)
 
@@ -403,8 +494,16 @@ def _inspect_grpc_frames(payload, web=False, text_encoded=False):
         "trailer_field_names": trailer_names,
         "truncated_frames": truncated,
         "wire_bytes": wire_bytes,
-        "protobuf_payloads_decoded": False,
+        "protobuf_payloads_decoded": any(
+            item.get("protobuf_wire_decoded") is True for item in protobuf_messages
+        ),
+        "protobuf_wire_decoded": any(
+            item.get("protobuf_wire_decoded") is True for item in protobuf_messages
+        ),
+        "protobuf_schema_resolved": False,
+        "protobuf_messages": protobuf_messages[:MAX_GRPC_FRAMES],
         "frame_payloads_persisted": False,
+        "field_values_persisted": False,
         "trailer_values_persisted": False,
     }
 
