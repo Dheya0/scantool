@@ -1253,6 +1253,7 @@ class APIContractSecurityModule(ScannerModule):
                     cell = {
                         "identity_id": identity_id[:48],
                         "role": role[:48],
+                        "url": url,
                         "operation_id": operation_id[:120],
                         "expected_access": expected,
                         "http_status": status,
