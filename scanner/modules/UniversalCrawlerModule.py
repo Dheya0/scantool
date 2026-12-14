@@ -792,6 +792,12 @@ class UniversalCrawlerModule(ScannerModule):
             "direction": "request" if direction == "request" else "response",
             "http_status": int(record.get("response_status", 0) or 0),
             "frame_count": min(100, int(inventory.get("frame_count", 0) or 0)),
+            "data_frame_count": min(100, int(inventory.get("data_frame_count", 0) or 0)),
+            "compressed_frame_count": min(100, int(inventory.get("compressed_frame_count", 0) or 0)),
+            "trailer_field_names": [
+                str(name)[:80] for name in inventory.get("trailer_field_names", [])[:30]
+                if isinstance(name, str)
+            ] if isinstance(inventory.get("trailer_field_names", []), list) else [],
             "protobuf_schema_resolved": bool(inventory.get("protobuf_schema_resolved")),
             "protobuf_messages": safe_messages,
             "field_values_persisted": False,
@@ -801,9 +807,9 @@ class UniversalCrawlerModule(ScannerModule):
             self._grpc_message_observations.append(observation)
 
         # Feed the same sanitized inventory consumed by the Application Asset Graph.
-        inventory = self.context.get_shared_data("protocol_message_inventory", {}) or {}
-        inventory = inventory if isinstance(inventory, dict) else {}
-        rpc_observations = inventory.get("observations", [])
+        rpc_inventory = self.context.get_shared_data("protocol_message_inventory", {}) or {}
+        rpc_inventory = rpc_inventory if isinstance(rpc_inventory, dict) else {}
+        rpc_observations = rpc_inventory.get("observations", [])
         rpc_observations = rpc_observations if isinstance(rpc_observations, list) else []
         graph_messages = []
         for item in safe_messages:
@@ -836,25 +842,22 @@ class UniversalCrawlerModule(ScannerModule):
             })
         if len(rpc_observations) < 300:
             rpc_observations.append({
-                "protocol": str(inventory.get("protocol") or observation["protocol"]),
+                "protocol": str(observation["protocol"]),
                 "endpoint_path": observation["endpoint"],
                 "http_method": str(record.get("method") or "POST")[:12].upper(),
                 "http_status": observation["http_status"],
                 "transport": observation["transport"],
                 "frame_count": observation["frame_count"],
-                "data_frame_count": int(inventory.get("data_frame_count", 0) or 0),
-                "compressed_frame_count": int(inventory.get("compressed_frame_count", 0) or 0),
-                "trailer_field_names": [
-                    str(name)[:80] for name in inventory.get("trailer_field_names", [])[:30]
-                    if isinstance(name, str)
-                ] if isinstance(inventory.get("trailer_field_names", []), list) else [],
+                "data_frame_count": observation["data_frame_count"],
+                "compressed_frame_count": observation["compressed_frame_count"],
+                "trailer_field_names": observation["trailer_field_names"],
                 "descriptor_method_path": str(method_path or "")[:240],
                 "schema_resolved": observation["protobuf_schema_resolved"],
                 "messages": graph_messages,
                 "message_values_persisted": False,
             })
-        inventory["observations"] = rpc_observations[:300]
-        self.context.set_shared_data("protocol_message_inventory", inventory)
+        rpc_inventory["observations"] = rpc_observations[:300]
+        self.context.set_shared_data("protocol_message_inventory", rpc_inventory)
         self.context.set_shared_data("grpc_message_observations", self._grpc_message_observations)
         self.context.set_shared_data("grpc_payload_capture_summary", summary)
         return True
