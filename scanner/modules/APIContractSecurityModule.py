@@ -892,7 +892,13 @@ class APIContractSecurityModule(ScannerModule):
             "bopla_not_tested": 0,
             "requests_sent": 0,
             "requests_blocked": 0,
+            "not_tested_reasons": {},
         }
+        def mark_not_tested(reason: str, count: int = 1):
+            result["not_tested"] += count
+            reasons = result["not_tested_reasons"]
+            reasons[reason] = reasons.get(reason, 0) + count
+
         if not configured:
             return result
         enabled = (
@@ -904,7 +910,7 @@ class APIContractSecurityModule(ScannerModule):
         primary_fingerprint = self._cookie_fingerprint(primary_cookies)
         secondary_fingerprint = self._cookie_fingerprint(secondary_cookies)
         if not enabled or not primary_fingerprint or not secondary_fingerprint or primary_fingerprint == secondary_fingerprint:
-            result["not_tested"] = configured
+            mark_not_tested("explicit_authorization_or_distinct_test_sessions_missing", configured)
             return result
 
         primary_session = self._build_identity_session(primary_cookies)
@@ -912,10 +918,10 @@ class APIContractSecurityModule(ScannerModule):
         try:
             for fixture in fixtures[:20]:
                 if self.context.remaining_scan_seconds <= 1 or self._requests + 2 > self.MAX_REQUESTS:
-                    result["not_tested"] += 1
+                    mark_not_tested("verification_time_or_request_budget_exhausted")
                     continue
                 if not isinstance(fixture, dict):
-                    result["not_tested"] += 1
+                    mark_not_tested("fixture_must_be_an_object")
                     continue
                 url = str(fixture.get("url") or "")
                 owner = str(fixture.get("owner_account") or "").casefold()
@@ -928,16 +934,17 @@ class APIContractSecurityModule(ScannerModule):
                     if isinstance(item, str)
                     and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", item.strip())
                 ]
-                if (
-                    fixture.get("synthetic") is not True
-                    or owner not in {"primary", "secondary"}
-                    or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", marker)
-                    or not url
-                    or not self.context.is_in_scope(url)
-                    or not is_critical_route_active_test_allowed(url, options)
-                    or is_stateful_request_target(url)
-                ):
-                    result["not_tested"] += 1
+                if fixture.get("synthetic") is not True or owner not in {"primary", "secondary"} or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", marker) or not url:
+                    mark_not_tested("invalid_synthetic_fixture_metadata")
+                    continue
+                if not self.context.is_in_scope(url):
+                    mark_not_tested("fixture_outside_scope")
+                    continue
+                if not is_critical_route_active_test_allowed(url, options):
+                    mark_not_tested("critical_route_requires_exact_path_approval")
+                    continue
+                if is_stateful_request_target(url):
+                    mark_not_tested("stateful_route_not_eligible")
                     continue
                 matching_operation = next((
                     (form, contract) for form, contract in operations
@@ -946,7 +953,7 @@ class APIContractSecurityModule(ScannerModule):
                     and str(contract.get("method") or "").upper() == "GET"
                 ), None)
                 if matching_operation is None or "{" in url or "}" in url:
-                    result["not_tested"] += 1
+                    mark_not_tested("no_matching_openapi_get_path_template")
                     continue
 
                 owner_session = primary_session if owner == "primary" else secondary_session
@@ -956,7 +963,7 @@ class APIContractSecurityModule(ScannerModule):
                 result["requests_sent"] += int(owner_sent and owner_response is not None) + int(other_sent and other_response is not None)
                 result["requests_blocked"] += int(owner_sent and owner_response is None) + int(other_sent and other_response is None)
                 if owner_response is None or other_response is None:
-                    result["not_tested"] += 1
+                    mark_not_tested("owner_or_other_identity_request_unavailable")
                     continue
                 result["tested"] += 1
                 owner_body = str(getattr(owner_response, "text", "") or "")[:MAX_BODY_BYTES]
@@ -1057,7 +1064,7 @@ class APIContractSecurityModule(ScannerModule):
                 elif owner_ok and not _is_success(other_response.status_code):
                     result["rejected"] += 1
                 else:
-                    result["not_tested"] += 1
+                    mark_not_tested("owner_marker_not_confirmed_or_foreign_marker_not_observed")
         finally:
             for session in (primary_session, secondary_session):
                 try:
