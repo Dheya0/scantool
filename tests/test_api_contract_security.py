@@ -71,7 +71,7 @@ class _Context:
         self.calls.append((identity, method, url, kwargs))
         if self.response_factory and not identity:
             return self.response_factory("anonymous", method, url, kwargs)
-        if "owner_marker" in url or url.endswith("/records/fixture-001"):
+        if "owner_marker" in url or url.endswith("/resources/fixture-001"):
             if identity == "primary":
                 return _Response(200, '{"marker":"SYNTHETIC-OWNER-MARKER-123"}')
             if self.bola_foreign_access:
@@ -253,7 +253,7 @@ def test_path_templates_and_out_of_scope_operations_are_not_requested():
 
 def test_bola_requires_two_distinct_sessions_explicit_consent_and_synthetic_fixture():
     fixture = {
-        "url": "https://api.example.test/v1/records/fixture-001",
+        "url": "https://api.example.test/v1/resources/fixture-001",
         "owner_account": "primary",
         "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
         "operation_id": "getRecord",
@@ -267,17 +267,12 @@ def test_bola_requires_two_distinct_sessions_explicit_consent_and_synthetic_fixt
         "victim_cookies": [{"name": "identity", "value": "secondary"}],
     }
     context = _Context(
-        [_form(url="https://api.example.test/v1/records/{recordId}", operation_id="getRecord")],
+        [_form(url="https://api.example.test/v1/resources/{recordId}", operation_id="getRecord")],
         options=options,
         bola_foreign_access=True,
     )
-    # The operation template is unresolved, so the fixture is rejected unless
-    # the discovered GET operation itself maps to the exact concrete route.
-    concrete = _form(
-        url="https://api.example.test/v1/records/fixture-001",
-        operation_id="getRecord",
-    )
-    context.forms = [concrete]
+    # The concrete synthetic resource is resolved against the discovered
+    # single-segment OpenAPI path template; it is never guessed or enumerated.
     APIContractSecurityModule(context).run()
 
     assert context.shared["api_security_summary"]["bola_verified"] == 1
@@ -293,7 +288,7 @@ def test_bola_requires_two_distinct_sessions_explicit_consent_and_synthetic_fixt
 
 def test_bola_fixtures_are_not_executed_without_explicit_authorization():
     fixture = {
-        "url": "https://api.example.test/v1/records/fixture-001",
+        "url": "https://api.example.test/v1/resources/fixture-001",
         "owner_account": "primary",
         "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
         "operation_id": "getRecord",
@@ -387,7 +382,7 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
             }))
 
     fixture = {
-        "url": "https://api.example.test/v1/records/fixture-001",
+        "url": "https://api.example.test/v1/resources/fixture-001",
         "owner_account": "primary",
         "owner_marker": "SYNTHETIC-OWNER-MARKER-123",
         "operation_id": "getRecord",
@@ -402,7 +397,7 @@ def test_bopla_fixture_detects_only_operator_declared_restricted_properties():
         "victim_cookies": [{"name": "identity", "value": "secondary"}],
     }
     context = BOPLAContext(
-        [_form(url=fixture["url"], operation_id="getRecord")],
+        [_form(url="https://api.example.test/v1/resources/{resourceId}", operation_id="getRecord")],
         options=options,
     )
     APIContractSecurityModule(context).run()
