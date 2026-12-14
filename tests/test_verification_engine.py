@@ -101,8 +101,10 @@ def test_plan_rejects_non_get_methods_sensitive_inputs_and_untrusted_authorities
 
 def test_sql_boolean_pair_is_verified_only_after_repeatable_differential_proof():
     def respond(value, _call_number):
-        if " AND " in value and value.endswith("x"):
-            return "No records"
+        if " AND " in value:
+            predicate = value.rsplit(" AND ", 1)[-1].split("=", 1)
+            if len(predicate) == 2 and predicate[0] != predicate[1]:
+                return "No records"
         return "Records: alpha, beta, gamma"
 
     context, finding, summary = _run(respond)
@@ -130,8 +132,10 @@ def test_sql_boolean_pair_is_rejected_when_both_predicates_are_stably_identical(
 
 def test_unstable_repeat_response_is_inconclusive_not_rejected():
     def respond(value, call_number):
-        if " AND " in value and value.endswith("x"):
-            return "No records" if call_number == 3 else "Intermittent response"
+        if " AND " in value:
+            predicate = value.rsplit(" AND ", 1)[-1].split("=", 1)
+            if len(predicate) == 2 and predicate[0] != predicate[1]:
+                return "No records" if call_number == 3 else "Intermittent response"
         return "Records: alpha, beta, gamma"
 
     _context, finding, summary = _run(respond)
@@ -148,7 +152,7 @@ def test_policy_blocked_critical_or_stateful_route_is_not_tested_without_request
 
     assert finding["verification_status"] == "not_tested"
     assert finding["verification"]["reason_code"] == (
-        "stateful_route_not_eligible_for_read_only_verification"
+        "critical_route_requires_exact_path_approval"
     )
     assert context.calls == []
     assert summary["requests_sent"] == 0
@@ -157,7 +161,7 @@ def test_policy_blocked_critical_or_stateful_route_is_not_tested_without_request
 def test_unknown_route_without_read_only_contract_is_not_tested():
     context, finding, summary = _run(
         lambda _value, _call_number: "must-not-be-requested",
-        url="https://app.example.test/account/record",
+        url="https://app.example.test/catalog/browse",
     )
 
     assert finding["verification_status"] == "not_tested"
