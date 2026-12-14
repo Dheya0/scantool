@@ -70,6 +70,12 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
         navigation_events = [
             item for item in raw_navigation_events if isinstance(item, dict)
         ] if isinstance(raw_navigation_events, list) else []
+        websocket_frames = self.context.get_shared_data("websocket_frame_observations", [])
+        websocket_frames = [
+            item for item in websocket_frames if isinstance(item, dict)
+        ] if isinstance(websocket_frames, list) else []
+        websocket_capture = self.context.get_shared_data("websocket_frame_capture_summary", {})
+        websocket_capture = websocket_capture if isinstance(websocket_capture, dict) else {}
 
         ordered = sorted(
             observations,
@@ -380,6 +386,23 @@ class BrowserWorkflowAnalysisModule(ScannerModule):
             "websocket_handshakes_observed": sum(
                 1 for item in observations
                 if item.get("resource_type") == "WebSocket" and item.get("handshake_observed")
+            ),
+            "websocket_frames_observed": min(
+                10000,
+                max(0, int(websocket_capture.get("frames_observed", len(websocket_frames)) or 0)),
+            ),
+            "websocket_frame_metadata_retained": len(websocket_frames),
+            "websocket_frames_sent": sum(
+                max(0, int(item.get("websocket_frames_sent", 0) or 0))
+                for item in observations if item.get("resource_type") == "WebSocket"
+            ),
+            "websocket_frames_received": sum(
+                max(0, int(item.get("websocket_frames_received", 0) or 0))
+                for item in observations if item.get("resource_type") == "WebSocket"
+            ),
+            "websocket_frame_payloads_persisted": False,
+            "websocket_frame_capture_complete": bool(
+                websocket_capture.get("frame_capture_complete", True)
             ),
             "sse_streams_observed": sum(
                 1 for item in observations if item.get("resource_type") == "EventSource"
