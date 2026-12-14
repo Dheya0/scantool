@@ -527,7 +527,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         )
     options["api_bola_test_resources"] = bola_fixtures
 
-    # Multi-role identity matrix. Cookie material stays inside encrypted scan options.
+    # Multi-role identity matrix. Credential material stays inside encrypted scan options.
     options["api_authorization_matrix_authorized"] = _explicit_true(
         form_data.get("api_authorization_matrix_authorized")
     )
@@ -606,7 +606,11 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         forbidden_headers = {
             "host", "content-length", "connection", "keep-alive", "proxy-connection",
             "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade",
-            "cookie", "set-cookie", "accept-encoding", "expect",
+            "cookie", "set-cookie", "accept-encoding", "expect", "forwarded",
+            "x-http-method", "x-http-method-override", "x-method-override",
+            "x-original-url", "x-rewrite-url", "x-original-host", "x-override-url",
+            "x-envoy-original-path", "x-middleware-rewrite", "x-matched-path",
+            "x-now-route-matches",
         }
         normalized = {}
         seen_names = set()

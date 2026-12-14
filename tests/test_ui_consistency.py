@@ -75,6 +75,7 @@ def test_reports_expose_multi_role_authorization_and_descriptor_decoded_grpc_met
         "authorization_matrix_cells_tested",
         "authorization_matrix_violations",
         "authorization_matrix_cells",
+        "cell.get('url'",
         "expected_access",
         "verified_violation",
         "grpc_descriptor_matched_endpoints",

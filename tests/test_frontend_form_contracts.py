@@ -362,12 +362,28 @@ def test_authorization_matrix_rejects_transport_headers_and_duplicate_header_ses
     import json
 
     monkeypatch.setenv("SCANNER_ALLOW_INTERNAL_TARGETS", "1")
-    forbidden = _valid_authorization_matrix_form()
-    identities = json.loads(forbidden[-2][1])
-    identities[0]["headers"] = {"Host": "attacker.example"}
-    forbidden[-2] = ("api_authorization_test_identities", json.dumps(identities))
-    with pytest.raises(ValueError, match="prohibited or duplicate HTTP header"):
-        validate_scan_options(MultiDict(forbidden))
+    for header_name, header_value in (
+        ("Host", "attacker.example"),
+        ("Content-Length", "0"),
+        ("X-HTTP-Method-Override", "DELETE"),
+        ("X-Method-Override", "PATCH"),
+        ("X-Original-URL", "/admin/delete"),
+        ("X-Rewrite-URL", "/admin/delete"),
+        ("X-Forwarded-Host", "outside.example"),
+    ):
+        forbidden = _valid_authorization_matrix_form()
+        identities = json.loads(forbidden[-2][1])
+        identities[0]["headers"] = {header_name: header_value}
+        forbidden[-2] = ("api_authorization_test_identities", json.dumps(identities))
+        with pytest.raises(ValueError, match="prohibited or duplicate HTTP header"):
+            validate_scan_options(MultiDict(forbidden))
+
+    control_value = _valid_authorization_matrix_form()
+    identities = json.loads(control_value[-2][1])
+    identities[0]["headers"] = {"Authorization": "Bearer safe\r\nX-Injected: yes"}
+    control_value[-2] = ("api_authorization_test_identities", json.dumps(identities))
+    with pytest.raises(ValueError, match="no control characters"):
+        validate_scan_options(MultiDict(control_value))
 
     duplicate = _valid_authorization_matrix_form()
     identities = [

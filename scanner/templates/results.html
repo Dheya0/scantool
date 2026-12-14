@@ -266,12 +266,13 @@
           <summary>تفاصيل المصفوفة · {{ authorization_cells|length }} خلية</summary>
           <div class="report-coverage-detail-body table-responsive">
             <table class="table table-sm align-middle">
-              <thead><tr><th>الهوية</th><th>الدور</th><th>العملية</th><th>الوصول المتوقع</th><th>HTTP</th><th>النتيجة</th></tr></thead>
+              <thead><tr><th>الهوية</th><th>الدور</th><th>المورد</th><th>العملية</th><th>الوصول المتوقع</th><th>HTTP</th><th>النتيجة</th></tr></thead>
               <tbody>
               {% for cell in authorization_cells %}
                 <tr>
                   <td><code>{{ cell.get('identity_id','—') }}</code></td>
                   <td>{{ cell.get('role','—') }}</td>
+                  <td><code dir="ltr">{{ cell.get('url','—') }}</code></td>
                   <td><code>{{ cell.get('operation_id','—') }}</code></td>
                   <td>{{ cell.get('expected_access','—') }}</td>
                   <td>{{ cell.get('http_status','—') }}</td>

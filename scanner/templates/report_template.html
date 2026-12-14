@@ -295,12 +295,13 @@
           <summary>{% if lang == 'ar' %}تفاصيل مصفوفة الهوية والصلاحيات{% else %}Identity and authorization matrix details{% endif %} · {{ authorization_cells|length }}</summary>
           <div class="table-responsive mt-2">
             <table class="table table-sm align-middle">
-              <thead><tr><th>Identity</th><th>Role</th><th>Operation</th><th>Expected</th><th>HTTP</th><th>Outcome</th></tr></thead>
+              <thead><tr><th>Identity</th><th>Role</th><th>Resource</th><th>Operation</th><th>Expected</th><th>HTTP</th><th>Outcome</th></tr></thead>
               <tbody>
               {% for cell in authorization_cells %}
                 <tr>
                   <td><code>{{ cell.get('identity_id','—') }}</code></td>
                   <td>{{ cell.get('role','—') }}</td>
+                  <td><code dir="ltr">{{ cell.get('url','—') }}</code></td>
                   <td><code>{{ cell.get('operation_id','—') }}</code></td>
                   <td>{{ cell.get('expected_access','—') }}</td>
                   <td>{{ cell.get('http_status','—') }}</td>
