@@ -82,7 +82,7 @@ class _ScopedFormList(list):
                 "url", "action", "page_url", "document_url", "method", "inputs",
                 "content_type", "body_content_type", "body_template",
                 "operation_id", "operation_type", "operation_tags", "read_only",
-                "source", "deprecated",
+                "source", "deprecated", "api_contract",
             }
         }
         url_key = next((key for key in ("url", "action", "page_url") if record.get(key)), None)
@@ -100,6 +100,155 @@ class _ScopedFormList(list):
                 else:
                     record[key] = normalized
 
+        def clean_contract_schema(schema, depth=0):
+            if depth > 5 or not isinstance(schema, dict):
+                return {}
+            output = {}
+            schema_type = schema.get("type")
+            allowed_types = {"object", "array", "string", "integer", "number", "boolean", "null"}
+            if isinstance(schema_type, str) and schema_type in allowed_types:
+                output["type"] = schema_type
+            elif isinstance(schema_type, list):
+                values = [value for value in schema_type[:6] if isinstance(value, str) and value in allowed_types]
+                if values:
+                    output["type"] = values
+            for key in (
+                "format", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+                "multipleOf", "minLength", "maxLength", "pattern", "minItems",
+                "maxItems", "uniqueItems", "minProperties", "maxProperties",
+                "nullable", "readOnly", "writeOnly", "additionalProperties",
+            ):
+                value = schema.get(key)
+                if value is None:
+                    continue
+                if key == "pattern":
+                    if isinstance(value, str) and len(value) <= 160:
+                        output[key] = value
+                elif key == "format":
+                    if isinstance(value, str):
+                        output[key] = re.sub(r"[^A-Za-z0-9_.-]", "", value)[:48]
+                elif key == "additionalProperties":
+                    if isinstance(value, bool):
+                        output[key] = value
+                    elif isinstance(value, dict):
+                        output[key] = clean_contract_schema(value, depth + 1)
+                elif isinstance(value, bool):
+                    output[key] = value
+                elif isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 10**12:
+                    output[key] = value
+            if isinstance(schema.get("enum_count"), int):
+                output["enum_count"] = max(0, min(100, schema["enum_count"]))
+            required = schema.get("required")
+            if isinstance(required, list):
+                output["required"] = [
+                    str(name)[:80] for name in required[:50]
+                    if isinstance(name, str) and name
+                    and not re.search(
+                        r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|csrf|xsrf|email|phone|address|ssn)",
+                        name,
+                    )
+                ]
+            properties = schema.get("properties")
+            if isinstance(properties, dict):
+                safe_properties = {}
+                for name, child in list(properties.items())[:50]:
+                    if (
+                        not isinstance(name, str) or not name
+                        or re.search(
+                            r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|csrf|xsrf|email|phone|address|ssn)",
+                            name,
+                        )
+                        or not isinstance(child, dict)
+                    ):
+                        continue
+                    safe_properties[name[:80]] = clean_contract_schema(child, depth + 1)
+                if safe_properties:
+                    output["properties"] = safe_properties
+            if isinstance(schema.get("items"), dict):
+                output["items"] = clean_contract_schema(schema["items"], depth + 1)
+            for key in ("oneOf", "anyOf", "allOf"):
+                branches = schema.get(key)
+                if isinstance(branches, list):
+                    output[key] = [
+                        clean_contract_schema(item, depth + 1)
+                        for item in branches[:8] if isinstance(item, dict)
+                    ]
+            return output
+
+        def clean_api_contract(contract):
+            if not isinstance(contract, dict) or contract.get("kind") != "openapi":
+                return None
+            output = {
+                "kind": "openapi",
+                "version": str(contract.get("version") or "unknown")[:24],
+                "method": str(contract.get("method") or "GET").upper()[:12],
+                "path_template": str(contract.get("path_template") or "")[:500],
+                "operation_id": str(contract.get("operation_id") or "")[:120],
+                "security_required": bool(contract.get("security_required")),
+                "read_only": bool(contract.get("read_only")),
+            }
+            document_url = self._context.normalize_discovery_url(contract.get("document_url"))
+            if document_url:
+                output["document_url"] = document_url
+            output["security_schemes"] = [
+                str(name)[:100] for name in (contract.get("security_schemes", []) or [])[:20]
+                if isinstance(name, str) and name
+                and not re.search(r"(?i)(password|token|secret|credential|email|phone)", name)
+            ]
+            output["security_types"] = [
+                str(value)[:40] for value in (contract.get("security_types", []) or [])[:10]
+                if isinstance(value, str) and value
+            ]
+            parameters = []
+            for item in (contract.get("parameters", []) or [])[:100]:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or "")[:80]
+                location = str(item.get("in") or "")[:16].casefold()
+                if not name or location not in {"query", "path", "header", "cookie", "body"} or re.search(
+                    r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|csrf|xsrf|email|phone|address|ssn)",
+                    name,
+                ):
+                    continue
+                parameters.append({
+                    "name": name,
+                    "in": location,
+                    "required": bool(item.get("required")),
+                    "schema": clean_contract_schema(item.get("schema", {})),
+                })
+            output["parameters"] = parameters
+            request_body = contract.get("request_body", {})
+            request_content = []
+            if isinstance(request_body, dict):
+                for media in (request_body.get("content", []) or [])[:12]:
+                    if not isinstance(media, dict):
+                        continue
+                    request_content.append({
+                        "content_type": str(media.get("content_type") or "")[:100],
+                        "schema": clean_contract_schema(media.get("schema", {})),
+                    })
+            output["request_body"] = {
+                "required": bool(request_body.get("required")) if isinstance(request_body, dict) else False,
+                "content": request_content,
+            }
+            responses = {}
+            raw_responses = contract.get("responses", {})
+            if isinstance(raw_responses, dict):
+                for status, response in list(raw_responses.items())[:20]:
+                    if not isinstance(response, dict):
+                        continue
+                    media_records = []
+                    for media in (response.get("content", []) or [])[:12]:
+                        if not isinstance(media, dict):
+                            continue
+                        media_records.append({
+                            "content_type": str(media.get("content_type") or "")[:100],
+                            "schema": clean_contract_schema(media.get("schema", {})),
+                        })
+                    responses[str(status)[:16]] = {"content": media_records}
+            output["responses"] = responses
+            return output
+
         safe_inputs = []
         raw_inputs = record.get("inputs", [])
         if isinstance(raw_inputs, list):
@@ -107,14 +256,44 @@ class _ScopedFormList(list):
                 if not isinstance(item, dict):
                     continue
                 # Values/defaults/placeholders may contain credentials or PII.
-                safe_inputs.append({
+                safe_item = {
                     key: str(item[key])[:160]
                     for key in (
                         "name", "type", "id", "class", "in", "autocomplete",
-                        "required", "format", "style", "explode", "deprecated", "allowReserved",
+                        "format", "style",
                     )
                     if item.get(key) is not None
-                })
+                }
+                for key in ("required", "deprecated", "allowReserved", "explode"):
+                    if isinstance(item.get(key), (bool, int)) and not isinstance(item.get(key), str):
+                        safe_item[key] = item[key]
+                    elif isinstance(item.get(key), str):
+                        safe_item[key] = item[key][:24]
+                raw_path = item.get("json_path")
+                if isinstance(raw_path, list) and 0 < len(raw_path) <= 16:
+                    path_parts = []
+                    for part in raw_path:
+                        if isinstance(part, bool) or not isinstance(part, (str, int)):
+                            path_parts = []
+                            break
+                        part_text = str(part)
+                        if (
+                            not part_text or len(part_text) > 100
+                            or re.search(
+                                r"(?i)(password|passwd|secret|token|authorization|credential|cookie|session|api[_-]?key|csrf|xsrf|email|phone|address|ssn)",
+                                part_text,
+                            )
+                        ):
+                            path_parts = []
+                            break
+                        path_parts.append(part)
+                    if path_parts:
+                        safe_item["json_path"] = path_parts
+                if isinstance(item.get("schema"), dict):
+                    safe_schema = clean_contract_schema(item.get("schema"))
+                    if safe_schema:
+                        safe_item["schema"] = safe_schema
+                safe_inputs.append(safe_item)
         record["inputs"] = safe_inputs
         if "source" in record:
             source = str(record.get("source") or "").strip().casefold()
@@ -183,6 +362,12 @@ class _ScopedFormList(list):
 
         if "body_template" in record:
             record["body_template"] = clean_template(record["body_template"])
+        if "api_contract" in record:
+            safe_contract = clean_api_contract(record.get("api_contract"))
+            if safe_contract:
+                record["api_contract"] = safe_contract
+            else:
+                record.pop("api_contract", None)
         return record
 
     def append(self, form):
