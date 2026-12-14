@@ -187,7 +187,7 @@
             {% if key == 'detection' %}{{ summary.get('scheduled',counts.get('scheduled',0)) }} scheduled · {{ summary.get('completed',counts.get('completed',0)) }} completed · {{ summary.get('failed',counts.get('failed',0)) }} failed · {{ summary.get('unstarted',counts.get('unstarted',0)) }} unstarted
             {% elif key == 'application_graph' %}{{ summary.get('nodes','—') }} nodes · {{ summary.get('edges','—') }} edges
             {% elif key == 'correlation' %}{{ summary.get('linked_to_application_assets','—') }} linked · {{ summary.get('unmapped_findings','—') }} unmapped
-            {% elif key == 'verification' %}{{ summary.get('evidence_supported','—') }} evidence-supported · {{ summary.get('manual_review_required','—') }} manual review
+            {% elif key == 'verification' %}{{ summary.get('verified',0) }} verified · {{ summary.get('candidate',0) }} candidate · {{ summary.get('rejected',0) }} rejected · {{ summary.get('inconclusive',0) }} inconclusive · {{ summary.get('not_tested',0) }} not tested · {{ summary.get('evidence_supported',0) }} evidence-supported · {{ summary.get('manual_review_required',0) }} manual review
             {% else %}{{ stage.get('started_at','—') }}{% endif %}
           </td></tr>
         {% endfor %}
@@ -248,7 +248,67 @@
         <tbody>{% for name,state in coverage.get('module_states',{})|dictsort %}<tr><td>{{ name }}</td><td>{{ state }}</td></tr>{% endfor %}</tbody>
       </table>
       {% endif %}
-      <p class="workflow-note">{% if lang == 'ar' %}مراجعة الدليل هنا محلية وغير نشطة؛ لم يتم تنفيذ إعادة اختبار للثغرات على الهدف.{% else %}Evidence review is offline and non-active; no vulnerability retest was sent to the target.{% endif %}</p>
+      {% set verification_summary = stages.get('verification', {}).get('summary', {}) %}
+      <p class="workflow-note">
+        {% if verification_summary.get('active_verification_performed') %}
+          {% if lang == 'ar' %}
+            نُفذت إعادة اختبارات نشطة محدودة وفق الاستراتيجيات والتفويض المسجلين في هذه الجلسة. عدد الطلبات المنفذة: {{ verification_summary.get('requests_sent', 0) }}؛ ولا يعني ذلك أن كل النتائج أعيد اختبارها. تُعرض حالات Verified وCandidate وRejected وInconclusive وNot Tested مستقلة عن سلامة الأدلة.
+          {% else %}
+            Bounded active retests were executed using the strategies and authorization recorded for this session. Requests sent: {{ verification_summary.get('requests_sent', 0) }}. This does not mean every finding was actively retested. Verified, Candidate, Rejected, Inconclusive, and Not Tested are distinct from evidence-integrity status.
+          {% endif %}
+        {% else %}
+          {% if lang == 'ar' %}
+            لم تنفذ هذه الجلسة إعادة اختبار نشطة للنتائج. حالة سلامة الأدلة مستقلة عن حالة إعادة الاختبار؛ والنتائج التي لا تملك استراتيجية تحقق مناسبة تبقى Candidate أو Not Tested ولا تُعرض كأنها Verified.
+          {% else %}
+            No active finding retest was executed in this session. Evidence integrity is separate from retest status; findings without an eligible verification strategy remain Candidate or Not Tested and are not presented as Verified.
+          {% endif %}
+        {% endif %}
+      </p>
+
+      {% set api_security = results.get('api_security_summary', {}) %}
+      {% if api_security %}
+        <h3 class="subsection-title">{% if lang == 'ar' %}محرك أمن واجهات API والعقود{% else %}API Contract Security Engine{% endif %}</h3>
+        <p class="workflow-note">
+          {% if lang == 'ar' %}
+            اختبارات العقد النشطة اقتصرت على عمليات GET التي اجتازت بوابات النطاق والسياسة. مراجعة Mass Assignment لا ترسل طلبات تغيير بيانات. اختبار BOLA/BOPLA لا يعمل إلا مع حسابين منفصلين ومورد اصطناعي وموافقة صريحة.
+          {% else %}
+            Active contract probes were limited to GET operations that passed scope and policy gates. Mass-assignment review sends no state-changing requests. BOLA/BOPLA checks require separate identities, synthetic resources, and explicit authorization.
+          {% endif %}
+        </p>
+        <div class="summary-grid">
+          <div class="summary-card"><div class="value">{{ api_security.get('operations_discovered',0) }}</div><div class="label">{% if lang == 'ar' %}عمليات API مكتشفة{% else %}API operations discovered{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('operations_tested',0) }}</div><div class="label">{% if lang == 'ar' %}عمليات اختُبرت{% else %}Operations tested{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('contract_mismatches',0) }}</div><div class="label">{% if lang == 'ar' %}اختلافات العقد{% else %}Contract mismatches{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('authentication_contract_candidates',0) }}</div><div class="label">{% if lang == 'ar' %}مرشحات المصادقة{% else %}Authentication candidates{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('mass_assignment_review_candidates',0) }}</div><div class="label">{% if lang == 'ar' %}حقول امتياز للمراجعة{% else %}Privileged fields to review{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('bola_verified',0) }}</div><div class="label">BOLA verified</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('bopla_verified',0) }}</div><div class="label">BOPLA verified</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('requests_sent',0) }}</div><div class="label">{% if lang == 'ar' %}طلبات API مرسلة{% else %}API requests sent{% endif %}</div></div>
+        </div>
+      {% endif %}
+
+      {% set protocol_security = results.get('protocol_security_summary', {}) %}
+      {% set websocket_capture = results.get('websocket_frame_capture_summary', {}) %}
+      {% if protocol_security or websocket_capture %}
+        <h3 class="subsection-title">{% if lang == 'ar' %}تقييم البروتوكولات وإطارات WebSocket{% else %}Protocol Security and WebSocket Frames{% endif %}</h3>
+        <p class="workflow-note">
+          {% if lang == 'ar' %}
+            اتصالات WebSocket وإطاراتها تُعرض كبيانات وصفية وبصمات فقط. استدعاءات JSON-RPC/XML-RPC النشطة تقتصر على methods محددة صراحةً كقراءة فقط؛ لم تُفعّل إعادة تشغيل إطارات WebSocket أو استدعاءات gRPC.
+          {% else %}
+            WebSocket connections and frames are represented by metadata and hashes only. Active JSON-RPC/XML-RPC calls are limited to explicitly allowlisted read-only methods; WebSocket replay and active gRPC calls were not enabled.
+          {% endif %}
+        </p>
+        <div class="summary-grid">
+          <div class="summary-card"><div class="value">{{ protocol_security.get('rpc_endpoints_observed',0) }}</div><div class="label">{% if lang == 'ar' %}نقاط RPC مرصودة{% else %}RPC endpoints observed{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('active_methods_tested',0) }}</div><div class="label">{% if lang == 'ar' %}methods اختُبرت{% else %}RPC methods tested{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('anonymous_success_candidates',0) }}</div><div class="label">{% if lang == 'ar' %}مرشحات صلاحيات مجهولة{% else %}Anonymous access candidates{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('grpc_active_methods_tested',0) }}</div><div class="label">{% if lang == 'ar' %}استدعاءات gRPC نشطة{% else %}Active gRPC calls{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ websocket_capture.get('frames_observed',protocol_security.get('websocket_frames_observed',0)) }}</div><div class="label">{% if lang == 'ar' %}إطارات WebSocket مرصودة{% else %}WebSocket frames observed{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ websocket_capture.get('frames_metadata_retained',0) }}</div><div class="label">{% if lang == 'ar' %}بيانات إطارات محتفظ بها{% else %}Frame metadata retained{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('requests_sent',0) }}</div><div class="label">{% if lang == 'ar' %}طلبات RPC مرسلة{% else %}RPC requests sent{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ 'Yes' if websocket_capture.get('payload_values_persisted') or protocol_security.get('websocket_payload_values_persisted') else 'No' }}</div><div class="label">{% if lang == 'ar' %}حفظ محتوى الإطارات{% else %}Frame payload values persisted{% endif %}</div></div>
+        </div>
+      {% endif %}
     </section>
     {% endif %}
 
