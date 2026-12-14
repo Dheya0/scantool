@@ -611,7 +611,9 @@ def test_protocol_router_reports_inventory_parsers_without_enabling_active_check
     assert routes["grpc"]["protocol_adapter"]["status"] == "inventory_parser_available"
     assert routes["grpc-web"]["protocol_adapter"]["status"] == "inventory_parser_available"
     assert routes["grpc"]["execution_policy"] == "metadata_parser_available_active_execution_disabled"
-    assert routes["grpc-web"]["protocol_adapter"]["protobuf_payloads_decoded"] is False
+    assert routes["grpc-web"]["protocol_adapter"]["protobuf_payloads_decoded"] is True
+    assert routes["grpc-web"]["protocol_adapter"]["protobuf_decode_level"] == "wire_metadata_only"
+    assert routes["grpc-web"]["protocol_adapter"]["protobuf_schema_resolved"] is False
     assert routing["active_modules_auto_enabled"] == []
     for protocol in ("json-rpc", "grpc", "grpc-web"):
         assert any(
