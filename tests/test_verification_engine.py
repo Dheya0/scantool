@@ -195,6 +195,61 @@ def test_missing_safe_plan_remains_candidate_not_false_verified():
     assert summary["candidate"] == 1
 
 
+def test_scanner_keeps_verification_plan_out_of_persisted_finding(monkeypatch):
+    import logging
+    import threading
+
+    import scanner.scanner_core as core
+    from scanner.scanner_core import EthicalSecurityScannerV7
+
+    monkeypatch.setattr(core, "redis_client", None)
+    scanner = object.__new__(EthicalSecurityScannerV7)
+    scanner.vulnerability_lock = threading.Lock()
+    scanner.results = {"vulnerabilities": [], "risk_score": 0}
+    scanner.logger = logging.getLogger("verification-plan-test")
+    scanner._module_states = {}
+
+    scanner.add_vulnerability(
+        name="Potential Boolean SQL Injection",
+        severity="Medium",
+        description="A read-only differential candidate.",
+        cwe="CWE-89",
+        remediation="Use parameterized queries.",
+        evidence={
+            "url": "https://app.example.test/search",
+            "method": "GET",
+            "parameter": "q",
+            "input_location": "query",
+            "payload_sent": "a-safe-probe",
+            "status_code": 200,
+        },
+        source_module="SQLInjectionModuleV5",
+        verification_plan=_plan(),
+    )
+
+    finding = scanner.results["vulnerabilities"][0]
+    assert scanner._verification_plans
+    assert "verification_plan" not in finding
+    assert "baseline_value" not in str(finding)
+    assert "session_token" not in str(finding)
+
+
+def test_out_of_scope_endpoint_is_not_tested_and_sends_no_request():
+    context = _FakeContext(
+        lambda _value, _call_number: "must-not-be-requested",
+        scope=False,
+    )
+    finding = _finding()
+    summary = ActiveVerificationEngine(
+        context, {finding["identity_key"]: [_plan()]}
+    ).run([finding])
+
+    assert finding["verification_status"] == "not_tested"
+    assert finding["verification"]["reason_code"] == "target_outside_approved_scope"
+    assert context.calls == []
+    assert summary["requests_sent"] == 0
+
+
 def test_attempt_records_store_hashes_and_references_not_probe_values():
     def respond(value, _call_number):
         return "No records" if value.endswith("x") else "Records: alpha"
