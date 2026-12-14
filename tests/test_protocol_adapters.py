@@ -124,7 +124,7 @@ def test_grpc_frame_inventory_records_only_counts_and_compression_metadata():
     adapter = GRPCAdapter()
     # field 1 (varint) = 150; field 2 (length-delimited) contains
     # a synthetic string that must never appear in retained metadata.
-    secret_a = bytes([0x08, 0x96, 0x01, 0x12, 0x14]) + b"private-user-marker"
+    secret_a = bytes([0x08, 0x96, 0x01, 0x12, 0x13]) + b"private-user-marker"
     secret_b = b"compressed-protobuf-frame"
     inventory = adapter.inspect(
         _grpc_frame(secret_a) + _grpc_frame(secret_b, compressed=True)
@@ -141,7 +141,7 @@ def test_grpc_frame_inventory_records_only_counts_and_compression_metadata():
     assert inventory["protobuf_messages"][0]["decode_status"] == "decoded"
     assert inventory["protobuf_messages"][0]["fields"] == [
         {"field_number": 1, "occurrences": 1, "wire_types": [0], "encoded_value_bytes": 2},
-        {"field_number": 2, "occurrences": 1, "wire_types": [2], "encoded_value_bytes": 20},
+        {"field_number": 2, "occurrences": 1, "wire_types": [2], "encoded_value_bytes": 19},
     ]
     assert inventory["protobuf_messages"][1]["decode_status"] == "compressed_frame_not_decoded"
     assert inventory["frame_payloads_persisted"] is False
