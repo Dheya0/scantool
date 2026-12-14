@@ -55,6 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'authorization_confirmed',
         'authorize_port_scan',
         'api_authorization_test_identities',
+        'api_authorization_matrix_fixtures',
         'api_authorization_matrix_authorized',
         'api_authorization_matrix_synthetic_records_confirmed',
         'grpc_descriptor_set_base64',
