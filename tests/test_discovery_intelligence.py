@@ -13,6 +13,7 @@ from scanner.discovery_intelligence import (
     record_javascript_analysis,
 )
 from scanner.modules.APIDiscoveryModule import APIDiscoveryModule
+from scanner.modules.UniversalCrawlerModule import UniversalCrawlerModule
 from scanner.site_intelligence import build_application_graph
 from scanner.scan_context import ScanContext
 
@@ -445,3 +446,106 @@ def test_scan_context_promotes_js_parameters_into_api_inventory_and_source_page_
     assert forms[0]["source"] == "javascript"
     assert all("value" not in item for item in forms[0]["inputs"])
     assert "private" not in repr(context.shared_data)
+
+
+
+class _StreamingCrawlerResponse:
+    def __init__(self, chunks, content_type="application/javascript", content_length=None):
+        self.chunks = list(chunks)
+        self.status_code = 200
+        self.headers = {"Content-Type": content_type}
+        if content_length is not None:
+            self.headers["Content-Length"] = str(content_length)
+        self.encoding = "utf-8"
+        self.closed = False
+        self.iterations = 0
+
+    def iter_content(self, chunk_size=65536):
+        self.chunk_size = chunk_size
+        for chunk in self.chunks:
+            self.iterations += 1
+            yield chunk
+
+    @property
+    def text(self):
+        raise AssertionError("Crawler must not materialize the full streamed response body")
+
+    def close(self):
+        self.closed = True
+
+
+def test_sync_crawler_response_reader_streams_within_limit_and_closes_response():
+    response = _StreamingCrawlerResponse([b"const a = ", b"'bounded';"])
+    body = UniversalCrawlerModule._read_bounded_sync_response(response, 64)
+
+    assert body == "const a = 'bounded';"
+    assert response.chunk_size == 65536
+    assert response.closed is True
+
+
+def test_sync_crawler_response_reader_stops_on_overflow_and_closes_response():
+    response = _StreamingCrawlerResponse(
+        [b"12345", b"67890", b"must-not-be-read"]
+    )
+    body = UniversalCrawlerModule._read_bounded_sync_response(response, 8)
+
+    assert body is None
+    assert response.iterations == 2
+    assert response.closed is True
+
+
+def test_sync_crawler_response_reader_rejects_oversized_content_length_before_streaming():
+    response = _StreamingCrawlerResponse([b"not-read"], content_length=100)
+
+    body = UniversalCrawlerModule._read_bounded_sync_response(response, 8)
+
+    assert body is None
+    assert response.iterations == 0
+    assert response.closed is True
+
+
+def test_sync_external_javascript_fallback_uses_streaming_reader():
+    source = "fetch('/api/catalog/items')"
+    response = _StreamingCrawlerResponse([source.encode("utf-8")])
+    crawler = object.__new__(UniversalCrawlerModule)
+    crawler.context = SimpleNamespace(target_url="https://app.example.test/")
+    crawler._is_valid_target = lambda _url: True
+    crawler._scope_filtered_url = lambda url, _base: url
+    crawler._fetch_sync = lambda _url: response
+    observed = []
+    crawler._analyse_javascript = (
+        lambda body, _script_url, _page_url: observed.append(body) or {"imports": []}
+    )
+
+    crawler._fetch_and_parse_js_sync(
+        "https://app.example.test/assets/app.js",
+        source_page="https://app.example.test/catalog",
+        depth=2,
+    )
+
+    assert observed == [source]
+    assert response.closed is True
+
+
+def test_sync_html_crawl_uses_streaming_reader_without_accessing_response_text():
+    response = _StreamingCrawlerResponse(
+        [b"<html><body>safe</body></html>"],
+        content_type="text/html; charset=utf-8",
+    )
+    crawler = object.__new__(UniversalCrawlerModule)
+    crawler.max_depth = 0
+    crawler.polite_delay = 0
+    crawler.urls_found = set()
+    crawler.scripts_parsed = set()
+    crawler._is_valid_target = lambda _url: True
+    crawler._fetch_sync = lambda _url: response
+    crawler._record_page_inventory = lambda _url: None
+    parsed = []
+    crawler._extract_from_content = (
+        lambda body, _url, _content_type: parsed.append(body) or (set(), set())
+    )
+
+    crawler._crawl_static_sync("https://app.example.test/")
+
+    assert parsed == ["<html><body>safe</body></html>"]
+    assert response.closed is True

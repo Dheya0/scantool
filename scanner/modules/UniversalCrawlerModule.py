@@ -1667,6 +1667,58 @@ class UniversalCrawlerModule(ScannerModule):
         self.logger.warning("Crawler redirect limit reached.")
         return None
 
+    @staticmethod
+    def _read_bounded_sync_response(response, max_bytes: int) -> Optional[str]:
+        """Read a streamed crawler response under a decoded-byte limit and close it."""
+        if response is None:
+            return None
+        try:
+            limit = int(max_bytes)
+            if limit <= 0:
+                return None
+            headers = getattr(response, "headers", {}) or {}
+            try:
+                declared_length = int(headers.get("Content-Length", 0) or 0)
+            except (TypeError, ValueError):
+                declared_length = 0
+            if declared_length > limit:
+                return None
+
+            iterator = getattr(response, "iter_content", None)
+            if callable(iterator):
+                body = bytearray()
+                for chunk in iterator(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                        chunk = str(chunk).encode("utf-8", "replace")
+                    if len(body) + len(chunk) > limit:
+                        return None
+                    body.extend(chunk)
+                encoding = str(getattr(response, "encoding", None) or "utf-8")
+                try:
+                    return bytes(body).decode(encoding, errors="replace")
+                except LookupError:
+                    return bytes(body).decode("utf-8", errors="replace")
+
+            # Compatibility for small test doubles and non-requests response adapters.
+            # Production requests.Response objects use the streaming branch above.
+            raw = getattr(response, "text", "") or ""
+            if not isinstance(raw, str):
+                raw = str(raw)
+            if len(raw.encode("utf-8", "replace")) > limit:
+                return None
+            return raw
+        except Exception:
+            return None
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
     def _fetch_and_parse_js_sync(
         self, script_url: str, source_page: str | None = None, depth: int = 0
     ):
@@ -1678,12 +1730,18 @@ class UniversalCrawlerModule(ScannerModule):
             return
         response = self._fetch_sync(safe_script)
         if not got_response(response):
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
             return
         content_type = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
         if not self._is_textual_content_type(content_type):
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
             return
-        source = str(getattr(response, "text", "") or "")
-        if len(source.encode("utf-8", "replace")) > MAX_CRAWLER_JS_BYTES:
+        source = self._read_bounded_sync_response(response, MAX_CRAWLER_JS_BYTES)
+        if source is None or not source:
             return
         page_url = source_page or self.context.target_url
         analysis = self._analyse_javascript(source, safe_script, page_url)
@@ -1713,22 +1771,41 @@ class UniversalCrawlerModule(ScannerModule):
                 time.sleep(self.polite_delay)
 
             response = self._fetch_sync(current_url)
-            if got_response(response) and getattr(response, "text", ""):
-                ct = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
-                body = str(response.text or "")
-                if self._is_textual_content_type(ct) and len(body.encode("utf-8", "replace")) <= MAX_CRAWLER_TEXT_BYTES:
-                    self._record_page_inventory(current_url)
-                    new_links, script_urls = self._extract_from_content(body, current_url, ct)
-                    self.urls_found.update(new_links)
-                    for script_url in sorted(script_urls)[:40]:
-                        if script_url not in self.scripts_parsed and len(self.scripts_parsed) < 40:
-                            self.scripts_parsed.add(script_url)
-                            self._fetch_and_parse_js_sync(script_url, source_page=current_url)
+            if not got_response(response):
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+                continue
 
-                    for link in new_links:
-                        if link not in seen:
-                            seen.add(link)
-                            q.append((link, depth + 1))
+            ct = str((getattr(response, "headers", {}) or {}).get("Content-Type", "")).lower()
+            if not self._is_textual_content_type(ct):
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+                continue
+
+            path = urlparse(current_url).path.lower()
+            is_javascript = (
+                "javascript" in ct
+                or path.endswith((".js", ".mjs", ".cjs"))
+            )
+            body_limit = MAX_CRAWLER_JS_BYTES if is_javascript else MAX_CRAWLER_TEXT_BYTES
+            body = self._read_bounded_sync_response(response, body_limit)
+            if body is None or not body:
+                continue
+
+            self._record_page_inventory(current_url)
+            new_links, script_urls = self._extract_from_content(body, current_url, ct)
+            self.urls_found.update(new_links)
+            for script_url in sorted(script_urls)[:40]:
+                if script_url not in self.scripts_parsed and len(self.scripts_parsed) < 40:
+                    self.scripts_parsed.add(script_url)
+                    self._fetch_and_parse_js_sync(script_url, source_page=current_url)
+
+            for link in new_links:
+                if link not in seen:
+                    seen.add(link)
+                    q.append((link, depth + 1))
 
             if len(seen) % 10 == 0:
                 self._save_state_to_context()
