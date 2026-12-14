@@ -380,6 +380,44 @@
                                                 <div class="form-text">يتطلب حساباً أساسياً وحساباً ثانياً. ضع URL دقيقاً لمورد GET اصطناعي، وقيمة owner_marker لا تظهر إلا للمالك. restricted_property_names اختيارية لاختبار BOPLA. لا تُستخدم سجلات إنتاجية.</div>
                                             </div>
                                         </div>
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3 h-100">
+                                                <h6 class="fw-bold text-white mb-2">مصفوفة الهوية والصلاحيات متعددة الأدوار</h6>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="api_authorization_matrix_authorized" name="api_authorization_matrix_authorized" value="1">
+                                                    <label class="form-check-label small" for="api_authorization_matrix_authorized">أفوّض المقارنة النشطة بين أدوار الاختبار المحددة</label>
+                                                </div>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="api_authorization_matrix_synthetic_records_confirmed" name="api_authorization_matrix_synthetic_records_confirmed" value="1">
+                                                    <label class="form-check-label small" for="api_authorization_matrix_synthetic_records_confirmed">أؤكد أن الحسابات والسجلات مخصصة للاختبار الاصطناعي</label>
+                                                </div>
+                                                <label class="form-label small" for="api_authorization_test_identities">هويات الاختبار والأدوار (JSON)</label>
+                                                <textarea class="form-control form-control-sm bg-black border-secondary font-monospace mb-2" id="api_authorization_test_identities" name="api_authorization_test_identities" rows="4" autocomplete="off" spellcheck="false" placeholder='[{"identity_id":"owner-admin","role":"admin","cookies":[{"name":"sid","value":"ADMIN_TEST_COOKIE"}]},{"identity_id":"basic-user","role":"user","cookies":[{"name":"sid","value":"USER_TEST_COOKIE"}]}]'></textarea>
+                                                <label class="form-label small" for="api_authorization_matrix_fixtures">سياسة الوصول للموارد الاصطناعية (JSON)</label>
+                                                <textarea class="form-control form-control-sm bg-black border-secondary font-monospace" id="api_authorization_matrix_fixtures" name="api_authorization_matrix_fixtures" rows="4" spellcheck="false" placeholder='[{"url":"https://target.example/api/catalog/test-001","operation_id":"getTestResource","resource_marker":"SYNTHETIC-RESOURCE-001","expected_access_by_role":{"admin":"allow","user":"deny"},"synthetic":true}]'></textarea>
+                                                <div class="form-text">من 2 إلى 8 هويات متميزة. كل fixture يحدد allow/deny لكل دور. تُحفظ بيانات الجلسات مشفرة في طابور العامل ولا تظهر في النتائج.</div>
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6">
+                                            <div class="card bg-dark border-secondary p-3 h-100">
+                                                <h6 class="fw-bold text-white mb-2">gRPC / Protobuf Descriptor Decoder</h6>
+                                                <label class="form-label small" for="grpc_descriptor_set_base64">FileDescriptorSet (Base64)</label>
+                                                <textarea class="form-control form-control-sm bg-black border-secondary font-monospace mb-2" id="grpc_descriptor_set_base64" name="grpc_descriptor_set_base64" rows="3" autocomplete="off" spellcheck="false" placeholder="Base64-encoded FileDescriptorSet from a trusted .proto build"></textarea>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="grpc_descriptor_set_trusted" name="grpc_descriptor_set_trusted" value="1">
+                                                    <label class="form-check-label small" for="grpc_descriptor_set_trusted">أؤكد أن Descriptor Set مصدره موثوق ومعروف</label>
+                                                </div>
+                                                <div class="form-check form-switch mb-2">
+                                                    <input class="form-check-input" type="checkbox" id="grpc_message_decode_authorized" name="grpc_message_decode_authorized" value="1">
+                                                    <label class="form-check-label small" for="grpc_message_decode_authorized">أفوّض فك metadata لرسائل gRPC المطابقة</label>
+                                                </div>
+                                                <div class="form-check form-switch">
+                                                    <input class="form-check-input" type="checkbox" id="grpc_synthetic_messages_confirmed" name="grpc_synthetic_messages_confirmed" value="1">
+                                                    <label class="form-check-label small" for="grpc_synthetic_messages_confirmed">أؤكد أن رسائل الاختبار اصطناعية ولا تحتوي بيانات إنتاجية</label>
+                                                </div>
+                                                <div class="form-text">يربط المسار /package.Service/Method بنوعي Request/Response من descriptor. يحفظ أسماء الحقول وأنواعها فقط؛ لا يحفظ القيم ولا يعيد تشغيل RPC.</div>
+                                            </div>
+                                        </div>
                                         <div class="col-12">
                                             <div class="row g-3">
                                                 <div class="col-md-6">
