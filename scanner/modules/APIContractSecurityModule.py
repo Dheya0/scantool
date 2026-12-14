@@ -235,6 +235,11 @@ class APIContractSecurityModule(ScannerModule):
         self._request_cap_reached = False
 
         for form, contract in operations:
+            # Contract-only BOPLA/Mass Assignment review is passive and applies
+            # to write operations too; it never submits or mutates a request.
+            summary["mass_assignment_review_candidates"] += (
+                self._review_mass_assignment_contract(form, contract)
+            )
             if self.context.remaining_scan_seconds <= 1 or self._requests >= self.MAX_REQUESTS:
                 summary["operations_skipped"] += 1
                 continue
@@ -243,9 +248,6 @@ class APIContractSecurityModule(ScannerModule):
                 summary["operations_skipped"] += 1
                 continue
             summary["operations_eligible"] += 1
-            summary["mass_assignment_review_candidates"] += self._review_mass_assignment_contract(
-                form, contract
-            )
             result = self._test_read_only_operation(form, contract)
             summary["operations_tested"] += 1
             summary["requests_sent"] += result["requests_sent"]
