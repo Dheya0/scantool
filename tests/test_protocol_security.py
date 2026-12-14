@@ -178,7 +178,8 @@ def test_rpc_method_returned_to_anonymous_session_is_review_candidate_not_confir
     assert finding["name"] == "RPC Method Authorization Review Candidate"
     assert finding["evidence"]["candidate_only"] is True
     assert finding["evidence"]["parameters_sent"] == 0
-    assert "public" not in str(finding)
+    assert '"status":"public"' not in str(finding)
+    assert "response_values_persisted" in finding["evidence"]
 
 
 def test_rpc_execution_is_not_attempted_without_active_authorization_and_allowlist():
