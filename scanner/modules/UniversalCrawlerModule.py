@@ -42,6 +42,7 @@ from ..discovery_intelligence import (
     discover_sitemaps,
     record_javascript_analysis,
 )
+from ..protocol_adapters import JSONRPCAdapter, XMLRPCAdapter
 
 # --- Module Constants ---
 TEXT_MIME_PREFIXES = (
@@ -67,6 +68,8 @@ JS_ENDPOINT_REGEXES = [
 MAX_CRAWLER_REDIRECTS = 8
 MAX_CRAWLER_TEXT_BYTES = 2 * 1024 * 1024
 MAX_CRAWLER_JS_BYTES = 1024 * 1024
+MAX_WEBSOCKET_FRAMES = 250
+MAX_WEBSOCKET_FRAME_BYTES = 32 * 1024
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_2_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15",
@@ -126,6 +129,8 @@ class UniversalCrawlerModule(ScannerModule):
         self.scripts_parsed: Set[str] = set()
         self._browser_inflight_requests: Dict[str, int] = {}
         self._browser_websocket_requests: Dict[str, int] = {}
+        self._websocket_frames_seen = 0
+        self._websocket_frame_observations = []
         self._browser_observation_sequence = 0
         self._browser_session_id = uuid.uuid4().hex
         self._browser_frame_pages: Dict[str, str] = {}
@@ -744,6 +749,20 @@ class UniversalCrawlerModule(ScannerModule):
                         is_graphql = self._is_graphql_browser_request(
                             request, request_content_type
                         )
+                        rpc_inventory = None
+                        raw_post_data = request.get("postData")
+                        if isinstance(raw_post_data, str) and len(raw_post_data.encode("utf-8", "replace")) <= MAX_WEBSOCKET_FRAME_BYTES:
+                            if "json" in request_content_type.lower() or raw_post_data.lstrip().startswith(("{", "[")):
+                                rpc_inventory = JSONRPCAdapter().inspect(raw_post_data)
+                            if rpc_inventory is None and (
+                                "xml" in request_content_type.lower()
+                                or raw_post_data.lstrip().startswith("<")
+                            ):
+                                rpc_inventory = XMLRPCAdapter().inspect(raw_post_data)
+                        is_rpc = bool(
+                            isinstance(rpc_inventory, dict)
+                            and rpc_inventory.get("message_kind") == "request"
+                        )
 
                         initiator = params.get("initiator") or {}
                         record = {
@@ -757,9 +776,11 @@ class UniversalCrawlerModule(ScannerModule):
                             "protocol": (
                                 "server_sent_events" if resource_type == "EventSource"
                                 else "graphql" if is_graphql
+                                else rpc_inventory["protocol"] if is_rpc
                                 else "http_api"
                             ),
                             "graphql_operation_present": bool(is_graphql),
+                            "rpc_message_metadata": rpc_inventory if is_rpc else None,
                             "eventsource_messages_seen": 0,
                             "initiator_type": str(initiator.get("type", ""))[:40],
                             "frame_id": str(params.get("frameId", ""))[:160],
@@ -813,6 +834,65 @@ class UniversalCrawlerModule(ScannerModule):
                         observations.append(ws_record)
                         if request_id:
                             self._browser_websocket_requests[request_id] = len(observations) - 1
+
+                    elif method in {"Network.webSocketFrameSent", "Network.webSocketFrameReceived"}:
+                        index = self._browser_websocket_requests.get(request_id)
+                        if index is not None and index < len(observations):
+                            frame = params.get("response") or {}
+                            try:
+                                opcode = int(frame.get("opcode", -1))
+                            except (TypeError, ValueError, OverflowError):
+                                opcode = -1
+                            payload_data = frame.get("payloadData", "")
+                            payload_text = payload_data if isinstance(payload_data, str) else ""
+                            payload_size = len(payload_text.encode("utf-8", "replace"))
+                            direction = "sent" if method.endswith("FrameSent") else "received"
+                            digest = hashlib.sha256(
+                                payload_text.encode("utf-8", "replace")
+                            ).hexdigest() if payload_text else hashlib.sha256(b"").hexdigest()
+                            message_metadata = None
+                            if opcode == 1 and payload_text and payload_size <= MAX_WEBSOCKET_FRAME_BYTES:
+                                message_metadata = JSONRPCAdapter().inspect(payload_text)
+                            self._websocket_frames_seen += 1
+                            frame_record = {
+                                "sequence_index": self._websocket_frames_seen,
+                                "timestamp": float(params.get("timestamp", 0.0) or 0.0),
+                                "direction": direction,
+                                "opcode": opcode if opcode in {0, 1, 2, 8, 9, 10} else -1,
+                                "payload_bytes": payload_size,
+                                "payload_sha256": digest,
+                                "payload_captured": False,
+                                "payload_values_persisted": False,
+                                "truncated_for_metadata": payload_size > MAX_WEBSOCKET_FRAME_BYTES,
+                                "message_metadata": message_metadata,
+                            }
+                            ws_record = observations[index]
+                            ws_record["websocket_frames_recorded"] = True
+                            ws_record["websocket_frames_sent"] = int(
+                                ws_record.get("websocket_frames_sent", 0) or 0
+                            ) + int(direction == "sent")
+                            ws_record["websocket_frames_received"] = int(
+                                ws_record.get("websocket_frames_received", 0) or 0
+                            ) + int(direction == "received")
+                            ws_record["websocket_frame_bytes"] = int(
+                                ws_record.get("websocket_frame_bytes", 0) or 0
+                            ) + payload_size
+                            ws_record["websocket_payloads_persisted"] = False
+                            if isinstance(message_metadata, dict) and message_metadata.get("protocol") == "json-rpc":
+                                ws_record["protocol"] = "json-rpc"
+                                prior_methods = ws_record.get("rpc_methods_observed", [])
+                                if not isinstance(prior_methods, list):
+                                    prior_methods = []
+                                for rpc_item in message_metadata.get("messages", []):
+                                    rpc_method = rpc_item.get("method") if isinstance(rpc_item, dict) else ""
+                                    if rpc_method and rpc_method not in prior_methods:
+                                        prior_methods.append(rpc_method)
+                                ws_record["rpc_methods_observed"] = prior_methods[:30]
+                            if len(self._websocket_frame_observations) < MAX_WEBSOCKET_FRAMES:
+                                self._websocket_frame_observations.append({
+                                    "websocket_observation_index": index,
+                                    **frame_record,
+                                })
 
                     elif method == "Network.webSocketHandshakeResponseReceived":
                         index = self._browser_websocket_requests.get(request_id)
@@ -888,6 +968,15 @@ class UniversalCrawlerModule(ScannerModule):
                 }
 
             self.context.set_shared_data("browser_network_observations", observations)
+            self.context.set_shared_data("websocket_frame_observations", self._websocket_frame_observations)
+            self.context.set_shared_data("websocket_frame_capture_summary", {
+                "frames_observed": self._websocket_frames_seen,
+                "frames_metadata_retained": len(self._websocket_frame_observations),
+                "maximum_frames_retained": MAX_WEBSOCKET_FRAMES,
+                "maximum_frame_bytes_for_protocol_inspection": MAX_WEBSOCKET_FRAME_BYTES,
+                "payload_values_persisted": False,
+                "frame_capture_complete": self._websocket_frames_seen <= MAX_WEBSOCKET_FRAMES,
+            })
             self.context.set_shared_data("browser_network_sequence", self._browser_observation_sequence)
             self.context.set_shared_data("browser_session_id", self._browser_session_id)
             self.context.set_shared_data("forms_found", self.forms_found)
