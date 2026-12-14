@@ -1,5 +1,6 @@
 """Tests for bounded API-contract checks and explicit synthetic BOLA fixtures."""
 
+import json
 from types import SimpleNamespace
 
 from scanner.modules.APIContractSecurityModule import (
