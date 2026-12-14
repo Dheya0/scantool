@@ -255,6 +255,28 @@ def _validate_json_schema(value, schema: object, path=(), depth=0) -> list[str]:
     return list(dict.fromkeys(errors))[:MAX_VIOLATIONS]
 
 
+def _json_property_paths(value: object, prefix=(), depth=0, output=None):
+    """Collect property paths only; never retain or return field values."""
+    output = output if output is not None else set()
+    if depth > 8 or len(output) >= 500:
+        return output
+    if isinstance(value, dict):
+        for name, child in list(value.items())[:100]:
+            if not isinstance(name, str) or not name or len(name) > 120:
+                continue
+            path = ".".join((*prefix, name))
+            output.add(path)
+            _json_property_paths(child, (*prefix, name), depth + 1, output)
+            if len(output) >= 500:
+                break
+    elif isinstance(value, list):
+        for index, child in enumerate(value[:50]):
+            _json_property_paths(child, (*prefix, str(index)), depth + 1, output)
+            if len(output) >= 500:
+                break
+    return output
+
+
 def _synthetic_value(schema: dict):
     """Generate inert synthetic input; never replay example/default values."""
     schema = schema if isinstance(schema, dict) else {}
@@ -332,6 +354,10 @@ class APIContractSecurityModule(ScannerModule):
             "bola_verified": 0,
             "bola_rejected": 0,
             "bola_not_tested": 0,
+            "bopla_fixtures_tested": 0,
+            "bopla_verified": 0,
+            "bopla_rejected": 0,
+            "bopla_not_tested": 0,
             "state_changing_requests_sent": False,
         }
         self._requests = 0
@@ -368,6 +394,10 @@ class APIContractSecurityModule(ScannerModule):
             "bola_verified": bola["verified"],
             "bola_rejected": bola["rejected"],
             "bola_not_tested": bola["not_tested"],
+            "bopla_fixtures_tested": bola["bopla_tested"],
+            "bopla_verified": bola["bopla_verified"],
+            "bopla_rejected": bola["bopla_rejected"],
+            "bopla_not_tested": bola["bopla_not_tested"],
         })
         summary["requests_sent"] += bola["requests_sent"]
         summary["requests_blocked"] += bola["requests_blocked"]
@@ -785,6 +815,10 @@ class APIContractSecurityModule(ScannerModule):
             "verified": 0,
             "rejected": 0,
             "not_tested": 0,
+            "bopla_tested": 0,
+            "bopla_verified": 0,
+            "bopla_rejected": 0,
+            "bopla_not_tested": 0,
             "requests_sent": 0,
             "requests_blocked": 0,
         }
@@ -816,6 +850,13 @@ class APIContractSecurityModule(ScannerModule):
                 owner = str(fixture.get("owner_account") or "").casefold()
                 marker = str(fixture.get("owner_marker") or "")
                 operation_id = str(fixture.get("operation_id") or "")
+                raw_restricted_properties = fixture.get("restricted_property_names", [])
+                restricted_properties = [
+                    str(item).strip()
+                    for item in (raw_restricted_properties if isinstance(raw_restricted_properties, list) else [])[:20]
+                    if isinstance(item, str)
+                    and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,79}", item.strip())
+                ]
                 if (
                     fixture.get("synthetic") is not True
                     or owner not in {"primary", "secondary"}
@@ -851,6 +892,66 @@ class APIContractSecurityModule(ScannerModule):
                 other_body = str(getattr(other_response, "text", "") or "")[:MAX_BODY_BYTES]
                 owner_ok = _is_success(owner_response.status_code) and marker in owner_body
                 other_ok = _is_success(other_response.status_code) and marker in other_body
+
+                if restricted_properties:
+                    try:
+                        owner_json = json.loads(owner_body)
+                        other_json = json.loads(other_body) if _is_success(other_response.status_code) else None
+                    except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
+                        owner_json = other_json = None
+                    owner_paths = _json_property_paths(owner_json) if owner_json is not None else set()
+                    other_paths = _json_property_paths(other_json) if other_json is not None else set()
+                    owner_visible = sorted({
+                        path for path in owner_paths
+                        if path.casefold() in {name.casefold() for name in restricted_properties}
+                        or path.split(".")[-1].casefold() in {name.casefold() for name in restricted_properties}
+                    })[:20]
+                    foreign_visible = sorted({
+                        path for path in other_paths
+                        if path.casefold() in {name.casefold() for name in restricted_properties}
+                        or path.split(".")[-1].casefold() in {name.casefold() for name in restricted_properties}
+                    })[:20]
+                    if owner_ok and owner_visible and _is_success(other_response.status_code):
+                        result["bopla_tested"] += 1
+                        if foreign_visible:
+                            result["bopla_verified"] += 1
+                            self.context.add_vulnerability(
+                                name="Broken Object Property Level Authorization (Synthetic Restricted Fields Exposed)",
+                                severity="High",
+                                description=(
+                                    "A property explicitly designated as owner-restricted in a synthetic API fixture "
+                                    "was present in the response received by a different configured test identity. "
+                                    "Only property names and response hashes are retained."
+                                ),
+                                cwe="CWE-213",
+                                remediation=(
+                                    "Enforce property-level authorization in response serializers and data-access "
+                                    "layers. Return only fields authorized for the authenticated principal."
+                                ),
+                                evidence={
+                                    "url": url,
+                                    "method": "GET",
+                                    "operation_id": operation_id,
+                                    "owner_account": owner,
+                                    "owner_status": int(owner_response.status_code),
+                                    "other_account_status": int(other_response.status_code),
+                                    "owner_restricted_property_paths": owner_visible,
+                                    "foreign_restricted_property_paths": foreign_visible,
+                                    "owner_body_sha256": _sha256(owner_body),
+                                    "other_body_sha256": _sha256(other_body),
+                                    "owner_marker_sha256": _sha256(marker),
+                                    "synthetic_fixture_confirmed": True,
+                                    "restricted_property_values_persisted": False,
+                                    "state_change_attempted": False,
+                                },
+                                confidence=0.95,
+                                source_module=self.__class__.__name__,
+                            )
+                        else:
+                            result["bopla_rejected"] += 1
+                    else:
+                        result["bopla_not_tested"] += 1
+
                 if owner_ok and other_ok:
                     result["verified"] += 1
                     self.context.add_vulnerability(
