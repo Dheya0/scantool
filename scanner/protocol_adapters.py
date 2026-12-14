@@ -678,19 +678,23 @@ def _descriptor_field_inventory(message, prefix="", depth=0, output=None):
             continue
         field_path = f"{prefix}.{safe_name}" if prefix else safe_name
         field_type = _PROTO_FIELD_TYPE_NAMES.get(int(field.type), "unknown")
+        repeated = getattr(field, "is_repeated", None)
+        if repeated is None:
+            repeated = getattr(field, "label", None) == getattr(field, "LABEL_REPEATED", 3)
+        repeated = bool(repeated)
         item = {
             "field_name": safe_name,
             "field_path": field_path[:240],
             "field_number": int(field.number),
             "field_type": field_type,
             "present": True,
-            "repeated": bool(field.label == field.LABEL_REPEATED),
+            "repeated": repeated,
         }
         if field.message_type is not None:
             item["message_type"] = str(field.message_type.full_name)[:180]
         output.append(item)
         if field.message_type is not None and depth < 5:
-            children = list(value)[:8] if field.label == field.LABEL_REPEATED else [value]
+            children = list(value)[:8] if repeated else [value]
             for child in children:
                 if hasattr(child, "ListFields"):
                     _, nested_sensitive = _descriptor_field_inventory(
@@ -726,13 +730,17 @@ def _decode_protobuf_with_descriptor(payload: bytes, descriptor_registry, method
     if not pool or not callable(getattr(factory, "GetMessageClass", None)) or not message_type_name:
         base["descriptor_decode_status"] = "message_descriptor_unavailable"
         return base
+    stage = "message_descriptor_lookup"
     try:
         descriptor = pool.FindMessageTypeByName(message_type_name)
+        stage = "dynamic_message_class"
         message_class = factory.GetMessageClass(descriptor)
         instance = message_class()
+        stage = "protobuf_message_parse"
         # ParseFromString raises DecodeError for truncated or malformed messages.
         # Its return value differs across supported protobuf runtime versions.
         instance.ParseFromString(payload)
+        stage = "descriptor_field_inventory"
         fields, sensitive_count = _descriptor_field_inventory(instance)
         return {
             "descriptor_decode_status": "decoded",
@@ -747,6 +755,7 @@ def _decode_protobuf_with_descriptor(payload: bytes, descriptor_registry, method
         }
     except Exception as exc:
         base["descriptor_decode_status"] = "message_parse_failed"
+        base["descriptor_decode_stage"] = stage
         base["descriptor_decode_error_type"] = type(exc).__name__[:80]
         return base
 
