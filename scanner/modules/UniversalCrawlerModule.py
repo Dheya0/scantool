@@ -943,7 +943,19 @@ class UniversalCrawlerModule(ScannerModule):
                         request = params.get("request") or {}
                         req_url = str(request.get("url", ""))
                         resource_type = str(params.get("type", ""))
-                        if resource_type not in {"XHR", "Fetch", "EventSource"} or not self._is_valid_target(req_url):
+                        request_headers = request.get("headers") or {}
+                        request_content_type = self._header_value(request_headers, "content-type")
+                        request_mime = request_content_type.casefold()
+                        descriptor_method_path = self._grpc_descriptor_method(req_url)
+                        grpc_web_request = "grpc-web" in request_mime
+                        grpc_request = (
+                            "application/grpc" in request_mime
+                            or bool(descriptor_method_path)
+                        )
+                        if (
+                            resource_type not in {"XHR", "Fetch", "EventSource"}
+                            and not grpc_web_request and not grpc_request
+                        ) or not self._is_valid_target(req_url):
                             continue
 
                         normalized_url = self._normalize_url(req_url, base_url)
@@ -968,12 +980,6 @@ class UniversalCrawlerModule(ScannerModule):
                             )
 
                         self._browser_observation_sequence += 1
-                        request_headers = request.get("headers") or {}
-                        request_content_type = ""
-                        for key, value in request_headers.items():
-                            if str(key).lower() == "content-type":
-                                request_content_type = str(value)[:120]
-                                break
                         is_graphql = self._is_graphql_browser_request(
                             request, request_content_type
                         )
@@ -991,6 +997,17 @@ class UniversalCrawlerModule(ScannerModule):
                             isinstance(rpc_inventory, dict)
                             and rpc_inventory.get("message_kind") == "request"
                         )
+                        grpc_method_path = (
+                            urlparse(safe_url).path.rstrip("/")
+                            if grpc_request or grpc_web_request else ""
+                        )
+                        grpc_descriptor_matched = bool(
+                            grpc_method_path
+                            and self._grpc_descriptor_method(safe_url)
+                        )
+                        grpc_protocol = (
+                            "grpc-web" if grpc_web_request else "grpc" if grpc_request else ""
+                        )
 
                         initiator = params.get("initiator") or {}
                         record = {
@@ -1003,11 +1020,30 @@ class UniversalCrawlerModule(ScannerModule):
                             "resource_type": resource_type,
                             "protocol": (
                                 "server_sent_events" if resource_type == "EventSource"
+                                else grpc_protocol if grpc_protocol
                                 else "graphql" if is_graphql
                                 else rpc_inventory["protocol"] if is_rpc
                                 else "http_api"
                             ),
                             "graphql_operation_present": bool(is_graphql),
+                            "grpc_method_path": grpc_method_path,
+                            "grpc_descriptor_matched": grpc_descriptor_matched,
+                            "grpc_service": (
+                                self._grpc_descriptor_registry.get("methods_by_path", {}).get(grpc_method_path, {}).get("service", "")
+                                if grpc_descriptor_matched else ""
+                            ),
+                            "grpc_method": (
+                                self._grpc_descriptor_registry.get("methods_by_path", {}).get(grpc_method_path, {}).get("method", "")
+                                if grpc_descriptor_matched else ""
+                            ),
+                            "grpc_input_type": (
+                                self._grpc_descriptor_registry.get("methods_by_path", {}).get(grpc_method_path, {}).get("input_type", "")
+                                if grpc_descriptor_matched else ""
+                            ),
+                            "grpc_output_type": (
+                                self._grpc_descriptor_registry.get("methods_by_path", {}).get(grpc_method_path, {}).get("output_type", "")
+                                if grpc_descriptor_matched else ""
+                            ),
                             "rpc_message_metadata": rpc_inventory if is_rpc else None,
                             "eventsource_messages_seen": 0,
                             "initiator_type": str(initiator.get("type", ""))[:40],
@@ -1028,6 +1064,15 @@ class UniversalCrawlerModule(ScannerModule):
                         self._store_browser_request_form(
                             safe_url, request.get("method"), request, source_page=source_page
                         )
+                        if grpc_request or grpc_web_request:
+                            self._grpc_payload_capture_summary["grpc_requests_observed"] = min(
+                                10000,
+                                int(self._grpc_payload_capture_summary.get("grpc_requests_observed", 0) or 0) + 1,
+                            )
+                            self.context.set_shared_data(
+                                "grpc_payload_capture_summary", self._grpc_payload_capture_summary
+                            )
+                            self._inspect_grpc_web_request_body(request, record)
 
                     elif method == "Network.webSocketCreated":
                         ws_url = self._sanitize_browser_websocket_url(
@@ -1167,15 +1212,22 @@ class UniversalCrawlerModule(ScannerModule):
                             response_mime = record["response_mime_type"].lower()
                             if "graphql" in response_mime:
                                 record["protocol"] = "graphql"
+                            elif "grpc-web" in response_mime:
+                                record["protocol"] = "grpc-web"
+                            elif "application/grpc" in response_mime:
+                                record["protocol"] = "grpc"
                             record["from_service_worker"] = bool(response.get("fromServiceWorker", False))
 
                     elif method == "Network.loadingFinished":
                         index = self._browser_inflight_requests.pop(request_id, None)
                         if index is not None and index < len(observations):
-                            observations[index]["loading_finished"] = True
-                            observations[index]["encoded_data_length"] = int(
+                            record = observations[index]
+                            record["loading_finished"] = True
+                            record["encoded_data_length"] = int(
                                 params.get("encodedDataLength", 0) or 0
                             )
+                            if record.get("protocol") in {"grpc", "grpc-web"}:
+                                self._capture_grpc_response_body(driver, request_id, record)
 
                     elif method == "Network.loadingFailed":
                         index = self._browser_inflight_requests.pop(request_id, None)
@@ -1204,6 +1256,8 @@ class UniversalCrawlerModule(ScannerModule):
 
             self.context.set_shared_data("browser_network_observations", observations)
             self.context.set_shared_data("websocket_frame_observations", self._websocket_frame_observations)
+            self.context.set_shared_data("grpc_message_observations", self._grpc_message_observations)
+            self.context.set_shared_data("grpc_payload_capture_summary", self._grpc_payload_capture_summary)
             self.context.set_shared_data("websocket_frame_capture_summary", {
                 "capture_status": (
                     "captured" if self._websocket_frames_seen <= MAX_WEBSOCKET_FRAMES
