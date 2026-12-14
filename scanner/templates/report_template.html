@@ -265,7 +265,8 @@
         {% endif %}
       </p>
 
-      {% set api_security = results.get('api_security_summary', {}) %}
+      {% set api_security = results.get('api_security_summary', results.context.get('api_security_summary', {})) %}
+      {% set authorization_cells = results.context.get('authorization_matrix_cells', []) %}
       {% if api_security %}
         <h3 class="subsection-title">{% if lang == 'ar' %}محرك أمن واجهات API والعقود{% else %}API Contract Security Engine{% endif %}</h3>
         <p class="workflow-note">
@@ -283,12 +284,41 @@
           <div class="summary-card"><div class="value">{{ api_security.get('mass_assignment_review_candidates',0) }}</div><div class="label">{% if lang == 'ar' %}حقول امتياز للمراجعة{% else %}Privileged fields to review{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ api_security.get('bola_verified',0) }}</div><div class="label">BOLA verified</div></div>
           <div class="summary-card"><div class="value">{{ api_security.get('bopla_verified',0) }}</div><div class="label">BOPLA verified</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('authorization_matrix_identities_configured',0) }}</div><div class="label">{% if lang == 'ar' %}هويات اختبار{% else %}Test identities{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('authorization_matrix_roles_configured',0) }}</div><div class="label">{% if lang == 'ar' %}أدوار{% else %}Roles{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('authorization_matrix_cells_tested',0) }}</div><div class="label">{% if lang == 'ar' %}خلايا المصفوفة المختبرة{% else %}Matrix cells tested{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ api_security.get('authorization_matrix_violations',0) }}</div><div class="label">{% if lang == 'ar' %}تجاوزات صلاحيات{% else %}Authorization violations{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ api_security.get('requests_sent',0) }}</div><div class="label">{% if lang == 'ar' %}طلبات API مرسلة{% else %}API requests sent{% endif %}</div></div>
         </div>
+        {% if authorization_cells %}
+        <details class="workflow-note">
+          <summary>{% if lang == 'ar' %}تفاصيل مصفوفة الهوية والصلاحيات{% else %}Identity and authorization matrix details{% endif %} · {{ authorization_cells|length }}</summary>
+          <div class="table-responsive mt-2">
+            <table class="table table-sm align-middle">
+              <thead><tr><th>Identity</th><th>Role</th><th>Operation</th><th>Expected</th><th>HTTP</th><th>Outcome</th></tr></thead>
+              <tbody>
+              {% for cell in authorization_cells %}
+                <tr>
+                  <td><code>{{ cell.get('identity_id','—') }}</code></td>
+                  <td>{{ cell.get('role','—') }}</td>
+                  <td><code>{{ cell.get('operation_id','—') }}</code></td>
+                  <td>{{ cell.get('expected_access','—') }}</td>
+                  <td>{{ cell.get('http_status','—') }}</td>
+                  <td>{{ cell.get('outcome','—') }}</td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <p>{% if lang == 'ar' %}تعرض المصفوفة الحالة والبيانات الوصفية فقط؛ لا تُحفظ قيم الكوكيز أو قيم الاستجابات.{% else %}Only status and metadata are shown; cookie and response values are not retained.{% endif %}</p>
+        </details>
+        {% endif %}
       {% endif %}
 
-      {% set protocol_security = results.get('protocol_security_summary', {}) %}
-      {% set websocket_capture = results.get('websocket_frame_capture_summary', {}) %}
+      {% set protocol_security = results.get('protocol_security_summary', results.context.get('protocol_security_summary', {})) %}
+      {% set websocket_capture = results.get('websocket_frame_capture_summary', results.context.get('websocket_frame_capture_summary', {})) %}
+      {% set grpc_messages = results.context.get('grpc_message_observations', []) %}
+      {% set grpc_capture = results.context.get('grpc_payload_capture_summary', {}) %}
       {% if protocol_security or websocket_capture %}
         <h3 class="subsection-title">{% if lang == 'ar' %}تقييم البروتوكولات وإطارات WebSocket{% else %}Protocol Security and WebSocket Frames{% endif %}</h3>
         <p class="workflow-note">
@@ -303,11 +333,42 @@
           <div class="summary-card"><div class="value">{{ protocol_security.get('active_methods_tested',0) }}</div><div class="label">{% if lang == 'ar' %}methods اختُبرت{% else %}RPC methods tested{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ protocol_security.get('anonymous_success_candidates',0) }}</div><div class="label">{% if lang == 'ar' %}مرشحات صلاحيات مجهولة{% else %}Anonymous access candidates{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ protocol_security.get('grpc_active_methods_tested',0) }}</div><div class="label">{% if lang == 'ar' %}استدعاءات gRPC نشطة{% else %}Active gRPC calls{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('grpc_descriptor_matched_endpoints',0) }}</div><div class="label">{% if lang == 'ar' %}طرق gRPC مطابقة{% else %}Descriptor-matched gRPC methods{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('grpc_messages_schema_resolved',0) }}</div><div class="label">{% if lang == 'ar' %}رسائل حُلّت مخططاتها{% else %}Schema-resolved messages{% endif %}</div></div>
+          <div class="summary-card"><div class="value">{{ protocol_security.get('grpc_response_bodies_read',0) }}</div><div class="label">{% if lang == 'ar' %}استجابات gRPC قُرئت{% else %}gRPC responses read{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ websocket_capture.get('frames_observed',protocol_security.get('websocket_frames_observed',0)) }}</div><div class="label">{% if lang == 'ar' %}إطارات WebSocket مرصودة{% else %}WebSocket frames observed{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ websocket_capture.get('frames_metadata_retained',0) }}</div><div class="label">{% if lang == 'ar' %}بيانات إطارات محتفظ بها{% else %}Frame metadata retained{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ protocol_security.get('requests_sent',0) }}</div><div class="label">{% if lang == 'ar' %}طلبات RPC مرسلة{% else %}RPC requests sent{% endif %}</div></div>
           <div class="summary-card"><div class="value">{{ 'Yes' if websocket_capture.get('payload_values_persisted') or protocol_security.get('websocket_payload_values_persisted') else 'No' }}</div><div class="label">{% if lang == 'ar' %}حفظ محتوى الإطارات{% else %}Frame payload values persisted{% endif %}</div></div>
         </div>
+        {% if grpc_messages %}
+        <details class="workflow-note mt-3">
+          <summary>{% if lang == 'ar' %}رسائل gRPC المحللة بواسطة Descriptor{% else %}Descriptor-decoded gRPC messages{% endif %} · {{ grpc_messages|length }}</summary>
+          <div class="table-responsive mt-2">
+            <table class="table table-sm align-middle">
+              <thead><tr><th>Endpoint</th><th>Method</th><th>Direction</th><th>Fields</th></tr></thead>
+              <tbody>
+              {% for observation in grpc_messages %}
+                {% for message in observation.get('protobuf_messages', []) %}
+                  <tr>
+                    <td><code>{{ observation.get('endpoint','—') }}</code></td>
+                    <td><code>{{ observation.get('method_path','—') }}</code></td>
+                    <td>{{ observation.get('direction','—') }}</td>
+                    <td>
+                      {% for field in message.get('protobuf_fields', []) %}
+                        <code>{{ field.get('field_path',field.get('field_name','')) }}</code>
+                        <small class="text-muted">{{ field.get('field_type','') }}</small>{% if not loop.last %} · {% endif %}
+                      {% else %}—{% endfor %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <p>{% if lang == 'ar' %}حالة ملف Descriptor: {{ grpc_capture.get('descriptor_status','not_configured') }}. لا تُحفظ قيم الحقول أو الأجسام الخام، ولا تُنفّذ استدعاءات gRPC نشطة.{% else %}Descriptor status: {{ grpc_capture.get('descriptor_status','not_configured') }}. Field values and raw bodies are not retained; active gRPC calls remain disabled.{% endif %}</p>
+        </details>
+        {% endif %}
       {% endif %}
     </section>
     {% endif %}
