@@ -265,14 +265,25 @@ class ActiveVerificationEngine:
             error_type = type(exc).__name__
 
         after_stats = getattr(scanner, "results", {}).get("scan_stats", {}) if scanner else {}
+        sent_delta = 0
+        blocked_delta = 0
         if isinstance(after_stats, dict) and scanner:
             after_sent = int(after_stats.get("requests_made", 0) or 0)
             after_blocked = int(after_stats.get("requests_blocked", 0) or 0)
-            self.requests_sent += max(0, after_sent - before_sent)
-            self.requests_blocked += max(0, after_blocked - before_blocked)
+            sent_delta = max(0, after_sent - before_sent)
+            blocked_delta = max(0, after_blocked - before_blocked)
+            self.requests_sent += sent_delta
+            self.requests_blocked += blocked_delta
         elif response is not None:
+            sent_delta = 1
             self.requests_sent += 1
 
+        request_status = (
+            "response_received" if response is not None
+            else "sent_no_response" if sent_delta
+            else "policy_blocked" if blocked_delta
+            else "not_sent"
+        )
         attempt = {
             "probe_kind": probe_kind,
             "request_reference": request_reference,
@@ -282,7 +293,7 @@ class ActiveVerificationEngine:
             "input_location": "query",
             "value_sha256": hashlib.sha256(value.encode("utf-8", "replace")).hexdigest(),
             "recorded_at": _timestamp(),
-            "request_status": "response_received" if response is not None else "no_response",
+            "request_status": request_status,
         }
         if error_type:
             attempt["error_type"] = error_type
@@ -392,20 +403,30 @@ class ActiveVerificationEngine:
             ("repeat_true", true_value),
             ("repeat_false", false_value),
         )
+        sent_before = self.requests_sent
         for probe_kind, value in sequence:
             profile, attempt = self._request(
                 finding, plan, probe_kind, value, params_with(value)
             )
             attempts.append(attempt)
             if profile is None:
+                was_sent = self.requests_sent > sent_before
+                request_status = attempt.get("request_status")
+                reason_code = (
+                    "verification_request_budget_exhausted"
+                    if request_status in {"budget_exhausted", "time_budget_exhausted"}
+                    else "verification_request_policy_blocked"
+                    if request_status == "policy_blocked"
+                    else "verification_request_unavailable"
+                )
                 return {
-                    "verification_status": "inconclusive" if self.requests_sent else "not_tested",
-                    "reason_code": (
-                        "verification_request_budget_exhausted"
-                        if attempt.get("request_status") == "budget_exhausted"
-                        else "verification_request_unavailable"
+                    "verification_status": "inconclusive" if was_sent else "not_tested",
+                    "reason_code": reason_code,
+                    "reason": (
+                        "The request was blocked by the active verification policy."
+                        if request_status == "policy_blocked"
+                        else "The bounded verification request did not produce a usable response."
                     ),
-                    "reason": "The bounded verification request did not produce a usable response.",
                     "probe_kind": pair_kind,
                     "attempts": attempts,
                 }
@@ -577,14 +598,17 @@ class ActiveVerificationEngine:
                 "verification_mode": mode,
                 "active_verification_performed": bool(
                     active_result and any(
-                        item.get("request_status") == "response_received"
+                        item.get("request_status") in {"response_received", "sent_no_response"}
                         for item in active_result.get("attempts", [])
                         if isinstance(item, dict)
                     )
                 ),
+                "original_request_reference": finding.get("request_reference"),
+                "original_request_locator": finding.get("request_locator") or "",
                 "reason_code": reason_code,
                 "reason": reason,
-                "verified_at": _timestamp() if status in {"verified", "rejected"} else None,
+                "verification_completed_at": _timestamp() if active_result else None,
+                "verified_at": _timestamp() if status == "verified" else None,
             }
             if active_result:
                 verification.update({
