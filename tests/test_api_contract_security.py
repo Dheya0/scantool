@@ -549,6 +549,117 @@ def test_bopla_fixture_without_shared_marker_is_reported_not_tested():
     )
 
 
+def test_multi_role_authorization_matrix_checks_each_identity_against_declared_synthetic_policy():
+    class MatrixContext(_Context):
+        def make_scoped_session_request(self, session, method, url, **kwargs):
+            identity = session.cookies.values.get("identity", "")
+            self.calls.append(("matrix:" + identity, method, url, kwargs))
+            if identity == "admin-cookie":
+                return _Response(200, json.dumps({
+                    "resource_marker": "SYNTHETIC-MATRIX-RESOURCE-001",
+                    "display_name": "Synthetic catalog record",
+                }))
+            if identity == "user-cookie":
+                return _Response(403, '{"error":"forbidden"}')
+            return _Response(200, json.dumps({
+                "resource_marker": "SYNTHETIC-MATRIX-RESOURCE-001",
+                "display_name": "Synthetic catalog record",
+            }))
+
+    identities = [
+        {"identity_id": "administrator", "role": "admin",
+         "cookies": [{"name": "identity", "value": "admin-cookie"}]},
+        {"identity_id": "standard-user", "role": "user",
+         "cookies": [{"name": "identity", "value": "user-cookie"}]},
+        {"identity_id": "guest-user", "role": "guest",
+         "cookies": [{"name": "identity", "value": "guest-cookie"}]},
+    ]
+    fixture = {
+        "url": "https://api.example.test/v1/catalog/synthetic-001",
+        "operation_id": "getCatalogItem",
+        "resource_marker": "SYNTHETIC-MATRIX-RESOURCE-001",
+        "expected_access_by_role": {
+            "admin": "allow",
+            "user": "deny",
+            "guest": "deny",
+        },
+        "synthetic": True,
+    }
+    options = {
+        "api_authorization_matrix_authorized": True,
+        "api_authorization_matrix_synthetic_records_confirmed": True,
+        "api_authorization_test_identities": identities,
+        "api_authorization_matrix_fixtures": [fixture],
+    }
+    context = MatrixContext(
+        [_form(url="https://api.example.test/v1/catalog/{itemId}", operation_id="getCatalogItem")],
+        options=options,
+    )
+
+    APIContractSecurityModule(context).run()
+
+    summary = context.shared["api_security_summary"]
+    assert summary["authorization_matrix_identities_configured"] == 3
+    assert summary["authorization_matrix_roles_configured"] == 3
+    assert summary["authorization_matrix_cells_tested"] == 3
+    assert summary["authorization_matrix_cells_passed"] == 2
+    assert summary["authorization_matrix_violations"] == 1
+    assert summary["authorization_matrix_unexpected_denials"] == 0
+    assert all(call[1] == "GET" for call in context.calls)
+    assert len(context.shared["authorization_matrix_cells"]) == 3
+    assert {
+        (cell["role"], cell["outcome"])
+        for cell in context.shared["authorization_matrix_cells"]
+    } == {
+        ("admin", "passed"),
+        ("user", "passed"),
+        ("guest", "verified_violation"),
+    }
+    finding = next(
+        item for item in context.findings
+        if item["name"] == "Multi-Role Authorization Policy Violation (Synthetic Resource)"
+    )
+    assert finding["evidence"]["role"] == "guest"
+    serialized = repr({
+        "findings": context.findings,
+        "shared": context.shared,
+    })
+    assert "admin-cookie" not in serialized
+    assert "user-cookie" not in serialized
+    assert "guest-cookie" not in serialized
+    assert "SYNTHETIC-MATRIX-RESOURCE-001" not in serialized
+
+
+def test_multi_role_authorization_matrix_is_not_run_without_both_explicit_consents():
+    fixture = {
+        "url": "https://api.example.test/v1/catalog/synthetic-001",
+        "operation_id": "getCatalogItem",
+        "resource_marker": "SYNTHETIC-MATRIX-RESOURCE-001",
+        "expected_access_by_role": {"admin": "allow", "user": "deny"},
+        "synthetic": True,
+    }
+    context = _Context(
+        [_form(url="https://api.example.test/v1/catalog/{itemId}", operation_id="getCatalogItem")],
+        options={
+            "api_authorization_test_identities": [
+                {"identity_id": "admin", "role": "admin", "cookies": [{"name": "sid", "value": "a"}]},
+                {"identity_id": "user", "role": "user", "cookies": [{"name": "sid", "value": "b"}]},
+            ],
+            "api_authorization_matrix_fixtures": [fixture],
+        },
+    )
+
+    APIContractSecurityModule(context).run()
+
+    assert context.calls == []
+    summary = context.shared["api_security_summary"]
+    assert summary["authorization_matrix_cells_tested"] == 0
+    assert summary["authorization_matrix_not_tested"] == 1
+    assert summary["authorization_matrix_not_tested_reasons"] == {
+        "explicit_multi_role_consent_distinct_identities_and_synthetic_fixtures_required": 1
+    }
+
+
 def test_contract_engine_never_uses_methods_other_than_get():
     context = _Context([_form(method="DELETE")])
     APIContractSecurityModule(context).run()
