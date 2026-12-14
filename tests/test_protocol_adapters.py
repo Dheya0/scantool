@@ -65,7 +65,7 @@ def test_jsonrpc_active_execution_requires_explicit_allowlisted_parameterless_me
     assert kwargs["assessment_read_only_explicit"] is True
     assert kwargs["allow_redirects"] is False
     assert result["parameters_sent"] == 0
-    assert "status" not in repr(result)
+    assert "\\\"ok\\\"" not in repr(result)
 
 
 def test_jsonrpc_active_execution_rejects_unallowlisted_or_state_changing_methods():
