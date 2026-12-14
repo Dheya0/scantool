@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from urllib.parse import urlsplit
 
@@ -96,32 +97,109 @@ def _type_matches(value, schema_type: str) -> bool:
     return True
 
 
+def _schema_value_sha256(value: object) -> str:
+    material = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+    ).encode("utf-8", "replace")
+    return hashlib.sha256(material).hexdigest()
+
+
+def _safe_schema_pattern(pattern: object, value: str) -> bool | None:
+    """Evaluate only short, conservative regex patterns to avoid ReDoS from remote specs."""
+    if not isinstance(pattern, str) or len(pattern) > 120 or len(value) > 512:
+        return None
+    if (
+        re.search(r"\\[1-9]", pattern)
+        or "(?" in pattern
+        or re.search(r"\([^)]*[+*][^)]*\)[+*{]", pattern)
+        or pattern.count("|") > 8
+        or re.search(r"\{\d{4,}(?:,\d*)?\}", pattern)
+    ):
+        return None
+    try:
+        return re.search(pattern, value) is not None
+    except re.error:
+        return None
+
+
 def _validate_json_schema(value, schema: object, path=(), depth=0) -> list[str]:
-    """Validate the bounded JSON Schema subset retained from the API contract."""
+    """Validate a bounded JSON Schema subset retained from the API contract."""
     if depth > MAX_SCHEMA_DEPTH or not isinstance(schema, dict):
         return []
     errors = []
     raw_type = schema.get("type")
     types = raw_type if isinstance(raw_type, list) else [raw_type]
     types = [item for item in types if isinstance(item, str)]
-    if types and value is not None and not any(_type_matches(value, item) for item in types):
+    if value is None:
+        if types and "null" not in types and schema.get("nullable") is not True:
+            errors.append("response_type_mismatch:" + ".".join(map(str, path))[:160])
+            return errors
+    elif types and not any(_type_matches(value, item) for item in types):
         errors.append("response_type_mismatch:" + ".".join(map(str, path))[:160])
-        return errors[:MAX_VIOLATIONS]
+        return errors
+
+    enum_hashes = schema.get("enum_value_sha256")
+    if isinstance(enum_hashes, list) and enum_hashes:
+        if _schema_value_sha256(value) not in enum_hashes:
+            errors.append("response_enum_violation:" + ".".join(map(str, path))[:160])
+
+    for composition in ("oneOf", "anyOf", "allOf"):
+        branches = schema.get(composition)
+        if not isinstance(branches, list) or not branches:
+            continue
+        branch_errors = [
+            _validate_json_schema(value, branch, path, depth + 1)
+            for branch in branches[:8] if isinstance(branch, dict)
+        ]
+        matches = sum(not item for item in branch_errors)
+        if composition == "oneOf" and matches != 1:
+            errors.append("response_one_of_violation:" + ".".join(map(str, path))[:160])
+        elif composition == "anyOf" and matches < 1:
+            errors.append("response_any_of_violation:" + ".".join(map(str, path))[:160])
+        elif composition == "allOf":
+            for item in branch_errors:
+                errors.extend(item)
+                if len(errors) >= MAX_VIOLATIONS:
+                    break
 
     if isinstance(value, dict):
+        minimum = schema.get("minProperties")
+        maximum = schema.get("maxProperties")
+        if isinstance(minimum, int) and len(value) < minimum:
+            errors.append("response_min_properties_violation:" + ".".join(map(str, path))[:160])
+        if isinstance(maximum, int) and len(value) > maximum:
+            errors.append("response_max_properties_violation:" + ".".join(map(str, path))[:160])
+        properties = schema.get("properties", {})
+        properties = properties if isinstance(properties, dict) else {}
         for required in schema.get("required", [])[:50] if isinstance(schema.get("required"), list) else []:
             if isinstance(required, str) and required not in value:
                 errors.append("response_required_property_missing:" + ".".join((*path, required))[:160])
-        properties = schema.get("properties", {})
-        if isinstance(properties, dict):
-            for name, child_schema in list(properties.items())[:50]:
-                if name not in value or not isinstance(child_schema, dict):
-                    continue
-                if child_schema.get("writeOnly") is True:
-                    errors.append("write_only_property_present_in_response:" + ".".join((*path, name))[:160])
-                errors.extend(_validate_json_schema(
-                    value[name], child_schema, (*path, name), depth + 1
-                ))
+        additional = schema.get("additionalProperties")
+        if additional is False:
+            for name in value:
+                if name not in properties:
+                    errors.append("response_additional_property_not_allowed:" + ".".join((*path, str(name)))[:160])
+                    if len(errors) >= MAX_VIOLATIONS:
+                        break
+        for name, child_schema in list(properties.items())[:50]:
+            if name not in value or not isinstance(child_schema, dict):
+                continue
+            if child_schema.get("writeOnly") is True:
+                errors.append("write_only_property_present_in_response:" + ".".join((*path, name))[:160])
+            errors.extend(_validate_json_schema(
+                value[name], child_schema, (*path, name), depth + 1
+            ))
+            if len(errors) >= MAX_VIOLATIONS:
+                break
+        if isinstance(additional, dict):
+            for name, child_value in value.items():
+                if name not in properties:
+                    errors.extend(_validate_json_schema(
+                        child_value, additional, (*path, str(name)), depth + 1
+                    ))
+                    if len(errors) >= MAX_VIOLATIONS:
+                        break
+
     elif isinstance(value, list):
         minimum = schema.get("minItems")
         maximum = schema.get("maxItems")
@@ -129,28 +207,52 @@ def _validate_json_schema(value, schema: object, path=(), depth=0) -> list[str]:
             errors.append("response_min_items_violation:" + ".".join(map(str, path))[:160])
         if isinstance(maximum, int) and len(value) > maximum:
             errors.append("response_max_items_violation:" + ".".join(map(str, path))[:160])
+        if schema.get("uniqueItems") is True:
+            fingerprints = [_schema_value_sha256(item) for item in value]
+            if len(fingerprints) != len(set(fingerprints)):
+                errors.append("response_unique_items_violation:" + ".".join(map(str, path))[:160])
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
             for index, item in enumerate(value[:50]):
                 errors.extend(_validate_json_schema(item, item_schema, (*path, index), depth + 1))
                 if len(errors) >= MAX_VIOLATIONS:
                     break
+
     elif isinstance(value, str):
         minimum = schema.get("minLength")
         maximum = schema.get("maxLength")
         if isinstance(minimum, int) and len(value) < minimum:
             errors.append("response_min_length_violation:" + ".".join(map(str, path))[:160])
         if isinstance(maximum, int) and len(value) > maximum:
-            errors.append("response_max_length_violation:" + ".".join(map(str, path))[:160]
-            )
+            errors.append("response_max_length_violation:" + ".".join(map(str, path))[:160])
+        pattern_match = _safe_schema_pattern(schema.get("pattern"), value)
+        if pattern_match is False:
+            errors.append("response_pattern_violation:" + ".".join(map(str, path))[:160])
+
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         minimum = schema.get("minimum")
         maximum = schema.get("maximum")
+        exclusive_minimum = schema.get("exclusiveMinimum")
+        exclusive_maximum = schema.get("exclusiveMaximum")
         if isinstance(minimum, (int, float)) and value < minimum:
             errors.append("response_minimum_violation:" + ".".join(map(str, path))[:160])
         if isinstance(maximum, (int, float)) and value > maximum:
             errors.append("response_maximum_violation:" + ".".join(map(str, path))[:160])
-    return errors[:MAX_VIOLATIONS]
+        if isinstance(exclusive_minimum, (int, float)) and value <= exclusive_minimum:
+            errors.append("response_exclusive_minimum_violation:" + ".".join(map(str, path))[:160])
+        elif exclusive_minimum is True and isinstance(minimum, (int, float)) and value <= minimum:
+            errors.append("response_exclusive_minimum_violation:" + ".".join(map(str, path))[:160])
+        if isinstance(exclusive_maximum, (int, float)) and value >= exclusive_maximum:
+            errors.append("response_exclusive_maximum_violation:" + ".".join(map(str, path))[:160])
+        elif exclusive_maximum is True and isinstance(maximum, (int, float)) and value >= maximum:
+            errors.append("response_exclusive_maximum_violation:" + ".".join(map(str, path))[:160])
+        multiple = schema.get("multipleOf")
+        if isinstance(multiple, (int, float)) and multiple > 0:
+            quotient = value / multiple
+            if not math.isclose(quotient, round(quotient), rel_tol=1e-9, abs_tol=1e-9):
+                errors.append("response_multiple_of_violation:" + ".".join(map(str, path))[:160])
+
+    return list(dict.fromkeys(errors))[:MAX_VIOLATIONS]
 
 
 def _synthetic_value(schema: dict):
