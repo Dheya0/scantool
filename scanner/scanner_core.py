@@ -262,6 +262,8 @@ class EthicalSecurityScannerV7:
         # إدارة النتائج
         self.results = self._initialize_results()
         self.vulnerability_lock = threading.Lock()
+        # Verification plans are short-lived worker memory; never serialize request values into reports.
+        self._verification_plans = {}
         initialize_pipeline(self.results)
         self._application_graph = None
         self.payloads = self.load_payloads()
@@ -3327,81 +3329,52 @@ class EthicalSecurityScannerV7:
         }
 
     def _verify_findings(self) -> dict:
-        """Validate finding/evidence integrity; never send a verification request."""
+        """Run registered safe retests, then preserve the independent evidence-integrity assessment."""
+        from .verification_engine import ActiveVerificationEngine
+
         findings = self.results.get("vulnerabilities", [])
         findings = findings if isinstance(findings, list) else []
-        counts = {
-            "evidence_supported": 0,
-            "manual_review_required": 0,
-            "invalid_record": 0,
-            "cross_engine_corroborated": 0,
-        }
-        for finding in findings:
-            if not isinstance(finding, dict):
-                counts["invalid_record"] += 1
-                continue
-            verification = verify_finding_evidence(finding)
-            finding["verification"] = verification
-            state = verification.get("verification_status", "invalid_record")
-            counts[state] = counts.get(state, 0) + 1
-            corroborated = verification.get("cross_engine_corroborated") is True
-            if corroborated:
-                counts["cross_engine_corroborated"] += 1
-            sources = finding.get("source_modules", [])
-            source_count = len(set(
-                str(item) for item in sources if isinstance(item, str) and item
-            )) if isinstance(sources, list) else 0
-            finding["multi_source_corroboration_status"] = (
-                "independent_multi_engine" if corroborated
-                else "unverified_multi_source_claim" if source_count >= 2
-                else "single_engine"
-            )
-            correlation = finding.get("correlation", {})
-            if isinstance(correlation, dict):
-                correlation["cross_engine_corroborated"] = corroborated
-                correlation["corroboration_status"] = finding[
-                    "multi_source_corroboration_status"
-                ]
+        verification_engine = ActiveVerificationEngine(
+            ScanContext(self),
+            getattr(self, "_verification_plans", {}),
+        )
+        summary = verification_engine.run(findings)
 
         pipeline = initialize_pipeline(self.results)
         claims = pipeline.setdefault("claims", {})
         claims["evidence_integrity_validation_performed"] = True
-        claims["active_verification_performed"] = False
+        claims["active_verification_performed"] = bool(
+            summary.get("active_verification_performed")
+        )
+        claims["active_verification_strategy_count"] = len(
+            summary.get("strategies_available", [])
+        )
 
         # Correlation is executed immediately before verification. Update its
         # summary only after the evidence gate has decided what is corroborated.
-        pipeline = self.results.get("pipeline", {})
-        stages = pipeline.get("stages", {}) if isinstance(pipeline, dict) else {}
+        stages = pipeline.get("stages", {})
         correlation_stage = stages.get("correlation", {}) if isinstance(stages, dict) else {}
-        correlation_summary = correlation_stage.get("summary", {}) if isinstance(correlation_stage, dict) else {}
+        correlation_summary = (
+            correlation_stage.get("summary", {})
+            if isinstance(correlation_stage, dict) else {}
+        )
         if isinstance(correlation_summary, dict):
             source_candidates = max(
                 0, int(correlation_summary.get("multi_engine_source_candidates", 0) or 0)
             )
-            correlation_summary["corroborated_by_multiple_engines"] = counts[
-                "cross_engine_corroborated"
-            ]
+            correlation_summary["corroborated_by_multiple_engines"] = summary.get(
+                "cross_engine_corroborated", 0
+            )
             correlation_summary["multi_source_without_independent_proof"] = max(
-                0, source_candidates - counts["cross_engine_corroborated"]
+                0, source_candidates - int(summary.get("cross_engine_corroborated", 0) or 0)
             )
 
-        return {
-            "findings_considered": sum(
-                1 for item in findings if isinstance(item, dict)
-            ),
-            **counts,
-            "multi_source_without_independent_proof": sum(
-                1 for item in findings
-                if isinstance(item, dict)
-                and item.get("multi_source_corroboration_status") == "unverified_multi_source_claim"
-            ),
-            "verification_mode": "offline_evidence_integrity",
-            "active_verification_performed": False,
-        }
+        return summary
 
     def add_vulnerability(
         self, name, severity, description, cwe, remediation, evidence,
         cve=None, confidence=None, source_module=None, source_stage=None,
+        verification_plan=None,
     ):
         """Publish one stable finding identity and merge independent engine observations.
 
@@ -3688,6 +3661,7 @@ class EthicalSecurityScannerV7:
                     else origin_stage
                 )
                 existing["last_observed_at"] = observed_at
+                self._remember_verification_plan(identity["identity_key"], verification_plan)
                 return
 
             detected_at = datetime.now(timezone.utc).isoformat()
@@ -3768,12 +3742,40 @@ class EthicalSecurityScannerV7:
                 }] if source_value else []),
             })
             self.results["risk_score"] += SEVERITY_SCORES[normalized_severity]
+            self._remember_verification_plan(identity["identity_key"], verification_plan)
 
             if redis_client:
                 try:
                     redis_client.hincrby(f"scan:{self.scan_id}", "vulnerabilities_found", 1)
                 except Exception:
                     self.logger.exception("Unable to update Redis finding counter.")
+
+    def _remember_verification_plan(self, identity_key: str, plan):
+        """Keep validated retest context in worker memory, never in report JSON."""
+        if not identity_key or not isinstance(plan, dict):
+            return
+        try:
+            from .verification_engine import normalize_verification_plan
+            normalized = normalize_verification_plan(plan)
+            if not normalized:
+                return
+            registry = getattr(self, "_verification_plans", None)
+            if not isinstance(registry, dict):
+                registry = {}
+                self._verification_plans = registry
+            entries = registry.setdefault(identity_key, [])
+            if isinstance(entries, dict):
+                entries = [entries]
+            fingerprint = json.dumps(normalized, sort_keys=True, ensure_ascii=False)
+            if not any(
+                isinstance(item, dict)
+                and json.dumps(item, sort_keys=True, ensure_ascii=False) == fingerprint
+                for item in entries
+            ):
+                entries.append(normalized)
+            registry[identity_key] = entries[:3]
+        except Exception:
+            self.logger.exception("Unable to register a safe finding verification plan.")
 
     @staticmethod
     def _coerce_confidence(confidence, name: str = "") -> float:
