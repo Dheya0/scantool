@@ -21,6 +21,7 @@ class _Cookies:
 class _Session:
     def __init__(self):
         self.cookies = _Cookies()
+        self.headers = {}
         self.closed = False
 
     def close(self):
@@ -628,6 +629,59 @@ def test_multi_role_authorization_matrix_checks_each_identity_against_declared_s
     assert "user-cookie" not in serialized
     assert "guest-cookie" not in serialized
     assert "SYNTHETIC-MATRIX-RESOURCE-001" not in serialized
+
+
+def test_multi_role_matrix_executes_bearer_and_anonymous_identities():
+    class HeaderIdentityContext(_Context):
+        def make_scoped_session_request(self, session, method, url, **kwargs):
+            authorization = session.headers.get("Authorization", "")
+            self.calls.append(("matrix:" + ("bearer" if authorization else "anonymous"), method, url, kwargs))
+            if authorization == "Bearer SYNTHETIC-ADMIN-TOKEN":
+                return _Response(200, '{"resource_marker":"SYNTHETIC-MATRIX-RESOURCE-002"}')
+            return _Response(403, '{"error":"forbidden"}')
+
+    options = {
+        "api_authorization_matrix_authorized": True,
+        "api_authorization_matrix_synthetic_records_confirmed": True,
+        "api_authorization_test_identities": [
+            {
+                "identity_id": "api-administrator",
+                "role": "admin",
+                "headers": {"Authorization": "Bearer SYNTHETIC-ADMIN-TOKEN"},
+            },
+            {
+                "identity_id": "anonymous-client",
+                "role": "anonymous",
+                "anonymous": True,
+            },
+        ],
+        "api_authorization_matrix_fixtures": [{
+            "url": "https://api.example.test/v1/catalog/synthetic-002",
+            "operation_id": "getCatalogItem",
+            "resource_marker": "SYNTHETIC-MATRIX-RESOURCE-002",
+            "expected_access_by_role": {"admin": "allow", "anonymous": "deny"},
+            "synthetic": True,
+        }],
+    }
+    context = HeaderIdentityContext(
+        [_form(url="https://api.example.test/v1/catalog/{itemId}", operation_id="getCatalogItem")],
+        options=options,
+    )
+
+    APIContractSecurityModule(context).run()
+
+    summary = context.shared["api_security_summary"]
+    assert summary["authorization_matrix_identities_configured"] == 2
+    assert summary["authorization_matrix_roles_configured"] == 2
+    assert summary["authorization_matrix_cells_tested"] == 2
+    assert summary["authorization_matrix_cells_passed"] == 2
+    assert summary["authorization_matrix_violations"] == 0
+    assert {
+        call[0] for call in context.calls if call[0].startswith("matrix:")
+    } == {"matrix:bearer", "matrix:anonymous"}
+    assert all(call[1] == "GET" for call in context.calls)
+    assert "SYNTHETIC-ADMIN-TOKEN" not in repr(context.shared)
+    assert "SYNTHETIC-ADMIN-TOKEN" not in repr(context.findings)
 
 
 def test_multi_role_matrix_does_not_treat_http_200_without_owner_marker_as_a_denial_proof():
