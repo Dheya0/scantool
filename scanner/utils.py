@@ -473,6 +473,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
         )
         owner_account = str(fixture.get("owner_account") or "").casefold()
         marker = str(fixture.get("owner_marker") or "")
+        resource_marker = str(fixture.get("resource_marker") or "").strip()
         operation_id = str(fixture.get("operation_id") or "").strip()
         raw_restricted_properties = fixture.get("restricted_property_names", [])
         if not isinstance(raw_restricted_properties, list):
@@ -494,6 +495,7 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             or owner_account not in {"primary", "secondary"}
             or fixture.get("synthetic") is not True
             or not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", marker)
+            or (resource_marker and not re.fullmatch(r"[A-Za-z0-9_.-]{8,128}", resource_marker))
             or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", operation_id)
         ):
             raise ValueError(
@@ -505,6 +507,9 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             "method": "GET",
             "owner_account": owner_account,
             "owner_marker": marker,
+            # Optional for BOLA-only fixtures; required by the engine to verify
+            # BOPLA against the same synthetic record across both identities.
+            "resource_marker": resource_marker,
             "operation_id": operation_id,
             "restricted_property_names": restricted_properties,
             "synthetic": True,
