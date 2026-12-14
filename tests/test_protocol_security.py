@@ -399,6 +399,7 @@ def test_captured_grpc_response_is_decoded_with_trusted_descriptor_and_reported_
     assert grpc_request["grpc_descriptor_matched"] is True
     assert len(driver.commands) == 1
     assert len(messages) == 1
+    assert messages[0]["protobuf_messages"][0].get("descriptor_decode_status") == "decoded", messages[0]["protobuf_messages"][0]
     assert messages[0]["protobuf_schema_resolved"] is True, messages[0]
     assert messages[0]["direction"] == "response"
     fields = messages[0]["protobuf_messages"][0]["protobuf_fields"]
