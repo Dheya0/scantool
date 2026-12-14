@@ -210,10 +210,11 @@ def _run_one(app, target_url: str, label: str) -> dict:
 
         verification = observed.get("verification") or {}
         if (
-            verification.get("verification_status") != "evidence_supported"
+            verification.get("verification_status") != "candidate"
+            or verification.get("evidence_integrity_status") != "evidence_supported"
             or verification.get("active_verification_performed") is not False
         ):
-            raise AssertionError(f"{label}: evidence-integrity status is unexpected: {verification}")
+            raise AssertionError(f"{label}: candidate/evidence-integrity status is unexpected: {verification}")
 
         summary = {
             "lab": label,
@@ -234,6 +235,8 @@ def _run_one(app, target_url: str, label: str) -> dict:
             "observation_source_module": observed.get("source_module"),
             "correlation": correlation.get("status"),
             "verification": verification.get("verification_status"),
+            "evidence_integrity": verification.get("evidence_integrity_status"),
+            "active_verification_performed": verification.get("active_verification_performed"),
         }
         print(json.dumps(summary, ensure_ascii=False, sort_keys=True))
         return summary
