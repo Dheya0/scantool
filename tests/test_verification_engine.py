@@ -250,6 +250,32 @@ def test_out_of_scope_endpoint_is_not_tested_and_sends_no_request():
     assert summary["requests_sent"] == 0
 
 
+def test_findings_beyond_bounded_verification_window_are_explicitly_not_tested():
+    context = _FakeContext(
+        lambda _value, _call_number: "must-not-be-requested"
+    )
+    findings = [_finding(f"finding-{index}") for index in range(41)]
+    summary = ActiveVerificationEngine(context, {}).run(findings)
+
+    assert all(
+        finding.get("verification_status") in {
+            "candidate", "verified", "rejected", "inconclusive", "not_tested"
+        }
+        for finding in findings
+    )
+    assert sum(
+        finding["verification_status"] == "not_tested"
+        for finding in findings
+    ) == 1
+    assert findings[-1]["verification"]["reason_code"] == (
+        "verification_finding_limit_reached"
+    )
+    assert summary["findings_considered"] == 41
+    assert summary["candidate"] == 40
+    assert summary["not_tested"] == 1
+    assert context.calls == []
+
+
 def test_identical_endpoint_parameter_plans_reuse_one_active_retest():
     context = _FakeContext(
         lambda value, _call_number: (
