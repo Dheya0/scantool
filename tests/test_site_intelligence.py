@@ -722,7 +722,7 @@ def test_graph_maps_graphql_types_and_fields_from_sanitized_schema_inventory():
 def test_graph_maps_json_rpc_xml_rpc_and_grpc_metadata_without_message_values():
     context = _scan_context()
     context["protocol_message_inventory"] = {
-        "observation_count": 2,
+        "observation_count": 3,
         "observations": [
             {
                 "protocol": "json-rpc",
@@ -749,6 +749,26 @@ def test_graph_maps_json_rpc_xml_rpc_and_grpc_metadata_without_message_values():
                 "message_kind": "success_response",
                 "parameter_types": ["string", "int"],
             },
+            {
+                "protocol": "grpc",
+                "endpoint_path": "/testing.Catalog/Get",
+                "direction": "response",
+                "http_method": "POST",
+                "http_status": 200,
+                "transport": "grpc_http2",
+                "frame_count": 1,
+                "data_frame_count": 1,
+                "descriptor_method_path": "/testing.Catalog/Get",
+                "schema_resolved": True,
+                "messages": [{
+                    "method": "/testing.Catalog/Get",
+                    "message_kind": "protobuf_message",
+                    "direction": "response",
+                    "parameter_names": ["result_name", "profile.display_name"],
+                    "parameter_types": ["string"],
+                }],
+                "message_values_persisted": False,
+            },
         ],
         "raw_messages_persisted": False,
         "message_values_persisted": False,
@@ -764,14 +784,15 @@ def test_graph_maps_json_rpc_xml_rpc_and_grpc_metadata_without_message_values():
     fields = [node for node in graph["nodes"] if node["type"] == "rpc_field"]
     types = [node for node in graph["nodes"] if node["type"] == "rpc_type"]
 
-    assert {node["attributes"]["protocol"] for node in endpoints} == {"json-rpc", "grpc-web"}
+    assert {node["attributes"]["protocol"] for node in endpoints} == {"json-rpc", "grpc-web", "grpc"}
     assert "orders.lookup" in {node["label"] for node in methods}
+    assert "/testing.Catalog/Get" in {node["label"] for node in methods}
     assert "orderId" in {node["label"] for node in fields}
     assert "profile.displayName" in {node["label"] for node in fields}
     assert {node["label"] for node in types} == {"string", "int"}
     assert "access_token" not in json.dumps(graph, ensure_ascii=False)
-    assert graph["summary"]["rpc_endpoints"] == 2
-    assert graph["summary"]["rpc_methods"] == 2
+    assert graph["summary"]["rpc_endpoints"] == 3
+    assert graph["summary"]["rpc_methods"] == 3
 
 
 def test_graph_does_not_persist_non_default_ports_outside_declared_scope():
