@@ -71,6 +71,8 @@ def make_crawler(shared=None):
     crawler._browser_frame_pages = {}
     crawler._browser_frame_loaders = {}
     crawler._browser_websocket_requests = {}
+    crawler._websocket_frames_seen = 0
+    crawler._websocket_frame_observations = []
     crawler.assets_found = set()
     crawler._browser_inflight_requests = {}
     crawler._browser_observation_sequence = 0
@@ -386,7 +388,7 @@ def test_scan_context_transient_replay_store_delegates_to_scanner_engine():
 
 
 
-def test_captures_websocket_handshake_metadata_without_recording_frames():
+def test_captures_websocket_frame_metadata_without_retaining_payload_values():
     crawler = make_crawler()
     driver = FakeBrowserDriver([
         {
@@ -408,7 +410,11 @@ def test_captures_websocket_handshake_metadata_without_recording_frames():
             "method": "Network.webSocketFrameReceived",
             "params": {
                 "requestId": "ws-1",
-                "response": {"payloadData": "private websocket message"},
+                "timestamp": 2.0,
+                "response": {
+                    "opcode": 1,
+                    "payloadData": "private websocket message",
+                },
             },
         },
         {
@@ -421,13 +427,24 @@ def test_captures_websocket_handshake_metadata_without_recording_frames():
 
     observations = crawler.context.shared["browser_network_observations"]
     websocket = next(item for item in observations if item["resource_type"] == "WebSocket")
+    frames = crawler.context.shared["websocket_frame_observations"]
+    summary = crawler.context.shared["websocket_frame_capture_summary"]
     assert websocket["method"] == "WEBSOCKET"
     assert websocket["response_status"] == 101
     assert websocket["handshake_observed"] is True
     assert websocket["closed"] is True
-    assert websocket["websocket_frames_recorded"] is False
-    assert "very-secret" not in repr(observations)
-    assert "private websocket message" not in repr(observations)
+    assert websocket["websocket_frames_recorded"] is True
+    assert websocket["websocket_frames_received"] == 1
+    assert len(frames) == 1
+    assert frames[0]["direction"] == "received"
+    assert frames[0]["opcode"] == 1
+    assert frames[0]["payload_bytes"] == len("private websocket message")
+    assert frames[0]["payload_sha256"]
+    assert frames[0]["payload_captured"] is False
+    assert summary["frames_observed"] == 1
+    assert summary["payload_values_persisted"] is False
+    assert "very-secret" not in repr({"observations": observations, "frames": frames})
+    assert "private websocket message" not in repr({"observations": observations, "frames": frames})
 
 
 def test_ignores_out_of_scope_websocket_handshakes():
