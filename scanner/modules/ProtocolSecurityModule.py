@@ -1,9 +1,9 @@
-"""Policy-gated JSON-RPC/XML-RPC read-only method review.
+"""Policy-gated RPC authorization review and passive descriptor-aware gRPC inventory.
 
-Only parameterless methods that were passively observed and explicitly allowlisted
-by the operator can be invoked. Each call is sent through ScanContext's normal
-scope, critical-route, redirect, and request-budget gates. WebSocket and gRPC
-message contents are inventoried; they are not actively replayed by this module.
+Only parameterless JSON-RPC/XML-RPC methods that were passively observed and explicitly
+allowlisted can be invoked. gRPC messages are decoded only from passively captured,
+in-scope browser traffic using an operator-trusted FileDescriptorSet; no gRPC method
+invocation or payload replay is performed.
 """
 from __future__ import annotations
 
@@ -52,6 +52,12 @@ class ProtocolSecurityModule(ScannerModule):
         ws_frames = self.context.snapshot_shared_data(
             "websocket_frame_observations", []
         ) or []
+        grpc_messages = self.context.snapshot_shared_data("grpc_message_observations", []) or []
+        grpc_messages = [item for item in grpc_messages if isinstance(item, dict)] if isinstance(grpc_messages, list) else []
+        grpc_capture = self.context.get_shared_data("grpc_payload_capture_summary", {}) or {}
+        grpc_capture = grpc_capture if isinstance(grpc_capture, dict) else {}
+        grpc_registry = self.context.get_shared_data("grpc_descriptor_registry_summary", {}) or {}
+        grpc_registry = grpc_registry if isinstance(grpc_registry, dict) else {}
         options = getattr(self.context, "options", {}) or {}
         allowlist = options.get("protocol_read_only_methods", [])
         allowlist = [
@@ -120,6 +126,25 @@ class ProtocolSecurityModule(ScannerModule):
             "requests_blocked": 0,
             "websocket_frames_observed": len(ws_frames) if isinstance(ws_frames, list) else 0,
             "websocket_payload_values_persisted": False,
+            "grpc_endpoints_observed": sum(
+                1 for item in observations
+                if isinstance(item, dict) and item.get("protocol") in {"grpc", "grpc-web"}
+            ) if isinstance(observations, list) else 0,
+            "grpc_descriptor_registry_status": str(grpc_registry.get("descriptor_status") or grpc_registry.get("status") or "not_configured")[:40],
+            "grpc_descriptor_methods_loaded": max(0, int(grpc_registry.get("descriptor_methods_loaded", grpc_registry.get("methods_loaded", 0)) or 0)),
+            "grpc_descriptor_matched_endpoints": len({
+                str(item.get("grpc_method_path") or "")
+                for item in observations
+                if isinstance(item, dict) and item.get("grpc_descriptor_matched") and item.get("grpc_method_path")
+            }) if isinstance(observations, list) else 0,
+            "grpc_messages_observed": len(grpc_messages),
+            "grpc_messages_inspected": max(0, int(grpc_capture.get("grpc_messages_inspected", len(grpc_messages)) or 0)),
+            "grpc_messages_schema_resolved": max(0, int(grpc_capture.get("grpc_messages_schema_resolved", 0) or 0)),
+            "grpc_response_bodies_read": max(0, int(grpc_capture.get("grpc_response_bodies_read", 0) or 0)),
+            "grpc_capture_authorized": bool(grpc_capture.get("capture_authorized", False)),
+            "grpc_decoder_skip_reasons": dict(grpc_capture.get("skip_reasons", {})) if isinstance(grpc_capture.get("skip_reasons", {}), dict) else {},
+            "grpc_field_values_persisted": False,
+            "grpc_raw_message_values_persisted": False,
             "grpc_active_methods_tested": 0,
             "state_changing_requests_sent": False,
         }
