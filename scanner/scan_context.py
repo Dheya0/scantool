@@ -529,6 +529,30 @@ class ScanContext:
     def make_request(self, *args, **kwargs) -> Optional[requests.Response]:
         return self._scanner.make_request(*args, **kwargs)
 
+    def is_request_permitted(
+        self,
+        method: str,
+        url: str,
+        request_kwargs: Optional[dict] = None,
+        *,
+        passive_discovery: bool = False,
+        assessment_read_only: bool = False,
+        assessment_probe_kind: str | None = None,
+        assessment_oast_host: str | None = None,
+        assessment_read_only_explicit: bool = False,
+    ) -> bool:
+        """Apply the scanner's central request policy before a non-Requests transport sends traffic."""
+        return self._scanner._safe_request_permitted(
+            method,
+            url,
+            dict(request_kwargs or {}),
+            assessment_read_only=assessment_read_only,
+            assessment_probe_kind=assessment_probe_kind,
+            assessment_oast_host=assessment_oast_host,
+            assessment_read_only_explicit=assessment_read_only_explicit,
+            passive_discovery=passive_discovery,
+        )
+
     @property
     def browser_replay_forms(self) -> list:
         return self._scanner.get_browser_replay_forms()
