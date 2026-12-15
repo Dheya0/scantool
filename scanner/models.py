@@ -116,6 +116,53 @@ class Vulnerability(db.Model):
     scan_id: Mapped[str] = mapped_column(String(36), ForeignKey('scan.id'), nullable=False)
     scan: Mapped["Scan"] = relationship('Scan', back_populates='vulnerabilities')
 
+    # [RBVM — دورة حياة النتيجة] الحالات المسموحة والانتقالات القانونية.
+    # أي تغيير حالة خارج هذه الخريطة يرفض على مستوى المسارات (UI وAPI)
+    # قبل الوصول إلى قاعدة البيانات — الواجهة لا تملك سوى هذه القائمة.
+    STATUS_NEW = "New"
+    STATUS_CONFIRMED = "Confirmed"
+    STATUS_FALSE_POSITIVE = "False Positive"
+    STATUS_ACCEPTED_RISK = "Accepted Risk"
+    STATUS_FIXED = "Fixed"
+
+    ALLOWED_STATUSES = frozenset({
+        STATUS_NEW,
+        STATUS_CONFIRMED,
+        STATUS_FALSE_POSITIVE,
+        STATUS_ACCEPTED_RISK,
+        STATUS_FIXED,
+    })
+
+    # من كل حالة: إلى أين يمكن الانتقال. "New" نقطة البداية فقط.
+    ALLOWED_TRANSITIONS = {
+        STATUS_NEW: frozenset({
+            STATUS_CONFIRMED, STATUS_FALSE_POSITIVE, STATUS_ACCEPTED_RISK,
+        }),
+        STATUS_CONFIRMED: frozenset({
+            STATUS_FIXED, STATUS_FALSE_POSITIVE, STATUS_ACCEPTED_RISK,
+        }),
+        STATUS_FALSE_POSITIVE: frozenset({STATUS_CONFIRMED}),
+        STATUS_ACCEPTED_RISK: frozenset({
+            STATUS_FIXED, STATUS_CONFIRMED, STATUS_FALSE_POSITIVE,
+        }),
+        STATUS_FIXED: frozenset({
+            STATUS_CONFIRMED, STATUS_FALSE_POSITIVE,
+        }),
+    }
+
+    @classmethod
+    def can_transition(cls, current_status: str, new_status: str) -> bool:
+        """التحقق من قانونية انتقال حالة واحدة دون تغيير أي شيء في القاعدة.
+
+        صارمة عمداً: الانتقال إلى الحالة الحالية نفسها ليس انتقالاً — يُرفض
+        كي لا تُخفي عمليات لا شيء أخطاء عملاء دورة الحياة (no-op masking).
+        """
+        if new_status not in cls.ALLOWED_STATUSES:
+            return False
+        if new_status == current_status:
+            return False
+        return new_status in cls.ALLOWED_TRANSITIONS.get(current_status, frozenset())
+
     def __repr__(self):
         return f"<Vulnerability id={self.id} name='{self.name}' status='{self.status}'>"
 

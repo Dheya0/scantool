@@ -123,3 +123,14 @@ class ContactForm(FlaskForm):
     subject = StringField('الموضوع', validators=[DataRequired(), Length(max=120)])
     message = TextAreaField('الرسالة', validators=[DataRequired(), Length(min=10, max=1000)])
     submit = SubmitField('إرسال الرسالة')
+
+# ========================= Findings Lifecycle (RBVM) =========================
+
+class FindingStatusForm(FlaskForm):
+    """تغيير حالة نتيجة واحدة وفق انتقالات دورة الحياة القانونية.
+
+    الخيارات تُبنى ديناميكياً في العرض (المسارات) لأن الانتقالات المسموحة
+    تعتمد على الحالة الحالية للنتيجة — وليست قائمة ثابتة.
+    """
+    status = StringField('الحالة الجديدة', validators=[DataRequired(), Length(max=30)])
+    submit = SubmitField('تحديث الحالة')
