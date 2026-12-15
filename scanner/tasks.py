@@ -513,6 +513,39 @@ def run_scan_job(scan_id: str):
         logger.exception("Scan worker failed for %s", scan_id)
         _set_scan_error(app, scan_id, f"{type(exc).__name__}: {exc}")
         _update_critical_route_audit(app, scan_id, options, "error")
+
+        # [Dead-letter 2026-12] فشل قبل بدء أي تنفيذ على الهدف: تُحفظ الحمولة
+        # المشفرة إن وُجدت ويُسجَّل القيد في قائمة المراجعة كقابل لإعادة
+        # الإدراج (لم يصدر أي طلب للهدف بعد، فلا خطر إعادة تشغيل). الفشل بعد
+        # البدء يبقى على السلوك القديم: حذف الحمولة وحفظ التقرير الجزئي.
+        if not scan_started:
+            try:
+                from . import dead_letter as dead_letter_module
+
+                redis_for_letter = connection or scanner.redis_client
+                payload_exists = False
+                if redis_for_letter is not None:
+                    payload_exists = bool(
+                        redis_for_letter.get(payload_key(scan_id))
+                    )
+                if payload_exists:
+                    preserve_encrypted_payload = True
+                    redis_for_letter.expire(
+                        payload_key(scan_id),
+                        dead_letter_module.retention_seconds(),
+                    )
+                dead_letter_module.record_dead_letter(
+                    redis_for_letter,
+                    scan_id,
+                    "worker_execution_error",
+                    f"{type(exc).__name__}: {exc}",
+                    row_status="queued",
+                    payload_preserved=payload_exists,
+                )
+            except Exception:
+                logger.exception(
+                    "Dead-letter recording failed for pre-start failure of %s", scan_id
+                )
         raise
 
     finally:

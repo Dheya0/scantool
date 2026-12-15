@@ -301,6 +301,8 @@ def reconcile_scan_state(scan) -> bool:
     if scan is None or scan.status not in {"queued", "running"}:
         return False
 
+    from . import dead_letter
+
     try:
         queue = get_scan_queue()
         job = queue.fetch_job(scan.id)
@@ -423,6 +425,10 @@ def reconcile_scan_state(scan) -> bool:
         # A finished RQ job without a trustworthy terminal result/report is
         # genuinely inconsistent; continue to the fail-closed recovery path.
 
+    # [Dead-letter 2026-12] الحالة قبل الفشل تحدد قابلية إعادة الإدراج:
+    # فحص لم يبدأ تنفيذه قط (صف queued ولا نبض عامل) يمكن إعادة إدراجه بأمان
+    # بحمولته المشفرة المُحتفظ بها؛ أما ما بدأ تنفيذه فتُحذف حمولته كالسابق.
+    row_status_at_failure = scan.status
     scan.status = "error"
     recovery_reason_code = (
         "worker_heartbeat_expired"
@@ -506,9 +512,34 @@ def reconcile_scan_state(scan) -> bool:
             f"[RECOVERY] {recovery_reason}"
         )
         connection.ltrim(f"scan_log:{scan.id}", -200, -1)
-        # The worker is no longer active and no retry is scheduled; remove the
-        # encrypted credentials/options rather than retaining an orphan payload.
-        connection.delete(payload_key(scan.id))
+        # [Dead-letter 2026-12] الفحص الذي بدأ تنفيذه: تُحذف الحمولة المشفرة
+        # كالسابق (إعادة تشغيلها قد تكرر عمليات على الهدف)، ويُسجَّل في قائمة
+        # المراجعة كغير قابل لإعادة الإدراج. الفحص الذي لم يبدأ قط: تُحفظ
+        # حمولته المشفرة ضمن مدة الاحتفاظ ليتمكن المشغّل من إعادة إدراجه
+        # صراحةً عبر أداة dead-letter.
+        never_started = (
+            row_status_at_failure == "queued"
+            and not dead_letter.scan_ever_started(connection, scan.id)
+        )
+        if never_started:
+            connection.expire(
+                payload_key(scan.id), dead_letter.retention_seconds()
+            )
+            payload_preserved = bool(
+                connection.get(payload_key(scan.id))
+            )
+        else:
+            connection.delete(payload_key(scan.id))
+            payload_preserved = False
+        dead_letter.record_dead_letter(
+            connection,
+            scan.id,
+            recovery_reason_code,
+            recovery_reason,
+            row_status=row_status_at_failure,
+            target_url=getattr(scan, "target_url", "") or "",
+            payload_preserved=payload_preserved,
+        )
     except Exception:
         pass
     return True

@@ -316,6 +316,11 @@ def _register_app_components(app: Flask):
             db.create_all()
             click.echo('Database tables created/verified.')
 
+        # [Dead-letter 2026-12] أوامر المشغّل: flask --app run.py dead-letter
+        # list|inspect|requeue|discard — مراجعة فشل المهام الدائم وإعادتها صراحةً.
+        from . import dead_letter as dead_letter_module
+        dead_letter_module.register_cli(app)
+
         # Set up the user loader for Flask-Login
         @login_manager.user_loader
         def load_user(user_id):
@@ -384,6 +389,7 @@ def _recover_orphaned_scans(app: Flask):
 
     try:
         from .queueing import get_scan_queue, payload_key, rq_status_value
+        from . import dead_letter
 
         queue = get_scan_queue()
         with app.app_context():
@@ -394,6 +400,9 @@ def _recover_orphaned_scans(app: Flask):
             ).all()
             recovered = 0
             recovered_ids = []
+            # [Dead-letter 2026-12] قرار لكل فحص: هل بدأ تنفيذه فعلاً؟
+            # (row_status قبل التعديل + وجود نبض عامل في حالة الفحص).
+            started_scans = set()
             candidate_count = len(candidates)
             recovery_stats["candidate_count"] = candidate_count
             active_statuses = {"queued", "started", "deferred", "scheduled"}
@@ -416,6 +425,7 @@ def _recover_orphaned_scans(app: Flask):
 
                 # No RQ job, a failed/stopped job, or a finished job whose scan
                 # row was never finalized means the row is stale.
+                row_status_at_failure = scan.status
                 scan.status = "error"
                 recovery_reason = "No active durable worker job was found at startup."
                 try:
@@ -448,12 +458,40 @@ def _recover_orphaned_scans(app: Flask):
                 redis_client.ltrim(f"scan_log:{scan.id}", -200, -1)
                 recovered += 1
                 recovered_ids.append(scan.id)
+                if (
+                    row_status_at_failure != "queued"
+                    or dead_letter.scan_ever_started(redis_client, scan.id)
+                ):
+                    started_scans.add(scan.id)
 
             if recovered:
                 db.session.commit()
                 # Remove encrypted credentials for jobs that no longer have an
                 # active durable worker. Result snapshots remain in PostgreSQL.
-                redis_client.delete(*(payload_key(scan_id) for scan_id in recovered_ids))
+                # [Dead-letter 2026-12] ما بدأ تنفيذه تُحذف حمولته (منع إعادة
+                # التشغيل)؛ وما لم يبدأ قط تُحفظ حمولته المشفرة لمدة الاحتفاظ
+                # ليتمكن المشغّل من إعادة إدراجه صراحةً عبر أداة dead-letter.
+                for scan_id in recovered_ids:
+                    if scan_id in started_scans:
+                        redis_client.delete(payload_key(scan_id))
+                        payload_preserved = False
+                    else:
+                        redis_client.expire(
+                            payload_key(scan_id), dead_letter.retention_seconds()
+                        )
+                        payload_preserved = bool(
+                            redis_client.get(payload_key(scan_id))
+                        )
+                    dead_letter.record_dead_letter(
+                        redis_client,
+                        scan_id,
+                        "worker_job_missing_or_terminal",
+                        "No active durable worker job was found at startup.",
+                        row_status=(
+                            "running" if scan_id in started_scans else "queued"
+                        ),
+                        payload_preserved=payload_preserved,
+                    )
                 app.logger.warning("Startup recovery marked %s orphaned scan(s) as error.", recovered)
             recovery_stats.update({
                 "status": "partial" if recovery_stats["inspection_errors"] else "completed",
