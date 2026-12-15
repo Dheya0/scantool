@@ -28,13 +28,20 @@ class InformationDisclosureModule(ScannerModule):
         self.sensitive_keywords = ['debug', 'fixme', 'todo', 'password', 'pwd', 'key', 'secret', 'admin', 'ldap',
                                    'api_key', 'token']
 
+        # لاحقات ملفات الأصول التي يلتقطها تعبير البريد خطأً (logo@2x.png ونحوها)
+        self.ASSET_FILE_SUFFIXES = (
+            '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico',
+            '.css', '.js', '.woff', '.woff2', '.ttf', '.otf', '.eot', '.mjs',
+        )
+        self.PLACEHOLDER_EMAIL_DOMAINS = ('example.com', 'example.org', 'example.net', 'test.com')
+
         # [ميزة جديدة] تعبيرات نمطية دقيقة لمفاتيح API الشائعة
         self.api_keys_regexes = {
             'AWS Access Key': re.compile(r'(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}'),
             'Google API Key': re.compile(r'AIza[0-9A-Za-z\-_]{35}'),
             'Stripe Standard API Key': re.compile(r'sk_live_[0-9a-zA-Z]{24}'),
             'GitHub Personal Access Token': re.compile(r'ghp_[0-9a-zA-Z]{36}'),
-            'RSA Private Key': re.compile(r'-----BEGIN RSA PRIVATE KEY-----'),
+            'Private Key Block': re.compile(r'-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----'),
             'Generic Secret/Token': re.compile(
                 r'(?i)(secret|token|api_key|password)["\'\s]*[:=]["\'\s]*([a-zA-Z0-9\-_]{16,})["\']')
         }
@@ -78,8 +85,12 @@ class InformationDisclosureModule(ScannerModule):
         new_emails = []
         with self._data_lock:
             for email in found_emails:
+                lowered = email.lower()
+                # تجاهل أسماء ملفات الأصول الشائعة (مثل logo@2x.png) — ليست بريداً أبداً
+                if any(lowered.endswith(suffix) for suffix in self.ASSET_FILE_SUFFIXES): continue
                 # تجاهل إيميلات الأمثلة الوهمية
-                if 'example.com' in email.lower() or 'test.com' in email.lower(): continue
+                if any(domain in lowered for domain in self.PLACEHOLDER_EMAIL_DOMAINS): continue
+                if lowered.endswith('.invalid'): continue
                 if email not in self.reported_emails:
                     self.reported_emails.add(email)
                     new_emails.append(email)
