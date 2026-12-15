@@ -85,10 +85,16 @@ class CachePoisoningModule(ScannerModule):
     # ----------------------------------------------------------------- مساعدات
 
     def _is_cacheable(self, response) -> bool:
-        """هل الاستجابة تبدو قابلة للتخزين في طبقة تخزين مؤقت؟"""
+        """هل الاستجابة قابلة للتخزين في ذاكرة مشتركة (CDN/بروكسي)؟"""
         headers = response.headers or {}
         cc = str(headers.get('Cache-Control', '')).lower()
-        if 'no-store' in cc or 'no-cache' in cc and 'max-age=0' in cc:
+        if 'no-store' in cc:
+            return False
+        if 'private' in cc:
+            # RFC 9111 §5.2.2.7: ذاكرة مشتركة لا يجوز لها تخزين هذه الاستجابة،
+            # فاعتبارها قابلة للتخزين يفبرك وصولاً للتسميم/الخداع غير موجود.
+            return False
+        if 'no-cache' in cc and 'max-age=0' in cc:
             return False
         if 'public' in cc or 'max-age' in cc:
             return True
@@ -145,7 +151,8 @@ class CachePoisoningModule(ScannerModule):
             if len(base_text) < 200:
                 continue
 
-            for suffix in suffixes[:2]:
+            for raw_suffix in suffixes[:2]:
+                suffix = raw_suffix if raw_suffix.startswith('/') else '/' + raw_suffix
                 ghost_url = url.rstrip('/') + suffix
                 response = self.context.make_request('get', ghost_url)
                 if not got_response(response) or response.status_code != 200:
