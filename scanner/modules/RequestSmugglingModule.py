@@ -55,7 +55,11 @@ class RequestSmugglingModule(ScannerModule):
 
         # أجسام الجسّ من ترسانة الحمولات (مع قيم حتمية عند الغياب)
         smuggling_payloads = self.context.payloads.get('request_smuggling', [])
-        cl_te_body = next((p.get('value') for p in smuggling_payloads if p.get('type') == 'cl-te'), '0\r\n\r\nX')
+        cl_te_body = next(
+            (str(p['value']) for p in smuggling_payloads
+             if p.get('type') == 'cl-te' and isinstance(p.get('value'), str) and p['value']),
+            '0\r\n\r\nX',
+        )
 
         smuggled = (b'GET / HTTP/1.1\r\n'
                     b'Host: ' + host.encode() + b'\r\n'
@@ -165,12 +169,19 @@ class RequestSmugglingModule(ScannerModule):
         if not self.context.consume_network_operation("request_smuggling_tcp"):
             return b''
         socket_timeout = max(0.05, min(self.SOCKET_TIMEOUT, self.context.remaining_scan_seconds))
+        sock = None
         try:
             sock = socket.create_connection((connect_ip, port), timeout=socket_timeout)
             if scheme == 'https':
                 context = ssl.create_default_context()
                 sock = context.wrap_socket(sock, server_hostname=server_hostname)
         except (OSError, ssl.SSLError) as e:
+            # فشل مصافحة TLS يترك مقبس TCP الخام مفتوحاً — يُغلق دائماً هنا.
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
             self.logger.debug(f"RequestSmuggling connect failed: {e}")
             return b''
 
