@@ -37,9 +37,9 @@ from flask_mail import Message
 from . import csrf, db, limiter, mail, oauth, redis_client, main_bp
 from .decorators import api_auth_required
 from .forms import (ChangePasswordForm, ContactForm, DeleteAccountForm,
-                    LoginForm, RegistrationForm, RequestResetForm,
-                    ResetPasswordForm, TwoFaForm)
-from .models import Scan, User, SiteProfile
+                    FindingStatusForm, LoginForm, RegistrationForm,
+                    RequestResetForm, ResetPasswordForm, TwoFaForm)
+from .models import Scan, User, SiteProfile, Vulnerability
 from .site_intelligence import get_site_profile_for_owner
 from .critical_route_testing import (
     CriticalRouteTestError,
@@ -47,6 +47,8 @@ from .critical_route_testing import (
 )
 from .modules.AIReconModule import AIReconModule
 from .scanner_core import EthicalSecurityScannerV7, SEVERITY_SCORES
+from .compliance import classify_finding, build_compliance_summary
+from .sarif_export import build_sarif_log
 from .queueing import (
     enqueue_scan, cancel_queued_scan, reconcile_scan_state,
     get_scan_job_status, ScanQueueError,
@@ -1323,6 +1325,8 @@ def results_route(scan_id):
     context["report_coverage"] = report_coverage
     context["report_metrics"] = report_metrics
     context["report_surface"] = report_surface
+    # [الامتثال] ملخص تغطية OWASP Top 10 (2021) وWSTG لنتائج هذه الجلسة.
+    context["compliance_summary"] = build_compliance_summary(results["vulnerabilities"])
     return render_template("results.html", **context)
 
 
@@ -1604,7 +1608,6 @@ def scan_progress_route(scan_id):
         initial_status=initial_status,
         initial_phase=initial_phase,
     )
-
 
 
 
@@ -2011,6 +2014,31 @@ def _safe_export_finding(finding):
             if isinstance(cap, (int, float)) and 0 <= cap <= 1:
                 safe_verification["confidence_cap"] = cap
         exported["verification"] = safe_verification
+
+    # [الامتثال] تصنيف النتيجة وفق OWASP Top 10 (2021) وفصول WSTG.
+    # التصنيف مشتق من الاسم وCWE فقط — وكلاهما مصدَّر أصلاً ضمن القائمة
+    # البيضاء — فلا يضيف أي كشف جديد للبيانات الحساسة.
+    classification = classify_finding(finding)
+    safe_compliance = {}
+    owasp = classification.get("owasp_2021")
+    if isinstance(owasp, dict) and owasp.get("id"):
+        safe_compliance["owasp_2021"] = {
+            "code": owasp.get("code"),
+            "id": owasp.get("id"),
+            "title_en": owasp.get("title_en"),
+            "title_ar": owasp.get("title_ar"),
+        }
+    wstg_ids = [
+        str(chapter.get("id"))
+        for chapter in (classification.get("wstg") or [])
+        if isinstance(chapter, dict) and chapter.get("id")
+    ]
+    if wstg_ids:
+        safe_compliance["wstg"] = wstg_ids
+    if classification.get("mapped_by") and classification["mapped_by"] != "none":
+        safe_compliance["mapped_by"] = classification["mapped_by"]
+    if safe_compliance:
+        exported["compliance"] = safe_compliance
     return exported
 
 
@@ -2322,6 +2350,7 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
         for item in raw_findings
         if isinstance(item, dict)
     ]
+    compliance_summary = build_compliance_summary(raw_findings)
 
     bundle = {
         "schema_version": 1,
@@ -2349,6 +2378,7 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
             results.get("browser_workflow_summary"), _BROWSER_WORKFLOW_EXPORT_FIELDS
         ),
         "findings": safe_findings,
+        "compliance": compliance_summary,
         "export_safety": {
             "raw_request_and_response_bodies_included": False,
             "probe_values_included": False,
@@ -2374,7 +2404,7 @@ def _csv_safe_cell(value):
 @main_bp.route('/export_report/<scan_id>/<export_format>')
 @login_required
 def export_report_route(scan_id, export_format):
-    if export_format not in {"json", "csv"}:
+    if export_format not in {"json", "csv", "sarif"}:
         abort(404)
 
     scan = Scan.query.filter_by(id=scan_id, user_id=current_user.id).first_or_404()
@@ -2413,11 +2443,28 @@ def export_report_route(scan_id, export_format):
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
+    if export_format == "sarif":
+        # SARIF 2.1.0 — معيار تبادل نتائج التحليل الثابت (GitHub Code Scanning
+        # وAzure DevOps). يُبنى من نفس الحزمة الآمنة أعلاه حصراً، فلا يمر بأي
+        # بيانات خام مهما كان مصدرها.
+        try:
+            sarif_log = build_sarif_log(bundle)
+            sarif_payload = json.dumps(sarif_log, ensure_ascii=False, indent=2, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            logger.error("SARIF export failed for scan %s: %s", scan_id, exc)
+            abort(500)
+        response = make_response(sarif_payload)
+        response.headers["Content-Type"] = "application/sarif+json; charset=utf-8"
+        response.headers["Content-Disposition"] = f'attachment; filename="ethical-scanner-{safe_id}.sarif"'
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
     output = io.StringIO(newline="")
     columns = (
         "finding_no", "name", "severity", "cwe", "cvss_score", "confidence",
-        "description", "remediation", "method", "parameter", "input_location",
-        "evidence_origin", "status_code", "response_hash",
+        "owasp_2021", "wstg", "description", "remediation", "method", "parameter",
+        "input_location", "evidence_origin", "status_code", "response_hash",
         "source_engines", "correlation_status", "correlation_endpoint_type",
         "relationship_types", "related_input_field_keys",
         "verification_status", "evidence_strength", "verification_mode",
@@ -2426,6 +2473,7 @@ def export_report_route(scan_id, export_format):
     writer.writeheader()
     for index, finding in enumerate(bundle["findings"], start=1):
         evidence = finding.get("evidence", {})
+        compliance = finding.get("compliance", {})
         writer.writerow({
             "finding_no": index,
             "name": _csv_safe_cell(finding.get("name")),
@@ -2433,6 +2481,8 @@ def export_report_route(scan_id, export_format):
             "cwe": _csv_safe_cell(finding.get("cwe")),
             "cvss_score": _csv_safe_cell(finding.get("cvss_score", finding.get("cvss"))),
             "confidence": _csv_safe_cell(finding.get("confidence")),
+            "owasp_2021": _csv_safe_cell(compliance.get("owasp_2021", {}).get("id")),
+            "wstg": _csv_safe_cell(" ".join(compliance.get("wstg", []))),
             "description": _csv_safe_cell(finding.get("description")),
             "remediation": _csv_safe_cell(finding.get("remediation")),
             "method": _csv_safe_cell(evidence.get("method")),
@@ -2457,6 +2507,132 @@ def export_report_route(scan_id, export_format):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+# ========================= Findings Lifecycle (RBVM) =========================
+
+_FINDINGS_SEVERITIES = ("critical", "high", "medium", "low", "info")
+_FINDINGS_PAGE_SIZE = 25
+
+
+@main_bp.route('/findings')
+@login_required
+@limiter.limit("60 per minute")
+def findings_route():
+    """واجهة إدارة دورة حياة النتائج: كل نتائج المستخدم عبر الفحوصات.
+
+    تعرض الصفوف المستمرة في جدول vulnerability (وليس JSON التقرير)، مع
+    تصنيف OWASP/WSTG لكل نتيجة، وروابط تغيير الحالة وفق الانتقالات
+    القانونية فقط. الملكية مفروضة عبر ربط Scan.user_id في كل استعلام.
+    """
+    status_filter = (request.args.get('status') or '').strip()
+    severity_filter = (request.args.get('severity') or '').strip().lower()
+    page = request.args.get('page', 1, type=int)
+    if page is None or page < 1:
+        page = 1
+    page = min(page, 1000)
+
+    base_query = Vulnerability.query.join(Scan, Vulnerability.scan_id == Scan.id).filter(
+        Scan.user_id == current_user.id
+    )
+    if status_filter in Vulnerability.ALLOWED_STATUSES:
+        base_query = base_query.filter(Vulnerability.status == status_filter)
+    else:
+        status_filter = ""
+    if severity_filter in _FINDINGS_SEVERITIES:
+        base_query = base_query.filter(func.lower(Vulnerability.severity) == severity_filter)
+    else:
+        severity_filter = ""
+
+    total_count = base_query.count()
+    rows = (
+        base_query.order_by(Vulnerability.last_seen.desc(), Vulnerability.id.desc())
+        .limit(_FINDINGS_PAGE_SIZE)
+        .offset((page - 1) * _FINDINGS_PAGE_SIZE)
+        .all()
+    )
+
+    findings_view = []
+    for row in rows:
+        classification = classify_finding({"name": row.name, "cwe": row.cwe})
+        allowed_next = sorted(
+            Vulnerability.ALLOWED_TRANSITIONS.get(row.status, frozenset())
+        )
+        scan_row = getattr(row, "scan", None)
+        findings_view.append({
+            "row": row,
+            "compliance": classification,
+            "allowed_next": allowed_next,
+            "scan_status": scan_row.status if scan_row is not None else "",
+            "scan_target": scan_row.target_url if scan_row is not None else "",
+        })
+
+    status_counts = dict(
+        db.session.query(Vulnerability.status, func.count(Vulnerability.id))
+        .join(Scan, Vulnerability.scan_id == Scan.id)
+        .filter(Scan.user_id == current_user.id)
+        .group_by(Vulnerability.status)
+        .all()
+    )
+
+    form = FindingStatusForm()
+    return render_template(
+        'findings.html',
+        findings=findings_view,
+        total_count=total_count,
+        page=page,
+        per_page=_FINDINGS_PAGE_SIZE,
+        status_filter=status_filter,
+        severity_filter=severity_filter,
+        status_counts=status_counts,
+        allowed_statuses=sorted(Vulnerability.ALLOWED_STATUSES),
+        severities=_FINDINGS_SEVERITIES,
+        form=form,
+    )
+
+
+@main_bp.route('/findings/<int:vuln_id>/status', methods=['POST'])
+@login_required
+@limiter.limit("30 per minute")
+def finding_status_route(vuln_id):
+    """تحديث حالة نتيجة واحدة وفق انتقالات دورة الحياة القانونية.
+
+    - الملكية: الاستعلام مقيد بربط scan.user_id — نتيجة غيرك تعني 404.
+    - الانتقالات: خارج خريطة ALLOWED_TRANSITIONS يعني رفضاً صريحاً.
+    - CSRF: نموذج WTForms كامل (FindingStatusForm).
+    """
+    form = FindingStatusForm()
+    if not form.validate_on_submit():
+        flash("تعذر التحقق من صحة الطلب (CSRF أو حقول ناقصة).", "danger")
+        return redirect(url_for('main.findings_route')), 400
+
+    new_status = (form.status.data or '').strip()
+    vuln = (
+        Vulnerability.query.join(Scan, Vulnerability.scan_id == Scan.id)
+        .filter(Vulnerability.id == vuln_id, Scan.user_id == current_user.id)
+        .first()
+    )
+    if vuln is None:
+        abort(404)
+
+    if not Vulnerability.can_transition(vuln.status, new_status):
+        flash(
+            f"انتقال حالة غير قانوني: من «{vuln.status}» إلى «{new_status}". "
+            "راجع دورة الحياة المسموحة.",
+            "warning",
+        )
+        return redirect(url_for('main.findings_route')), 400
+
+    try:
+        vuln.status = new_status
+        db.session.commit()
+        flash(f"تم تحديث حالة النتيجة إلى «{new_status}".", "success")
+    except IntegrityError:
+        db.session.rollback()
+        logger.exception("Failed to update status of finding %s", vuln_id)
+        flash("تعذر حفظ الحالة الجديدة. راجع السجلات.", "danger")
+
+    return redirect(url_for('main.findings_route'))
 
 
 # ========================= OAuth Login =========================
