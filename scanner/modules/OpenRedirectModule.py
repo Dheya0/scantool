@@ -33,6 +33,8 @@ class OpenRedirectModule(ScannerModule):
         r'redirect|redir|url|uri|next|return|continue|dest|destination|target|rurl|'
         r'forward|goto|out|view|callback|link|exit|u|to|goto|window|jump', re.I)
 
+    MAX_POINTS = 60  # سقف موحّد للنقاط المختبرة نشطاً (متسق مع مسار الفحص التكيفي)
+
     def __init__(self, context: ScanContext):
         super().__init__(context)
         self.max_workers = min(10, int(getattr(self.context, "options", {}).get('thread_count', 10)))
@@ -52,6 +54,12 @@ class OpenRedirectModule(ScannerModule):
         if not points:
             self.logger.info("No redirect-like parameters found.")
             return
+
+        # ترتيب حتمي قبل السقف حتى يكون الاختيار قابلاً للتكرار بين الفحوصات.
+        points = sorted(
+            points,
+            key=lambda p: (str(p.get("url", "")), str(p.get("param", "")))
+        )[:self.MAX_POINTS]
 
         self.logger.info(f"Testing {len(points)} redirect-capable points...")
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
@@ -147,6 +155,16 @@ class OpenRedirectModule(ScannerModule):
                 points.append(point)
         return points
 
+    def _redirect_stays_internal(self, location: str) -> bool:
+        """مقارنة أسماء المضيفين المُحلَّلة؛ المطابقة النصية الجزئية تفبرك «داخلية» كاذبة.
+        مثال: Location: https://target.evil.tld/?next=app.target.test لا يُعد داخلياً.
+        """
+        target_host = (urlparse(self.context.target_url).hostname or '').lower()
+        location_host = (urlparse(str(location or '')).hostname or '').lower()
+        if not target_host or not location_host:
+            return False
+        return location_host == target_host or location_host.endswith('.' + target_host)
+
     def _test_point(self, point: Dict[str, Any], payloads: List[Dict]):
         baseline_resp, _ = self._send_payload(point, self._baseline_value(point) or 'home')
         baseline_location = ''
@@ -154,8 +172,12 @@ class OpenRedirectModule(ScannerModule):
             baseline_location = baseline_resp.headers.get('Location', '')
 
         for p_data in payloads:
+            raw_value = p_data.get('value') if isinstance(p_data, dict) else None
+            if not isinstance(raw_value, str) or not raw_value:
+                # حمولة تالفة يجب ألا تُجهض بقية الفحص على هذه النقطة.
+                continue
             nonce = uuid.uuid4().hex[:8]
-            payload_value = p_data['value'].replace('{{nonce}}', nonce)
+            payload_value = raw_value.replace('{{nonce}}', nonce)
 
             response, test_url = self._send_payload(point, payload_value)
             if not got_response(response):
@@ -167,7 +189,7 @@ class OpenRedirectModule(ScannerModule):
             # إعادة توجيه فعلية (3xx أو ترويسة Location موجودة)
             is_redirect = status in (301, 302, 303, 307, 308) or bool(location)
             points_external = self.external_host in location
-            stays_internal = self.context.target_url.split('//', 1)[-1].split('/', 1)[0] in location
+            stays_internal = self._redirect_stays_internal(location)
 
             if is_redirect and points_external and not stays_internal:
                 self.context.add_vulnerability(
