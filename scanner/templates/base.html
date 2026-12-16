@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050a12">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#edf3f6">
-  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}?v=20261216-ops1">
-  <meta name="description" content="Ethical Scanner — منصة تقييم أمني لتطبيقات الويب">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#030710">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#eef4f2">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}?v=20261216-scarab1">
+  <meta name="description" content="Ethical Scanner — منصة تقييم اختراق أخلاقي متكاملة لتطبيقات الويب">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% if title %}{{ title }} · {% endif %}Ethical Scanner</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,16 +20,25 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   {% block head_extra %}{% endblock %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=20261216-ops1">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=20261216-ops2">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=20261216-scarab1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=20261216-scarab1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/scarab-ops.css') }}?v=20261216-scarab1">
 </head>
-<body {% block body_attrs %}class="app-body {% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-page{% else %}standard-app-page{% endif %}"{% endblock %}>
+<body data-authenticated="{{ 'true' if current_user.is_authenticated else 'false' }}"
+      data-route-dashboard="{{ url_for('main.index_route') }}"
+      data-route-sitemaps="{{ url_for('main.site_profiles_route') }}"
+      data-route-profile="{{ url_for('main.profile_route') }}"
+      data-route-login="{{ url_for('main.login_route') }}"
+      data-route-register="{{ url_for('main.register_route') }}"
+      data-route-privacy="{{ url_for('main.privacy_policy_route') }}"
+      data-route-contact="{{ url_for('main.contact_route') }}"
+      {% block body_attrs %}class="app-body {% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-page{% else %}standard-app-page{% endif %}"{% endblock %}>
   <a class="skip-link" href="#main-content">تجاوز إلى المحتوى</a>
   <nav class="navbar navbar-expand-lg app-topbar" aria-label="التنقل الرئيسي">
     <div class="container-fluid app-topbar-inner">
       <a class="navbar-brand app-brand" href="{{ url_for('main.index_route') }}" aria-label="Ethical Scanner — الرئيسية">
         <span class="app-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
-        <span class="app-brand-copy"><strong>Ethical Scanner</strong><small>SECURITY WORKSPACE</small></span>
+        <span class="app-brand-copy"><strong>Ethical Scanner</strong><small>SCARAB OPS</small></span>
       </a>
       <button class="navbar-toggler app-nav-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#navbarMain" aria-controls="navbarMain" aria-expanded="false" aria-label="فتح القائمة"><span class="navbar-toggler-icon"></span></button>
       <div class="collapse navbar-collapse app-navigation" id="navbarMain">
@@ -76,7 +85,8 @@
   </main>
   <footer class="app-footer"><div class="app-footer-inner"><a href="{{ url_for('main.privacy_policy_route') }}">الخصوصية</a><a href="{{ url_for('main.contact_route') }}">الدعم</a><span>© {{ datetime.now().year }} Ethical Scanner</span></div></footer>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" nonce="{{ csp_nonce() }}"></script>
-  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261212-csp1" nonce="{{ csp_nonce() }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261216-scarab1" nonce="{{ csp_nonce() }}" defer></script>
+  <script src="{{ url_for('static', filename='js/scarab-palette.js') }}?v=20261216-scarab1" nonce="{{ csp_nonce() }}" defer></script>
   {% block page_scripts %}{% endblock %}
 </body>
 </html>

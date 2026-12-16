@@ -64,5 +64,5 @@
 
 {% block page_scripts %}
 {{ super() }} <!-- Include base scripts -->
-<script src="{{ url_for('static', filename='js/verfiy_2fa.js') }}" nonce="{{ csp_nonce() }}"></script>
+<script src="{{ url_for('static', filename='js/verify_2fa.js') }}?v=20261216-scarab1" nonce="{{ csp_nonce() }}"></script>
 {% endblock page_scripts %}

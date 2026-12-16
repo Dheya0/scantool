@@ -258,9 +258,11 @@
       return;
     }
 
+    /* Group headers only in browse mode; search results render flat (VS Code style). */
     let lastGroup = null;
     state.items.forEach((action, index) => {
-      if (action.group && action.group !== lastGroup) {
+      const showHeader = !state.query && action.group && action.group !== lastGroup;
+      if (showHeader) {
         lastGroup = action.group;
         const group = document.createElement('div');
         group.className = 'scarab-cmdk-group';
