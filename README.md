@@ -31,6 +31,25 @@
 | 🧠 ثقة كل ثغرة | كل نتيجة تحمل `confidence` (0..1) ودرجة CVSS تقريبية — لا ضجيج أصفر بلا تمييز |
 | 🗄️ إدارة مخاطر RBVM | كل ثغرة تُحفظ في جدول `vulnerability` قابل للتتبع (first_seen/last_seen/status) |
 | 🔐 حماية بيانات المهام | إعدادات الحسابات تُشفّر باستخدام Fernet قبل وضعها في Redis، ولا تمر كلمات المرور ضمن معاملات RQ |
+| 🪲 هوية خنفشارية SCARAB OPS | طبقة `scarab-ops.css`: قزحية زمردي←سماوي←ذهبي، شفق دوّار مع حبيبات فيلمية، إطارات HUD على البطاقات، ولوحة أوامر عالمية `Ctrl+K` |
+
+### 🪲 الهوية الخنفشارية ولوحة الأوامر (SCARAB OPS — 2026.12)
+
+الجيل البصري الجديد للمنصة فوق طبقة SENTINEL، مستوحى من لمعان غمد الجُعل:
+
+- **شفق قزحي دوّار**: خلفية `conic-gradient` تدور ببطء فوق قماش أوبسيديان، مع حبيبات فيلمية خفيفة (`feTurbulence`) — تُعطّل تلقائيًا عند تفضيل تقليل الحركة.
+- **إطارات HUD**: زوايا فوسفورية (زمردي بادئ · ذهبي خاتم) على البطاقات المحورية — لوحة الفحص، آخر الفحوصات، تقدم الفحص، إحصاءاته، بطاقات التقرير، وصفحة الدخول — تتوسع عند التمرير.
+- **أزرار قزحية**: التدرج `#33ffc2 → #5ad9ff → #ffc857` مع لمعان متحرك يمر عبر الزر، وشعار جُعل جديد داخل الدرع.
+- **لوحة أوامر عالمية**: `Ctrl+K` (أو `⌘K` أو الزر العائم) — بحث غامض عن أي صفحة أو إجراء، تنقّل بالأسهم، تنفيذ بـ Enter، مع دعم كامل لقارئات الشاشة (combobox/listbox وحصر التركيز واستعادته).
+
+| الاختصار | الإجراء |
+|---|---|
+| `Ctrl+K` / `⌘K` | فتح/إغلاق لوحة الأوامر |
+| `Alt+D` | لوحة الفحص |
+| `Alt+M` | خرائط المواقع |
+| `Alt+T` | تبديل المظهر داكن/فاتح |
+
+كما صُحّح اسم الملف `verify_2fa.js` (كان `verfiy_2fa.js`) ووحّدت إصدارات التخزين المؤقت للأصول الثابتة على `20261216-scarab1`.
 
 <div dir="rtl">
 
@@ -43,7 +62,7 @@
 ```bash
 git clone https://github.com/Dheya0/scantool.git
 cd scantool
-python -m venv venv && source venv/bin/activate    # Windows: venv\\Scripts\\activate
+python -m venv venv && source venv/bin/activate    # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env
 # عدّل REDIS_URL وFLASK_SECRET_KEY وSCANNER_JOB_ENCRYPTION_KEY
@@ -240,6 +259,11 @@ interactsh OOB client with self-test, progressive result snapshots and orphan-sc
 Poisoning, DOM XSS, Deep Discovery (robots/sitemap/JS mining)**. Every finding carries a
 confidence score and an approximate CVSS value, and is persisted to a trackable
 `vulnerability` table (RBVM). Ships with Docker Compose, an RQ worker process, encrypted scan-job options, PostgreSQL/Redis, per-scan network and wall-clock budgets, container resource ceilings, GitHub Actions CI and pytest.
+
+**SCARAB OPS visual identity (2026.12):** iridescent scarab-carapace palette (emerald→cyan→gold),
+rotating aurora canvas with film grain, HUD corner frames on core cards, sheen-swept iridescent
+buttons, a new scarab-in-shield emblem, and a global Ctrl+K command palette (fuzzy search, full
+ARIA combobox/listbox semantics, focus trap) with Alt+D / Alt+M / Alt+T shortcuts.
 
 **Legal:** Use only against systems you own or have written authorization to test.
 
