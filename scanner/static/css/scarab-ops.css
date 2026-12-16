@@ -1,0 +1,520 @@
+/* ==========================================================================
+   Ethical Scanner — SCARAB OPS (خنفشاري) identity layer
+   الهوية الخنفشارية: قزحية غمد الجُعل فوق الأوبسيديان — زمردي ← سماوي ← ذهبي
+   Aurora canvas · film grain · HUD frames · iridescent buttons · Ctrl+K palette
+   Layer order: MUST load LAST (after design-system.css and unified-ui.css).
+   v2026.12.16 — scarab1
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Token overrides — scarab carapace palette
+   -------------------------------------------------------------------------- */
+:root {
+  /* Canvas & surfaces: obsidian */
+  --es-bg: #030710;
+  --es-surface: #0a1220;
+  --es-raised: #101a2c;
+  --es-inset: #060c17;
+
+  /* Signal: scarab emerald phosphor */
+  --es-primary: #33ffc2;
+  --es-primary-hover: #7bffd8;
+  --es-primary-soft: rgba(51, 255, 194, .11);
+  --es-primary-glow: rgba(51, 255, 194, .32);
+  --es-cyan: #5ad9ff;
+  --es-indigo: #8f9bff;
+
+  /* Scarab gold — the iridescence finisher */
+  --scarab-gold: #ffc857;
+  --scarab-gold-soft: rgba(255, 200, 87, .14);
+  --scarab-gold-glow: rgba(255, 200, 87, .34);
+
+  /* Signature gradients */
+  --scarab-iridescent: linear-gradient(120deg, #33ffc2 5%, #5ad9ff 40%, #a8f4ff 55%, #ffc857 88%);
+  --scarab-beam: linear-gradient(90deg, #33ffc2, #5ad9ff 55%, #ffc857 130%);
+  --scarab-chitin: linear-gradient(145deg, #33ffc2, #3ea9ff 58%, #ffc857 132%);
+
+  /* Bootstrap bridge */
+  --bs-primary: #2ceeb6;
+  --bs-primary-rgb: 51, 255, 194;
+  --bs-link-color: #6fd8ff;
+  --bs-link-hover-color: #aee9ff;
+}
+
+[data-bs-theme=light] {
+  --es-bg: #eef4f2;
+  --es-surface: #ffffff;
+  --es-raised: #f5faf8;
+  --es-inset: #e6efec;
+
+  --es-primary: #0a8f74;
+  --es-primary-hover: #087259;
+  --es-primary-soft: rgba(10, 143, 116, .1);
+  --es-primary-glow: rgba(10, 143, 116, .28);
+  --es-cyan: #0773a8;
+
+  --scarab-gold: #8a6a1d;
+  --scarab-gold-soft: rgba(138, 106, 29, .12);
+  --scarab-gold-glow: rgba(138, 106, 29, .32);
+
+  --scarab-iridescent: linear-gradient(120deg, #0a8f74 5%, #0773a8 45%, #0a5c8c 60%, #8a6a1d 92%);
+  --scarab-beam: linear-gradient(90deg, #0a8f74, #0773a8 60%, #8a6a1d 135%);
+
+  --bs-primary: #0a8f74;
+  --bs-primary-rgb: 10, 143, 116;
+  --bs-link-color: #0a6d84;
+  --bs-link-hover-color: #08566a;
+}
+
+/* --------------------------------------------------------------------------
+   2. Aurora canvas + film grain
+   -------------------------------------------------------------------------- */
+body.app-body {
+  background:
+    radial-gradient(ellipse 62rem 32rem at 50% -10rem, rgba(51, 255, 194, .06), transparent 62%),
+    radial-gradient(ellipse 44rem 30rem at 102% 104%, rgba(90, 217, 255, .035), transparent 66%),
+    linear-gradient(var(--es-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--es-grid) 1px, transparent 1px),
+    var(--es-bg) !important;
+}
+
+/* Static film grain (overrides design-system's content:none — later sheet wins) */
+body.app-body::before {
+  content: "" !important;
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: .045;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+
+/* Rotating aurora — the scarab carapance shimmer */
+body.app-body::after {
+  content: "";
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: -1;
+  width: 250vmax;
+  height: 250vmax;
+  pointer-events: none;
+  background:
+    conic-gradient(from 90deg at 22% 28%, rgba(51, 255, 194, .05), transparent 24%, rgba(90, 217, 255, .04) 48%, transparent 72%, rgba(255, 200, 87, .028) 90%, transparent),
+    conic-gradient(from 250deg at 78% 72%, rgba(90, 217, 255, .042), transparent 28%, rgba(51, 255, 194, .032) 58%, transparent 84%, rgba(255, 200, 87, .024) 96%, transparent);
+  filter: blur(26px);
+  will-change: transform;
+  animation: scarab-aurora 52s linear infinite;
+}
+
+[data-bs-theme=light] body.app-body::after { opacity: .5; }
+
+/* Let the aurora breathe through the dashboard shells */
+.chat-workspace { background: transparent !important; }
+.chat-main {
+  background:
+    radial-gradient(ellipse at 50% 28%, var(--es-primary-soft), transparent 55%) !important;
+}
+
+/* --------------------------------------------------------------------------
+   3. Brand & iridescent text
+   -------------------------------------------------------------------------- */
+.gradient-text {
+  background: var(--scarab-iridescent);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: scarab-iridescence 9s ease-in-out infinite;
+}
+
+.app-brand-mark, .auth-brand-mark {
+  border-color: var(--scarab-gold-glow) !important;
+  background: linear-gradient(145deg, rgba(51, 255, 194, .2), rgba(90, 217, 255, .12), rgba(255, 200, 87, .08)) !important;
+  box-shadow: 0 0 20px var(--es-primary-soft), inset 0 0 14px rgba(51, 255, 194, .08) !important;
+}
+
+.app-brand-copy small { color: var(--scarab-gold); }
+
+.app-nav-link.active {
+  box-shadow: inset 0 -2px 0 var(--es-primary), inset 0 -3px 0 var(--scarab-gold-glow) !important;
+}
+
+::selection { background: var(--scarab-gold); color: #231a04; }
+body.app-body ::selection { background: var(--scarab-gold); color: #231a04; }
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 200, 87, .42);
+  background-clip: content-box;
+}
+
+/* --------------------------------------------------------------------------
+   4. Iridescent buttons with sheen sweep
+   -------------------------------------------------------------------------- */
+.btn-primary, .chat-submit-button {
+  position: relative;
+  overflow: hidden;
+  color: #03251c !important;
+  border: 1px solid rgba(51, 255, 194, .55) !important;
+  background: var(--scarab-chitin) !important;
+  box-shadow: 0 8px 26px var(--es-primary-glow), 0 0 0 1px rgba(255, 200, 87, .12), inset 0 1px 0 rgba(255, 255, 255, .4) !important;
+}
+
+.btn-primary:hover, .btn-primary:focus,
+.chat-submit-button:hover, .chat-submit-button:focus {
+  background: linear-gradient(145deg, #45ffd0, #3ec6ff 70%, #ffd46e 150%) !important;
+  box-shadow: 0 10px 30px var(--es-primary-glow), 0 0 0 1px var(--scarab-gold-glow), inset 0 1px 0 rgba(255, 255, 255, .46) !important;
+}
+
+[data-bs-theme=light] .btn-primary,
+[data-bs-theme=light] .chat-submit-button {
+  color: #f4fffb !important;
+  border-color: rgba(10, 143, 116, .5) !important;
+  background: linear-gradient(145deg, #0a8f74, #0773a8) !important;
+}
+
+.btn-primary::after, .chat-submit-button::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: 1;
+  width: 36%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .55), transparent);
+  animation: scarab-sheen 2.9s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
+.chat-brand-mark, .chat-welcome-mark {
+  color: #032019 !important;
+  background: var(--scarab-chitin) !important;
+  box-shadow: 0 6px 26px var(--es-primary-glow), 0 0 18px var(--scarab-gold-soft) !important;
+}
+
+/* Progress beams pick up the iridescent gold finish */
+.scan-workspace .scan-progress-track .progress-bar,
+.scan-progress-page .progress-bar {
+  background: var(--scarab-beam) !important;
+}
+
+/* --------------------------------------------------------------------------
+   5. HUD corner brackets — tactical target frames
+   -------------------------------------------------------------------------- */
+.chat-scan-card, .chat-history-panel, .scan-progress-card, .scan-stat-card,
+.auth-layout, #report-container .stat-card, #report-container .recon-card {
+  position: relative;
+}
+
+.chat-scan-card::before, .chat-history-panel::before, .scan-progress-card::before,
+.scan-stat-card::before, .auth-layout::before, #report-container .stat-card::before,
+#report-container .recon-card::before,
+.chat-scan-card::after, .chat-history-panel::after, .scan-progress-card::after,
+.scan-stat-card::after, .auth-layout::after, #report-container .stat-card::after,
+#report-container .recon-card::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  width: 15px;
+  height: 15px;
+  pointer-events: none;
+  transition: border-color .2s ease, width .2s ease, height .2s ease;
+}
+
+.chat-scan-card::before, .chat-history-panel::before, .scan-progress-card::before,
+.scan-stat-card::before, .auth-layout::before, #report-container .stat-card::before,
+#report-container .recon-card::before {
+  top: 7px;
+  inset-inline-start: 7px;
+  border-top: 2px solid rgba(51, 255, 194, .4);
+  border-inline-start: 2px solid rgba(51, 255, 194, .4);
+  border-start-start-radius: 7px;
+}
+
+.chat-scan-card::after, .chat-history-panel::after, .scan-progress-card::after,
+.scan-stat-card::after, .auth-layout::after, #report-container .stat-card::after,
+#report-container .recon-card::after {
+  bottom: 7px;
+  inset-inline-end: 7px;
+  border-bottom: 2px solid var(--scarab-gold-glow);
+  border-inline-end: 2px solid var(--scarab-gold-glow);
+  border-end-end-radius: 7px;
+}
+
+[data-bs-theme=light] .chat-scan-card::before, [data-bs-theme=light] .chat-history-panel::before,
+[data-bs-theme=light] .scan-progress-card::before, [data-bs-theme=light] .scan-stat-card::before,
+[data-bs-theme=light] .auth-layout::before, [data-bs-theme=light] #report-container .stat-card::before,
+[data-bs-theme=light] #report-container .recon-card::before {
+  border-color: rgba(10, 143, 116, .5);
+}
+
+.chat-scan-card:hover::before, .chat-history-panel:hover::before,
+.scan-progress-card:hover::before, .scan-stat-card:hover::before,
+.auth-layout:hover::before, #report-container .stat-card:hover::before,
+#report-container .recon-card:hover::before {
+  width: 21px;
+  height: 21px;
+  border-color: var(--scarab-gold);
+}
+
+.chat-scan-card:hover::after, .chat-history-panel:hover::after,
+.scan-progress-card:hover::after, .scan-stat-card:hover::after,
+.auth-layout:hover::after, #report-container .stat-card:hover::after,
+#report-container .recon-card:hover::after {
+  width: 21px;
+  height: 21px;
+  border-color: var(--es-primary);
+}
+
+/* --------------------------------------------------------------------------
+   6. Command palette — Ctrl+K
+   -------------------------------------------------------------------------- */
+.scarab-cmdk-fab {
+  position: fixed;
+  bottom: 20px;
+  inset-inline-end: 20px;
+  z-index: 1045;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 10px 15px;
+  border: 1px solid rgba(51, 255, 194, .45);
+  border-radius: 14px;
+  color: #03251c;
+  background: linear-gradient(145deg, #45ffd0, #3ec6ff 80%, #ffc857 190%);
+  box-shadow: 0 12px 32px rgba(51, 255, 194, .3), 0 4px 12px rgba(3, 7, 16, .5), inset 0 1px 0 rgba(255, 255, 255, .42);
+  font: 800 12px 'Cairo', sans-serif;
+  cursor: pointer;
+  transition: transform .16s ease, box-shadow .18s ease, filter .16s ease;
+}
+
+.scarab-cmdk-fab:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.05);
+  box-shadow: 0 16px 38px rgba(51, 255, 194, .38), 0 4px 12px rgba(3, 7, 16, .5);
+}
+
+.scarab-cmdk-fab i { font-size: 14px; }
+
+.scarab-cmdk-fab kbd {
+  padding: 2px 6px;
+  border: 1px solid rgba(3, 37, 28, .35);
+  border-radius: 6px;
+  color: #03251c;
+  background: rgba(255, 255, 255, .28);
+  font: 700 9.5px 'Fira Code', monospace;
+}
+
+[data-bs-theme=light] .scarab-cmdk-fab {
+  color: #f4fffb;
+  border-color: rgba(10, 143, 116, .5);
+  background: linear-gradient(145deg, #0a8f74, #0773a8);
+}
+
+[data-bs-theme=light] .scarab-cmdk-fab kbd {
+  border-color: rgba(255, 255, 255, .3);
+  color: #f4fffb;
+  background: rgba(255, 255, 255, .16);
+}
+
+body.auth-page .scarab-cmdk-fab { display: none; }
+
+html.scarab-cmdk-open { overflow: hidden; }
+
+.scarab-cmdk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: start center;
+  padding: clamp(48px, 12vh, 140px) 18px 18px;
+  background: rgba(3, 7, 16, .64);
+  backdrop-filter: blur(6px) saturate(1.1);
+}
+
+.scarab-cmdk-backdrop[hidden] { display: none; }
+
+.scarab-cmdk-dialog {
+  width: min(620px, 100%);
+  overflow: hidden;
+  border: 1px solid rgba(51, 255, 194, .3);
+  border-radius: 18px;
+  background: rgba(8, 15, 26, .97);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, .62), 0 0 0 1px var(--scarab-gold-soft), inset 0 1px 0 rgba(255, 255, 255, .05);
+  animation: scarab-rise .18s cubic-bezier(.32, .72, .35, 1);
+}
+
+[data-bs-theme=light] .scarab-cmdk-dialog {
+  border-color: rgba(10, 143, 116, .28);
+  background: rgba(255, 255, 255, .98);
+  box-shadow: 0 32px 70px rgba(23, 43, 66, .28), 0 0 0 1px var(--scarab-gold-soft);
+}
+
+.scarab-cmdk-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--es-line);
+}
+
+.scarab-cmdk-search > i { flex: 0 0 auto; color: var(--es-primary); font-size: 15px; }
+
+.scarab-cmdk-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--es-text);
+  font: 600 14px 'Cairo', sans-serif;
+}
+
+.scarab-cmdk-input::placeholder { color: var(--es-faint); }
+
+.scarab-cmdk-kbd {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid var(--es-line-strong);
+  border-radius: 7px;
+  color: var(--es-faint);
+  background: var(--es-inset);
+  font: 700 9.5px 'Fira Code', monospace;
+}
+
+.scarab-cmdk-list {
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.scarab-cmdk-group {
+  padding: 10px 10px 6px;
+  color: var(--es-faint);
+  font: 700 10px 'Inter', 'Cairo', sans-serif;
+  letter-spacing: .15em;
+}
+
+.scarab-cmdk-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: var(--es-text);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.scarab-cmdk-item i { flex: 0 0 auto; color: var(--es-primary); font-size: 13px; }
+
+.scarab-cmdk-item-hint {
+  margin-inline-start: auto;
+  padding-inline-start: 12px;
+  color: var(--es-faint);
+  font: 600 9.5px 'Fira Code', monospace;
+  white-space: nowrap;
+}
+
+.scarab-cmdk-item[aria-selected="true"] {
+  border-color: rgba(51, 255, 194, .35);
+  border-inline-start: 2px solid var(--es-primary);
+  background: linear-gradient(120deg, rgba(51, 255, 194, .12), rgba(90, 217, 255, .07) 58%, var(--scarab-gold-soft));
+}
+
+.scarab-cmdk-item[aria-selected="true"] i { color: var(--es-primary); }
+
+.scarab-cmdk-empty {
+  padding: 28px 12px;
+  color: var(--es-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.scarab-cmdk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--es-line);
+  color: var(--es-faint);
+  font-size: 10px;
+}
+
+.scarab-cmdk-foot kbd {
+  padding: 2px 5px;
+  border: 1px solid var(--es-line-strong);
+  border-radius: 5px;
+  background: var(--es-inset);
+  font: 700 9px 'Fira Code', monospace;
+}
+
+.scarab-cmdk-foot span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* --------------------------------------------------------------------------
+   7. Landing orbs — carapace glow
+   -------------------------------------------------------------------------- */
+.blur-shadow {
+  border-radius: 50%;
+  filter: blur(62px);
+  background: linear-gradient(135deg, rgba(51, 255, 194, .55), rgba(90, 217, 255, .42) 55%, rgba(255, 200, 87, .32)) !important;
+  animation: scarab-breathe 7s ease-in-out infinite;
+}
+
+/* --------------------------------------------------------------------------
+   8. Motion signatures
+   -------------------------------------------------------------------------- */
+@keyframes scarab-aurora {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+@keyframes scarab-iridescence {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+@keyframes scarab-sheen {
+  0% { transform: translateX(-160%); }
+  55%, 100% { transform: translateX(420%); }
+}
+
+@keyframes scarab-breathe {
+  0%, 100% { transform: scale(1); opacity: .82; }
+  50% { transform: scale(1.13); opacity: 1; }
+}
+
+@keyframes scarab-rise {
+  from { opacity: 0; transform: translateY(12px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* --------------------------------------------------------------------------
+   9. Print & accessibility
+   -------------------------------------------------------------------------- */
+@media print {
+  .scarab-cmdk-fab, .scarab-cmdk-backdrop { display: none !important; }
+  body.app-body::before, body.app-body::after { display: none !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.app-body::after { animation: none !important; }
+  .gradient-text { animation: none !important; }
+  .btn-primary::after, .chat-submit-button::after { animation: none !important; display: none; }
+  .blur-shadow { animation: none !important; }
+  .scarab-cmdk-dialog { animation: none !important; }
+  .chat-scan-card::before, .chat-scan-card::after,
+  .chat-history-panel::before, .chat-history-panel::after,
+  .scan-progress-card::before, .scan-progress-card::after,
+  .scan-stat-card::before, .scan-stat-card::after,
+  .auth-layout::before, .auth-layout::after,
+  #report-container .stat-card::before, #report-container .stat-card::after,
+  #report-container .recon-card::before, #report-container .recon-card::after {
+    transition: none !important;
+  }
+}
