@@ -3,6 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050a12">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#edf3f6">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}?v=20261216-ops1">
   <meta name="description" content="Ethical Scanner — منصة تقييم أمني لتطبيقات الويب">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% if title %}{{ title }} · {% endif %}Ethical Scanner</title>
@@ -17,8 +20,8 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
   {% block head_extra %}{% endblock %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=20261210-system1">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=20261212-ui2">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=20261216-ops1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=20261216-ops2">
 </head>
 <body {% block body_attrs %}class="app-body {% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-page{% else %}standard-app-page{% endif %}"{% endblock %}>
   <a class="skip-link" href="#main-content">تجاوز إلى المحتوى</a>
