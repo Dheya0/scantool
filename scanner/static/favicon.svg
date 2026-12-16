@@ -1,20 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Ethical Scanner — SCARAB OPS">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
   <defs>
-    <linearGradient id="esg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#33ffc2"/>
-      <stop offset=".52" stop-color="#5ad9ff"/>
-      <stop offset="1" stop-color="#ffc857"/>
+    <linearGradient id="aegis-fill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b5cf6"/>
+      <stop offset=".55" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#d946ef"/>
     </linearGradient>
   </defs>
-  <path d="M32 3 55 11.5v18.7C55 44.6 45.5 55.9 32 61 18.5 55.9 9 44.6 9 30.2V11.5Z" fill="#030710" stroke="url(#esg)" stroke-width="3" stroke-linejoin="round"/>
-  <g fill="none" stroke="url(#esg)" stroke-linecap="round">
-    <path d="M32 14.5c6.6 3.2 10 9.2 10 16.7 0 6-2.3 11.1-6.6 14.7" stroke-width="2.6"/>
-    <path d="M32 14.5c-6.6 3.2-10 9.2-10 16.7 0 6 2.3 11.1 6.6 14.7" stroke-width="2.6"/>
-    <path d="M32 14.5v31" stroke-width="1.5" opacity=".55"/>
-    <path d="M32 10.8v3.7" stroke-width="2"/>
-    <path d="M25.5 20 18.5 16.8M38.5 20l7-3.2" stroke-width="1.7" opacity=".8"/>
-    <path d="M24.8 30h-8.2M39.2 30h8.2" stroke-width="1.7" opacity=".65"/>
-    <path d="M26.2 39.5 20 44M37.8 39.5 44 44" stroke-width="1.7" opacity=".55"/>
-  </g>
-  <circle cx="32" cy="23.5" r="2.2" fill="#33ffc2"/>
+  <path fill="url(#aegis-fill)" d="M12 1.5 3.6 4.9v6.3c0 5.2 3.5 9.5 8.4 11.3 4.9-1.8 8.4-6.1 8.4-11.3V4.9L12 1.5Z"/>
+  <path fill="#ffffff" fill-opacity=".22" d="M12 3.4 5.3 6.1v5.1c0 4.2 2.8 7.7 6.7 9.3 3.9-1.6 6.7-5.1 6.7-9.3V6.1L12 3.4Z"/>
+  <path fill="#ffffff" d="M12.6 6.4 8.4 8.3v3c0 2.6 1.8 4.9 4.2 5.9 2.4-1 4.2-3.3 4.2-5.9v-3l-4.2-1.9Zm-.9 6.7-1.5-1.5.9-.9.6.6 2.4-2.4.9.9-3.3 3.3Z"/>
 </svg>
