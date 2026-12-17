@@ -1,0 +1,400 @@
+/* ==========================================================================
+   AEGIS — Ethical Web Scanner · identity layer (violet / indigo / magenta)
+   Deep-violet canvas · aurora wash · HUD frames · Ctrl+K command palette
+   Layer order: MUST load LAST (after design-system.css and unified-ui.css).
+   v2026.12 — aegis1 · bilingual AR/EN interface
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Token overrides — AEGIS violet core
+   -------------------------------------------------------------------------- */
+:root {
+  /* Signature gradients: violet -> indigo -> magenta */
+  --aegis-gradient: linear-gradient(120deg, #8b5cf6 5%, #6366f1 42%, #d946ef 96%);
+  --aegis-beam: linear-gradient(90deg, #8b5cf6, #6366f1 55%, #d946ef 130%);
+  --aegis-magenta: #d946ef;
+  --aegis-magenta-soft: rgba(217, 70, 239, .12);
+  --aegis-magenta-glow: rgba(217, 70, 239, .34);
+
+  /* Bootstrap bridge */
+  --bs-primary: #7c5cf0;
+  --bs-primary-rgb: 139, 92, 246;
+  --bs-link-color: #a78bfa;
+  --bs-link-hover-color: #c4b5fd;
+}
+
+[data-bs-theme=light] {
+  --bs-primary: #6d4fd8;
+  --bs-link-color: #6d4fd8;
+  --bs-link-hover-color: #5b41c4;
+}
+
+/* --------------------------------------------------------------------------
+   2. Aurora canvas + film grain
+   -------------------------------------------------------------------------- */
+body.app-body {
+  background:
+    radial-gradient(ellipse 62rem 32rem at 50% -10rem, rgba(139, 92, 246, .075), transparent 62%),
+    radial-gradient(ellipse 44rem 30rem at 102% 104%, rgba(99, 102, 241, .05), transparent 66%),
+    linear-gradient(var(--es-grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--es-grid) 1px, transparent 1px),
+    var(--es-bg) !important;
+}
+
+/* Static film grain */
+body.app-body::before {
+  content: "" !important;
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: .04;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+  background-size: 140px 140px;
+}
+
+/* Slow aurora — violet haze rotating behind the chrome */
+body.app-body::after {
+  content: "";
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: -1;
+  width: 250vmax;
+  height: 250vmax;
+  pointer-events: none;
+  background:
+    conic-gradient(from 90deg at 22% 28%, rgba(139, 92, 246, .06), transparent 24%, rgba(99, 102, 241, .05) 48%, transparent 72%, rgba(217, 70, 239, .035) 90%, transparent),
+    conic-gradient(from 250deg at 78% 72%, rgba(129, 140, 248, .05), transparent 28%, rgba(139, 92, 246, .04) 58%, transparent 84%, rgba(217, 70, 239, .03) 96%, transparent);
+  filter: blur(26px);
+  will-change: transform;
+  animation: aegis-aurora 52s linear infinite;
+}
+
+[data-bs-theme=light] body.app-body::after { opacity: .45; }
+
+/* Let the aurora breathe through the dashboard shells */
+.chat-workspace { background: transparent !important; }
+.chat-main {
+  background:
+    radial-gradient(ellipse at 50% 28%, var(--es-primary-soft), transparent 55%) !important;
+}
+
+/* --------------------------------------------------------------------------
+   3. Brand & gradient text
+   -------------------------------------------------------------------------- */
+.gradient-text {
+  background: var(--aegis-gradient);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: aegis-shimmer 9s ease-in-out infinite;
+}
+
+.app-brand-mark, .auth-brand-mark {
+  border-color: var(--aegis-magenta-glow) !important;
+  background: linear-gradient(145deg, rgba(139, 92, 246, .22), rgba(99, 102, 241, .13), rgba(217, 70, 239, .09)) !important;
+  box-shadow: 0 0 20px var(--es-primary-soft), inset 0 0 14px rgba(139, 92, 246, .09) !important;
+}
+.app-brand-mark { color: var(--es-primary) !important; }
+.app-brand-mark svg { width: 20px; height: 20px; }
+
+.app-brand-copy small { color: #b493f7; }
+
+/* --------------------------------------------------------------------------
+   4. Language toggle — AR / EN
+   -------------------------------------------------------------------------- */
+.app-lang-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 7px 12px !important;
+  border: 1px solid var(--es-line-strong);
+  border-radius: 11px;
+  color: var(--es-text) !important;
+  background: var(--es-inset);
+  font: 700 12px 'Inter', 'Cairo', sans-serif;
+  letter-spacing: .02em;
+  text-decoration: none !important;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+.app-lang-toggle i { color: var(--es-primary); font-size: 13px; }
+.app-lang-toggle:hover {
+  border-color: var(--es-primary-glow);
+  background: var(--es-primary-soft);
+  box-shadow: 0 0 14px var(--es-primary-soft);
+}
+.app-lang-toggle:focus-visible {
+  outline: 2px solid var(--es-primary);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   5. Command palette — Ctrl+K (AEGIS edition)
+   -------------------------------------------------------------------------- */
+.aegis-cmdk-fab {
+  position: fixed;
+  bottom: 20px;
+  inset-inline-end: 20px;
+  z-index: 1045;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 10px 15px;
+  border: 1px solid rgba(139, 92, 246, .5);
+  border-radius: 14px;
+  color: #fdfbff;
+  background: linear-gradient(145deg, #8b5cf6, #6366f1 75%, #d946ef 190%);
+  box-shadow: 0 12px 32px rgba(139, 92, 246, .34), 0 4px 12px rgba(8, 6, 21, .5), inset 0 1px 0 rgba(255, 255, 255, .32);
+  font: 800 12px 'Cairo', 'Inter', sans-serif;
+  cursor: pointer;
+  transition: transform .16s ease, box-shadow .18s ease, filter .16s ease;
+}
+
+.aegis-cmdk-fab:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.06);
+  box-shadow: 0 16px 38px rgba(139, 92, 246, .4), 0 4px 12px rgba(8, 6, 21, .5);
+}
+
+.aegis-cmdk-fab i { font-size: 14px; }
+
+.aegis-cmdk-fab kbd {
+  padding: 2px 6px;
+  border: 1px solid rgba(253, 251, 255, .35);
+  border-radius: 6px;
+  color: #fdfbff;
+  background: rgba(255, 255, 255, .22);
+  font: 700 9.5px 'Fira Code', monospace;
+}
+
+[data-bs-theme=light] .aegis-cmdk-fab {
+  border-color: rgba(109, 79, 216, .5);
+  background: linear-gradient(145deg, #6d4fd8, #6366f1);
+}
+
+[data-bs-theme=light] .aegis-cmdk-fab kbd {
+  border-color: rgba(255, 255, 255, .3);
+  background: rgba(255, 255, 255, .16);
+}
+
+body.auth-page .aegis-cmdk-fab { display: none; }
+
+html.aegis-cmdk-open { overflow: hidden; }
+
+.aegis-cmdk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: grid;
+  place-items: start center;
+  padding: clamp(48px, 12vh, 140px) 18px 18px;
+  background: rgba(8, 6, 21, .66);
+  backdrop-filter: blur(6px) saturate(1.1);
+}
+
+.aegis-cmdk-backdrop[hidden] { display: none; }
+
+.aegis-cmdk-dialog {
+  width: min(620px, 100%);
+  overflow: hidden;
+  border: 1px solid rgba(139, 92, 246, .34);
+  border-radius: 18px;
+  background: rgba(14, 11, 30, .97);
+  box-shadow: 0 32px 80px rgba(0, 0, 0, .62), 0 0 0 1px var(--aegis-magenta-soft), inset 0 1px 0 rgba(255, 255, 255, .05);
+  animation: aegis-rise .18s cubic-bezier(.32, .72, .35, 1);
+}
+
+[data-bs-theme=light] .aegis-cmdk-dialog {
+  border-color: rgba(109, 79, 216, .3);
+  background: rgba(255, 255, 255, .98);
+  box-shadow: 0 32px 70px rgba(35, 29, 66, .28), 0 0 0 1px var(--aegis-magenta-soft);
+}
+
+.aegis-cmdk-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--es-line);
+}
+
+.aegis-cmdk-search > i { flex: 0 0 auto; color: var(--es-primary); font-size: 15px; }
+
+.aegis-cmdk-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--es-text);
+  font: 600 14px 'Cairo', 'Inter', sans-serif;
+}
+
+.aegis-cmdk-input::placeholder { color: var(--es-faint); }
+
+.aegis-cmdk-kbd {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  border: 1px solid var(--es-line-strong);
+  border-radius: 7px;
+  color: var(--es-faint);
+  background: var(--es-inset);
+  font: 700 9.5px 'Fira Code', monospace;
+}
+
+.aegis-cmdk-list {
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.aegis-cmdk-group {
+  padding: 10px 10px 6px;
+  color: var(--es-faint);
+  font: 700 10px 'Inter', 'Cairo', sans-serif;
+  letter-spacing: .15em;
+}
+
+.aegis-cmdk-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: var(--es-text);
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.aegis-cmdk-item i { flex: 0 0 auto; color: var(--es-primary); font-size: 13px; }
+
+.aegis-cmdk-item-hint {
+  margin-inline-start: auto;
+  padding-inline-start: 12px;
+  color: var(--es-faint);
+  font: 600 9.5px 'Fira Code', monospace;
+  white-space: nowrap;
+}
+
+.aegis-cmdk-item[aria-selected="true"] {
+  border-color: rgba(139, 92, 246, .38);
+  border-inline-start: 2px solid var(--es-primary);
+  background: linear-gradient(120deg, rgba(139, 92, 246, .14), rgba(99, 102, 241, .08) 58%, var(--aegis-magenta-soft));
+}
+
+.aegis-cmdk-item[aria-selected="true"] i { color: var(--es-primary); }
+
+.aegis-cmdk-empty {
+  padding: 28px 12px;
+  color: var(--es-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.aegis-cmdk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--es-line);
+  color: var(--es-faint);
+  font-size: 10px;
+}
+
+.aegis-cmdk-foot kbd {
+  padding: 2px 5px;
+  border: 1px solid var(--es-line-strong);
+  border-radius: 5px;
+  background: var(--es-inset);
+  font: 700 9px 'Fira Code', monospace;
+}
+
+.aegis-cmdk-foot span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* --------------------------------------------------------------------------
+   6. Accent polish — buttons, links, focus, cards
+   -------------------------------------------------------------------------- */
+.btn-primary {
+  border: 0;
+  background: linear-gradient(135deg, #8b5cf6, #6366f1 58%, #b34cf0) !important;
+  box-shadow: 0 10px 24px rgba(139, 92, 246, .28), inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+.btn-primary:hover { filter: brightness(1.07); }
+.btn-primary:active { filter: brightness(.97); }
+
+.btn-outline-primary {
+  border-color: var(--es-primary-glow);
+  color: var(--es-primary) !important;
+  background: transparent;
+}
+.btn-outline-primary:hover {
+  border-color: var(--es-primary);
+  background: var(--es-primary-soft) !important;
+  color: var(--es-primary-hover) !important;
+}
+
+.text-primary { color: var(--es-primary) !important; }
+a { color: var(--es-primary-hover); }
+
+.nav-pills .nav-link.active {
+  background: linear-gradient(135deg, rgba(139, 92, 246, .85), rgba(99, 102, 241, .85)) !important;
+}
+
+.form-check-input:checked {
+  background-color: var(--es-primary);
+  border-color: var(--es-primary);
+}
+
+input:focus, .form-control:focus, .form-select:focus, .form-check-input:focus {
+  border-color: var(--es-primary) !important;
+  box-shadow: 0 0 0 .2rem var(--es-primary-soft) !important;
+}
+
+/* HUD frame accent for key cards */
+.chat-scan-card, .scan-progress-card {
+  border-color: rgba(139, 92, 246, .2);
+}
+
+/* Landing orbs */
+.landing-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(70px);
+  opacity: .45;
+  pointer-events: none;
+}
+.landing-orb-one { width: 420px; height: 420px; background: rgba(139, 92, 246, .4); top: -140px; inset-inline-start: -120px; }
+.landing-orb-two { width: 380px; height: 380px; background: rgba(217, 70, 239, .28); bottom: -160px; inset-inline-end: -110px; }
+
+/* --------------------------------------------------------------------------
+   7. Animations
+   -------------------------------------------------------------------------- */
+@keyframes aegis-aurora {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes aegis-shimmer {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+@keyframes aegis-rise {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* --------------------------------------------------------------------------
+   8. Reduced motion
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  body.app-body::after { animation: none; }
+  .gradient-text { animation: none; }
+  .aegis-cmdk-dialog { animation: none; }
+}
