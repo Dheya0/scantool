@@ -287,7 +287,7 @@ def _register_oauth_providers(oauth_instance: OAuth):
 
     github_id, github_secret = os.getenv('GITHUB_CLIENT_ID'), os.getenv('GITHUB_CLIENT_SECRET')
     if github_id and github_secret:
-        # [فحص 2026-12 — M7] استخدام المثيل الممرر بدلاً من المتغير العام oauth (كان يعمل بالمصادقة)
+        # [فحص 2026-12 — M7] استخدام المثيل الممرر بدلاً من المتغير العام oauth (كان يعمل بالمصادفة)
         oauth_instance.register(
             name='github', client_id=github_id, client_secret=github_secret,
             access_token_url='https://github.com/login/oauth/access_token',
