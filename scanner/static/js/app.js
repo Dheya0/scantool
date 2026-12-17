@@ -1,10 +1,14 @@
-/* Ethical Scanner — shared interaction and appearance controller. */
+/* AEGIS — Ethical Web Scanner · shared interaction & appearance controller. */
 (() => {
   'use strict';
 
   const root = document.documentElement;
   const themeButtonSelector = '[data-theme-toggle]';
-  const storageKeys = ['scanner_theme', 'theme'];
+  const storageKeys = ['aegis_theme', 'scanner_theme', 'theme'];
+
+  function label(key, fallback) {
+    return (window.AEGIS_I18N && window.AEGIS_I18N.t(key)) || fallback;
+  }
 
   function readTheme() {
     try {
@@ -19,7 +23,8 @@
   function applyTheme(value, persist = false) {
     const theme = value === 'light' ? 'light' : 'dark';
     root.setAttribute('data-bs-theme', theme);
-    const nextLabel = theme === 'dark' ? 'تفعيل المظهر الفاتح' : 'تفعيل المظهر الداكن';
+    const nextLabel = theme === 'dark' ? label('theme.light', 'تفعيل المظهر الفاتح')
+                                       : label('theme.dark', 'تفعيل المظهر الداكن');
     document.querySelectorAll(themeButtonSelector).forEach((button) => {
       const icon = button.querySelector('[data-theme-icon]') || button.querySelector('i');
       if (icon) {
@@ -32,11 +37,12 @@
     });
     if (persist) {
       try {
+        window.localStorage.setItem('aegis_theme', theme);
         window.localStorage.setItem('scanner_theme', theme);
         window.localStorage.setItem('theme', theme);
       } catch (_) { /* The current page theme remains usable without persistence. */ }
     }
-    document.dispatchEvent(new CustomEvent('ethicalscanner:themechange', {
+    document.dispatchEvent(new CustomEvent('aegis:themechange', {
       detail: { theme }
     }));
   }
@@ -67,7 +73,7 @@
           window.setTimeout(() => element.classList.remove('show'), 6500);
         }
       } catch (error) {
-        console.warn('[EthicalScanner] Toast initialization failed.', error);
+        console.warn('[AEGIS] Toast initialization failed.', error);
       }
     });
   }
@@ -78,7 +84,7 @@
       try {
         window.bootstrap.Tooltip.getOrCreateInstance(element);
       } catch (error) {
-        console.warn('[EthicalScanner] Tooltip initialization failed.', error);
+        console.warn('[AEGIS] Tooltip initialization failed.', error);
       }
     });
   }
@@ -91,9 +97,11 @@
 
   window.App = window.App || {};
   window.App.reinitialize = initialize;
-  window.EthicalScannerUI = window.EthicalScannerUI || {};
-  window.EthicalScannerUI.applyTheme = applyTheme;
-  window.EthicalScannerUI.getTheme = () => root.getAttribute('data-bs-theme') || 'dark';
+  window.AegisUI = window.AegisUI || {};
+  window.AegisUI.applyTheme = applyTheme;
+  window.AegisUI.getTheme = () => root.getAttribute('data-bs-theme') || 'dark';
+  /* Backwards-compatible alias for legacy page scripts. */
+  window.EthicalScannerUI = window.AegisUI;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => initialize(document), { once: true });

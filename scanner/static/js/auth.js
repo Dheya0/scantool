@@ -1,6 +1,8 @@
-/* Shared authentication interactions. No credentials are persisted in browser storage. */
+/* Shared authentication interactions (bilingual AR/EN via window.t). */
 (function () {
     'use strict';
+
+    const t = (key, fb) => (window.AEGIS_I18N && window.AEGIS_I18N.t(key)) || fb || key;
 
     function initializePasswordToggles() {
         document.querySelectorAll('[data-password-toggle]').forEach(function (button) {
@@ -12,7 +14,7 @@
                 const revealed = input.type === 'password';
                 input.type = revealed ? 'text' : 'password';
                 button.setAttribute('aria-pressed', String(revealed));
-                const label = revealed ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور';
+                const label = revealed ? t('hide_password') : t('show_password');
                 button.setAttribute('aria-label', label);
                 button.setAttribute('title', label);
                 const icon = button.querySelector('i');
@@ -31,13 +33,13 @@
                 if (!password || !confirmation) return;
                 const hasConfirmation = confirmation.value.length > 0;
                 const matches = password.value === confirmation.value;
-                confirmation.setCustomValidity(hasConfirmation && !matches ? 'كلمتا المرور غير متطابقتين.' : '');
+                confirmation.setCustomValidity(hasConfirmation && !matches ? t('auth.pw_match_no') : '');
                 if (matchStatus && hasConfirmation) {
-                    matchStatus.textContent = matches ? 'كلمتا المرور متطابقتان.' : 'كلمتا المرور غير متطابقتين.';
+                    matchStatus.textContent = matches ? t('auth.pw_match_yes') : t('auth.pw_match_no');
                     matchStatus.classList.toggle('text-success', matches);
                     matchStatus.classList.toggle('text-danger', !matches);
                 } else if (matchStatus) {
-                    matchStatus.textContent = 'يجب أن تتطابق كلمتا المرور.';
+                    matchStatus.textContent = t('auth.pw_match_rule');
                     matchStatus.classList.remove('text-success', 'text-danger');
                 }
             }
@@ -64,8 +66,8 @@
                 spinner.setAttribute('aria-hidden', 'true');
                 button.prepend(spinner);
                 const label = button.querySelector('[data-submit-label]');
-                if (label) label.textContent = document.body.dataset.authPage === 'register' ? 'جارٍ إنشاء الحساب...' : 'جارٍ التحقق...';
-                else button.setAttribute('aria-label', 'جارٍ إرسال النموذج');
+                if (label) label.textContent = document.body.dataset.authPage === 'register' ? t('auth.creating_account') : t('auth.verifying');
+                else button.setAttribute('aria-label', t('auth.sending'));
             });
         });
     }
