@@ -1,5 +1,5 @@
 // static/js/verify_2fa.js
-// [SCARAB OPS 2026.12] renamed from verfiy_2fa.js (typo fix); behavior unchanged.
+// [AEGIS 2026.12] renamed from verfiy_2fa.js (typo fix); behavior unchanged.
 
 class VerifyTwoFactor {
     constructor(formId, otpInputId, submitButtonId) {

@@ -1,0 +1,210 @@
+/* AEGIS — shared JS i18n dictionary (mirrors server-side scanner/i18n.py).
+   Reads the current UI language from <html lang="ar|en"> so both server-
+   rendered and dynamic strings stay in sync with the navbar toggle. */
+(() => {
+  'use strict';
+
+  const DICT = {
+    /* ------------------------------------------------ common / a11y ---- */
+    'show_password': { ar: 'إظهار كلمة المرور', en: 'Show password' },
+    'hide_password': { ar: 'إخفاء كلمة المرور', en: 'Hide password' },
+    'theme.light': { ar: 'تفعيل المظهر الفاتح', en: 'Switch to light theme' },
+    'theme.dark': { ar: 'تفعيل المظهر الداكن', en: 'Switch to dark theme' },
+
+    /* --------------------------------------------------------- auth ---- */
+    'auth.pw_match_yes': { ar: 'كلمتا المرور متطابقتان.', en: 'Passwords match.' },
+    'auth.pw_match_no': { ar: 'كلمتا المرور غير متطابقتين.', en: 'Passwords do not match.' },
+    'auth.pw_match_rule': { ar: 'يجب أن تتطابق كلمتا المرور.', en: 'Passwords must match.' },
+    'auth.creating_account': { ar: 'جارٍ إنشاء الحساب...', en: 'Creating your account...' },
+    'auth.verifying': { ar: 'جارٍ التحقق...', en: 'Verifying...' },
+    'auth.sending': { ar: 'جارٍ إرسال النموذج', en: 'Submitting the form' },
+    'pw.strength.strong': { ar: 'قوية', en: 'Strong' },
+    'pw.strength.medium': { ar: 'متوسطة', en: 'Medium' },
+    'pw.strength.weak': { ar: 'ضعيفة', en: 'Weak' },
+    'pw.rule.length': { ar: '8 أحرف على الأقل', en: 'At least 8 characters' },
+    'pw.rule.upper': { ar: 'حرف إنجليزي كبير', en: 'One uppercase letter' },
+    'pw.rule.lower': { ar: 'حرف إنجليزي صغير', en: 'One lowercase letter' },
+    'pw.rule.digit': { ar: 'رقم واحد على الأقل', en: 'At least one digit' },
+    'pw.rule.symbol': { ar: 'رمز خاص واحد على الأقل', en: 'One special character' },
+
+    /* ---------------------------------------------------- dashboard ---- */
+    'dash.launch': { ar: 'إطلاق الفحص', en: 'Launch scan' },
+    'dash.queueing': { ar: 'جارٍ إدراج الفحص في الطابور...', en: 'Queuing the scan...' },
+    'dash.invalid_url': { ar: 'أدخل رابطًا صحيحًا يبدأ بـ http:// أو https://', en: 'Enter a valid URL starting with http:// or https://' },
+    'dash.server_rejected': { ar: 'رفض الخادم طلب الفحص (HTTP ', en: 'The server rejected the scan request (HTTP ' },
+    'dash.send_failed': { ar: 'تعذر إرسال الفحص. حاول مجددًا بعد التحقق من الاتصال.', en: 'Could not submit the scan. Check the connection and try again.' },
+    'dash.later': { ar: 'لاحقاً', en: 'Later' },
+    'dash.enter_target': { ar: 'أدخل رابط الهدف أولاً (يبدأ بـ http/https).', en: 'Enter the target URL first (starting with http/https).' },
+    'dash.ai_failed': { ar: 'تعذر تنفيذ خدمة التحليل الذكي (HTTP ', en: 'Smart analysis service failed (HTTP ' },
+    'dash.ai_no_lib': { ar: 'مكتبة Gemini الحديثة غير مثبتة على الخادم.', en: 'The modern Gemini library is not installed on the server.' },
+    'dash.ai_no_key': { ar: 'محرك Gemini غير مفعّل. يلزم ضبط GEMINI_API_KEY في إعدادات Render.', en: 'The Gemini engine is not enabled. Set GEMINI_API_KEY in the Render settings.' },
+    'dash.ai_bad_key': { ar: 'تعذر تهيئة اتصال Gemini. تحقق من المفتاح وصلاحيات المزود.', en: 'Could not initialize the Gemini connection. Check the key and provider permissions.' },
+    'dash.ai_no_content': { ar: 'تعذر الحصول على محتوى قابل للتحليل من الهدف.', en: 'No analyzable content was obtained from the target.' },
+    'dash.ai_invalid': { ar: 'أعاد مزود الذكاء الاصطناعي استجابة غير صالحة للتحليل.', en: 'The AI provider returned a response that could not be analyzed.' },
+    'dash.ai_connect': { ar: 'تعذر الاتصال بمزود الذكاء الاصطناعي؛ راجع إعداداته وسجلاته.', en: 'Could not reach the AI provider; check its settings and logs.' },
+    'dash.ai_incomplete': { ar: 'لم يكتمل تحليل الذكاء الاصطناعي.', en: 'AI analysis did not complete.' },
+    'dash.ai_status': { ar: 'الحالة: ', en: 'Status: ' },
+    'dash.ai_no_summary': { ar: 'اكتمل التحليل، لكن لم يرد ملخص عربي.', en: 'Analysis completed, but no summary was returned.' },
+    'dash.ai_modules': { ar: 'وحدات مقترحة: ', en: 'Suggested modules: ' },
+    'dash.ai_error': { ar: 'تعذر إتمام التحليل الذكي. تحقق من إعدادات Gemini في Render.', en: 'Smart analysis could not complete. Check the Gemini settings on Render.' },
+
+    /* ------------------------------------------------ scan progress ---- */
+    'sp.waiting_worker': { ar: 'بانتظار عامل التنفيذ', en: 'Waiting for the execution worker' },
+    'sp.started': { ar: 'بدأ التنفيذ', en: 'Execution started' },
+    'sp.running': { ar: 'قيد التنفيذ', en: 'Running' },
+    'sp.awaiting_resources': { ar: 'بانتظار الموارد', en: 'Awaiting resources' },
+    'sp.scheduled': { ar: 'مجدول', en: 'Scheduled' },
+    'sp.aborting': { ar: 'جارٍ إيقاف الفحص وحفظ النتائج', en: 'Stopping the scan and saving results' },
+    'sp.assessed': { ar: 'اكتمل التقييم', en: 'Assessment completed' },
+    'sp.assessed_partial': { ar: 'اكتمل التقييم جزئيًا — راجع فجوات التغطية', en: 'Assessment partially completed — review coverage gaps' },
+    'sp.assessment_failed': { ar: 'تعذر إكمال التقييم', en: 'Assessment could not complete' },
+    'sp.assessed_aborted': { ar: 'تم إيقاف التقييم', en: 'Assessment aborted' },
+    'sp.scan_status': { ar: 'حالة الفحص: ', en: 'Scan status: ' },
+    'sp.wait_time': { ar: 'وقت الانتظار: ', en: 'Wait time: ' },
+    'sp.exec_time': { ar: 'زمن التنفيذ: ', en: 'Execution time: ' },
+    'sp.reading_status': { ar: 'جارٍ قراءة حالة الفحص', en: 'Reading scan status' },
+    'sp.connected_live': { ar: 'متصل · التحديث حي', en: 'Connected · live updates' },
+    'sp.reconnect_attempt': { ar: 'إعادة الاتصال · المحاولة ', en: 'Reconnecting · attempt ' },
+    'sp.update_failed': { ar: 'تعذر تحديث الحالة مؤقتًا', en: 'Status update temporarily failed' },
+    'sp.session_expired': { ar: 'انتهت جلسة الدخول؛ سجّل الدخول لمتابعة التقرير', en: 'Session expired; sign in to follow the report' },
+    'sp.login_hint': { ar: 'بعد تسجيل الدخول يمكنك فتح التقرير المحفوظ من سجل الفحوصات.', en: 'After signing in, open the saved report from the scan history.' },
+    'sp.task_unreachable': { ar: 'تعذر الوصول إلى حالة المهمة', en: 'Task status unreachable' },
+    'sp.update_error': { ar: 'تعذر تحديث الحالة (', en: 'Could not update status (' },
+    'sp.will_retry': { ar: ')؛ ستتم إعادة المحاولة تلقائيًا.', en: '); retrying automatically.' },
+    'sp.connection_lost': { ar: 'انقطع الاتصال بخدمة الحالة مؤقتًا. ستتم إعادة المحاولة تلقائيًا؛ لا ترسل فحصًا جديدًا.', en: 'Connection to the status service was lost. Retrying automatically; do not start a new scan.' },
+    'sp.st.waiting': { ar: 'بانتظار', en: 'Waiting' },
+    'sp.st.not_started': { ar: 'لم يبدأ', en: 'Not started' },
+    'sp.st.running': { ar: 'قيد التشغيل', en: 'Running' },
+    'sp.st.completed': { ar: 'مكتمل', en: 'Completed' },
+    'sp.st.partial': { ar: 'جزئي', en: 'Partial' },
+    'sp.st.deferred': { ar: 'مخزّن', en: 'Stored' },
+    'sp.st.failed': { ar: 'فشل', en: 'Failed' },
+    'sp.st.timeout': { ar: 'انتهت المهلة', en: 'Timed out' },
+    'sp.st.skipped': { ar: 'متجاوز', en: 'Skipped' },
+    'sp.st.rejected': { ar: 'مرفوض / غير مجدول', en: 'Rejected / not scheduled' },
+    'sp.st.passive': { ar: 'مراقب سلبي', en: 'Passive monitor' },
+    'sp.st.selected': { ar: 'محدد ولم يُجدول', en: 'Selected but not scheduled' },
+    'sp.st.available': { ar: 'متاح · غير محدد', en: 'Available · not selected' },
+    'sp.plan_fail': { ar: 'تعذر إدراج المحرك في خطة التنفيذ.', en: 'Could not fit the engine into the execution plan.' },
+    'sp.awaiting_index': { ar: 'بانتظار استلام فهرس المحركات من عامل التنفيذ…', en: 'Waiting for the engine index from the worker…' },
+    'sp.passive_note': { ar: 'مراقب سلبي يحلل الاستجابات المرصودة', en: 'Passive monitor analyzing observed responses' },
+    'sp.auto_added': { ar: 'أُضيف تلقائياً ضمن خطة الفحص', en: 'Auto-added within the scan plan' },
+    'sp.selected_settings': { ar: 'محدد في إعدادات الفحص', en: 'Selected in scan settings' },
+    'sp.registered_note': { ar: 'محرك مسجل ومتاح لكنه غير محدد لهذه الجلسة', en: 'Registered and available but not selected for this session' },
+    'sp.scheduled_note': { ar: 'تم تحديد المحرك لكنه لم يدخل جدول التنفيذ', en: 'Engine selected but not entered into the schedule' },
+    'sp.avail': { ar: 'متاح', en: 'Available' },
+    'sp.sched': { ar: 'مجدول', en: 'Scheduled' },
+    'sp.active': { ar: 'نشط', en: 'Active' },
+    'sp.load_failed': { ar: 'تعذر تحميلها', en: 'failed to load' },
+    'sp.last_update': { ar: 'آخر تحديث: ', en: 'Last update: ' },
+    'sp.not_available': { ar: 'غير متاح', en: 'Not available' },
+    'sp.req_rate': { ar: 'طلب/ث · ', en: 'req/s · ' },
+    'sp.idle': { ar: 'انتظار', en: 'idle' },
+    'sp.budget.network': { ar: 'تم بلوغ الحد الأقصى لعمليات الشبكة. لن تُرسل طلبات إضافية إلى الهدف.', en: 'The network operation cap was reached. No further requests will be sent to the target.' },
+    'sp.budget.time': { ar: 'انتهت ميزانية زمن الفحص. يحافظ المحرك على النتائج التي جُمعت.', en: 'The scan time budget expired. The engine keeps the collected results.' },
+    'sp.budget.cpu': { ar: 'تم بلوغ ميزانية وقت المعالج لهذه الجلسة.', en: 'The CPU time budget for this session was reached.' },
+    'sp.budget.memory': { ar: 'تم بلوغ حد الذاكرة المسموح به لهذه الجلسة.', en: 'The allowed memory limit for this session was reached.' },
+    'sp.budget.limit': { ar: 'تم بلوغ أحد حدود موارد الفحص.', en: 'A scan resource limit was reached.' },
+    'sp.accepted': { ar: 'تم قبول الفحص. ننتظر بدء عامل التنفيذ.', en: 'Scan accepted. Waiting for the worker to start.' },
+    'sp.worker_connected': { ar: 'عامل الفحص متصل. ستظهر أحداث التنفيذ هنا.', en: 'The scan worker is connected. Execution events will appear here.' },
+    'sp.scan_complete': { ar: 'اكتمل الفحص', en: 'Scan completed' },
+    'sp.scan_partial': { ar: 'اكتمل جزئيًا', en: 'Partially completed' },
+    'sp.session_ended': { ar: 'انتهت الجلسة', en: 'Session ended' },
+    'sp.opening_report': { ar: 'اكتمل الفحص؛ يجري فتح التقرير المحفوظ تلقائيًا.', en: 'Scan completed; opening the saved report automatically.' },
+    'sp.confirm_abort': { ar: 'هل تريد إيقاف التقييم الآن؟ سيحفظ المحرك النتائج التي اكتملت قبل الإيقاف.', en: 'Abort the assessment now? The engine will save the results completed so far.' },
+
+    /* ------------------------------------------------------ site map ---- */
+    'sm.read_failed': { ar: 'تعذر قراءة بيانات الخريطة.', en: 'Could not read the map data.' },
+    'sm.type.paths': { ar: 'مسارات', en: 'Paths' },
+    'sm.type.api': { ar: 'واجهات API', en: 'API endpoints' },
+    'sm.type.static': { ar: 'أصول ثابتة', en: 'Static assets' },
+    'sm.type.forms': { ar: 'نماذج', en: 'Forms' },
+    'sm.type.tech': { ar: 'تقنيات', en: 'Technologies' },
+    'sm.type.protocols': { ar: 'بروتوكولات', en: 'Protocols' },
+    'sm.type.flows': { ar: 'مسارات عمل', en: 'Workflows' },
+    'sm.type.operations': { ar: 'عمليات API', en: 'API operations' },
+    'sm.type.fields': { ar: 'حقول API', en: 'API fields' },
+    'sm.type.rpc_endpoints': { ar: 'نقاط RPC', en: 'RPC endpoints' },
+    'sm.type.rpc_methods': { ar: 'طرق RPC', en: 'RPC methods' },
+    'sm.type.findings': { ar: 'نتائج', en: 'Findings' },
+    'sm.type.composite': { ar: 'عناصر مجمّعة', en: 'Composite elements' },
+    'sm.composite_note': { ar: 'هذه العناصر جُمعت لتبسيط الرسم. اختر عنصرًا لعرضه داخل الخريطة وعلاقاته الفعلية.', en: 'These elements were grouped to simplify the graph. Select one to see it inside the map and its actual relations.' },
+    'sm.element': { ar: 'عنصر', en: 'element' },
+    'sm.unnamed': { ar: 'بدون اسم', en: 'Unnamed' },
+    'sm.select_hint': { ar: 'اختر أي عقدة في الرسم لعرض خصائصها.', en: 'Select any node in the graph to view its properties.' },
+    'sm.critical_path': { ar: 'مسار حرج — يتطلب موافقة صريحة', en: 'Critical route — requires explicit approval' },
+    'sm.sensitive_path': { ar: 'مسار عالي الحساسية — يتطلب مراجعة', en: 'Highly sensitive route — requires review' },
+    'sm.indicators': { ar: 'المؤشرات: ', en: 'Indicators: ' },
+    'sm.state_changing': { ar: 'هذا المسار يبدو أنه ينفّذ إجراءً يغيّر الحالة. يُعرض في الخريطة ولا يُسمح بتشغيل مجسات نشطة تلقائية', en: 'This route appears to perform a state-changing action. It is shown on the map and automatic active probes are not allowed' },
+    'sm.request_test': { ar: 'طلب اختبار نشط محدود لهذا المسار', en: 'Request a limited active test for this route' },
+    'sm.scope': { ar: 'النطاق', en: 'Scope' },
+    'sm.hosts': { ar: 'المضيفون', en: 'Hosts' },
+    'sm.ports_services': { ar: 'المنافذ والخدمات', en: 'Ports & services' },
+    'sm.path_groups': { ar: 'مجموعات المسارات', en: 'Path groups' },
+    'sm.paths_services': { ar: 'المسارات والخدمات', en: 'Paths & services' },
+    'sm.operations_forms': { ar: 'العمليات والنماذج', en: 'Operations & forms' },
+    'sm.schemas': { ar: 'المخطط والتقنيات والهوية', en: 'Schemas, technologies & identity' },
+    'sm.results': { ar: 'النتائج', en: 'Findings' },
+    'sm.test_policy': { ar: 'سياسة الاختبار: ', en: 'Test policy: ' },
+    'sm.no_match': { ar: 'لا توجد عناصر تطابق عوامل التصفية الحالية.', en: 'No elements match the current filters.' },
+    'sm.route_not_found': { ar: 'تعذر العثور على المسار المرتبط بهذه المهمة في الرسم.', en: 'Could not find the route linked to this task in the graph.' },
+    'sm.active_test': { ar: 'طلب اختبار نشط محدود', en: 'Request a limited active test' },
+    'sm.sending_approval': { ar: 'جارٍ تسجيل الموافقة وإرسال الفحص...', en: 'Recording approval and dispatching the test...' },
+
+    /* ------------------------------------------------ command palette ---- */
+    'cmdk.search_label': { ar: 'لوحة الأوامر السريعة', en: 'Quick command palette' },
+    'cmdk.search_placeholder': { ar: 'ابحث عن إجراء أو صفحة…', en: 'Search for an action or page…' },
+    'cmdk.input_label': { ar: 'ابحث عن إجراء أو صفحة', en: 'Search for an action or page' },
+    'cmdk.list_label': { ar: 'الإجراءات المتاحة', en: 'Available actions' },
+    'cmdk.navigate': { ar: 'تنقل', en: 'Navigate' },
+    'cmdk.run': { ar: 'تنفيذ', en: 'Run' },
+    'cmdk.close': { ar: 'إغلاق', en: 'Close' },
+    'cmdk.palette': { ar: 'لوحة الأوامر', en: 'Command palette' },
+    'cmdk.empty': { ar: 'لا توجد نتائج مطابقة', en: 'No matching results' },
+    'cmdk.fab': { ar: 'أوامر سريعة', en: 'Quick actions' },
+    'cmdk.group.navigate': { ar: 'التنقل', en: 'Navigate' },
+    'cmdk.group.prefs': { ar: 'التفضيلات', en: 'Preferences' },
+    'cmdk.a.dashboard': { ar: 'لوحة الفحص', en: 'Scan console' },
+    'cmdk.a.sitemaps': { ar: 'خرائط المواقع وذاكرتها', en: 'Site maps & memory' },
+    'cmdk.a.profile': { ar: 'إدارة الحساب', en: 'Account' },
+    'cmdk.a.focus_target': { ar: 'فحص جديد — تحديد الهدف', en: 'New scan — set target' },
+    'cmdk.a.login': { ar: 'تسجيل الدخول', en: 'Sign in' },
+    'cmdk.a.register': { ar: 'إنشاء حساب جديد', en: 'Create a new account' },
+    'cmdk.a.theme': { ar: 'تبديل المظهر (داكن / فاتح)', en: 'Toggle theme (dark / light)' },
+    'cmdk.a.privacy': { ar: 'سياسة الخصوصية', en: 'Privacy policy' },
+    'cmdk.a.contact': { ar: 'الدعم الفني', en: 'Support' },
+    'cmdk.a.language': { ar: 'التبديل إلى العربية', en: 'Switch to English' },
+
+    'sm.type.api_fields': { ar: 'حقول API', en: 'API fields' },
+    'sm.type.security_findings': { ar: 'النتائج الأمنية', en: 'Security findings' },
+    'sm.type.soap_ops': { ar: 'عمليات API وSOAP', en: 'API & SOAP operations' },
+    'sm.type.static_assets': { ar: 'الأصول الثابتة', en: 'Static assets' },
+    'sm.type.workflows': { ar: 'سير العمل', en: 'Workflows' },
+    'sp.abort_sending': { ar: 'جارٍ إرسال طلب الإيقاف...', en: 'Sending the abort request...' },
+    'sp.abort_received': { ar: 'وصل طلب الإيقاف؛ يجري حفظ النتائج...', en: 'Abort request received; saving results...' },
+    'sp.abort_verifying': { ar: 'تم استلام طلب الإيقاف؛ نتحقق من الحالة...', en: 'Abort request accepted; verifying status...' },
+    'sp.abort_failed': { ar: 'تعذر إرسال طلب الإيقاف. سيستمر تحديث الحالة، ويمكنك إعادة المحاولة.', en: 'Could not send the abort request. Status updates continue; you can retry.' },
+    'sp.monitor_failed': { ar: 'تعذر تشغيل مراقبة الفحص', en: 'Could not start scan monitoring' },
+    'sp.monitor_boot_failed': { ar: 'فشل بدء مراقب الحالة؛ أعد تحميل الصفحة بعد لحظات.', en: 'Status monitor failed to start; reload the page in a moment.' },
+  };
+
+  function currentLang() {
+    const lang = (document.documentElement.getAttribute('lang') || 'ar').slice(0, 2).toLowerCase();
+    return lang === 'en' ? 'en' : 'ar';
+  }
+
+  function t(key, params) {
+    const entry = DICT[key];
+    if (!entry) return key;
+    let text = entry[currentLang()] || entry.ar;
+    if (params) {
+      text = text.replace(/\{(\w+)\}/g, (m, name) => (
+        params[name] !== undefined ? String(params[name]) : m
+      ));
+    }
+    return text;
+  }
+
+  window.AEGIS_I18N = { dict: DICT, currentLang, t };
+  window.t = t;
+})();
