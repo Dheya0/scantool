@@ -81,7 +81,7 @@
                         <label class="auth-label" for="identifier">{{ t('auth.identifier_label') }}</label>
                         <div class="auth-input-wrap">
                             <i class="bi bi-person-vcard" aria-hidden="true"></i>
-                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder="{{ t('auth.identifier_placeholder') }}", required=True, dir="auto", **{'aria-describedby': 'identifier-hint'}) }}
+                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder=t('auth.identifier_placeholder'), required=True, dir="auto", **{'aria-describedby': 'identifier-hint'}) }}
                         </div>
                         <small class="auth-field-hint" id="identifier-hint">{{ t('auth.identifier_hint') }}</small>
                         {% if form.identifier.errors %}
@@ -98,7 +98,7 @@
                         </div>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-key" aria-hidden="true"></i>
-                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder="{{ t('auth.password_placeholder') }}", required=True, **{'aria-describedby': 'password-hint'}) }}
+                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder=t('auth.password_placeholder'), required=True, **{'aria-describedby': 'password-hint'}) }}
                             <button class="auth-password-toggle" type="button" data-password-toggle data-target="login-password" aria-label="{{ t('auth.show_password') }}" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
@@ -115,7 +115,7 @@
                     <div class="auth-captcha">
                         <label class="auth-label" for="captcha_answer">{{ t('auth.captcha_label') }}</label>
                         <div class="auth-captcha-question"><i class="bi bi-calculator" aria-hidden="true"></i><span>{{ captcha_question }} = {{ '؟' if is_rtl else '?' }}</span></div>
-                        {{ form.captcha_answer(class_="form-control auth-control", id="captcha_answer", autocomplete="off", inputmode="numeric", placeholder="{{ t('auth.captcha_placeholder') }}", required=True) }}
+                        {{ form.captcha_answer(class_="form-control auth-control", id="captcha_answer", autocomplete="off", inputmode="numeric", placeholder=t('auth.captcha_placeholder'), required=True) }}
                         {% if form.captcha_answer.errors %}
                         <div class="auth-field-errors" role="alert">
                             {% for error in form.captcha_answer.errors %}<span>{{ error|msg_tr }}</span>{% endfor %}
