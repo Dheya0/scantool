@@ -78,7 +78,7 @@
                         <label class="auth-label" for="username">{{ t('auth.username_label') }}</label>
                         <div class="auth-input-wrap">
                             <i class="bi bi-person" aria-hidden="true"></i>
-                            {{ form.username(class_="form-control auth-control", id="username", autocomplete="username", placeholder="{{ t('auth.reg_username_placeholder') }}", required=True, minlength="3", maxlength="30", dir="ltr") }}
+                            {{ form.username(class_="form-control auth-control", id="username", autocomplete="username", placeholder=t('auth.reg_username_placeholder'), required=True, minlength="3", maxlength="30", dir="ltr") }}
                         </div>
                         <small class="auth-field-hint">{{ t('auth.reg_username_hint') }}</small>
                         {% if form.username.errors %}
@@ -105,7 +105,7 @@
                         <label class="auth-label" for="password-input">{{ t('auth.password_create_label') }}</label>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-key" aria-hidden="true"></i>
-                            {{ form.password(class_="form-control auth-control", id="password-input", autocomplete="new-password", placeholder="{{ t('auth.reg_pw_placeholder') }}", required=True, minlength="8", **{'aria-describedby': 'password-strength-label'}) }}
+                            {{ form.password(class_="form-control auth-control", id="password-input", autocomplete="new-password", placeholder=t('auth.reg_pw_placeholder'), required=True, minlength="8", **{'aria-describedby': 'password-strength-label'}) }}
                             <button class="auth-password-toggle" type="button" data-password-toggle data-target="password-input" aria-label="{{ t('auth.show_password') }}" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
@@ -135,7 +135,7 @@
                         <label class="auth-label" for="confirm-password-input">{{ t('auth.confirm_password_label') }}</label>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-shield-lock" aria-hidden="true"></i>
-                            {{ form.confirm_password(class_="form-control auth-control", id="confirm-password-input", autocomplete="new-password", placeholder="{{ t('auth.reg_confirm_placeholder') }}", required=True, **{'aria-describedby': 'password-match-status'}) }}
+                            {{ form.confirm_password(class_="form-control auth-control", id="confirm-password-input", autocomplete="new-password", placeholder=t('auth.reg_confirm_placeholder'), required=True, **{'aria-describedby': 'password-match-status'}) }}
                             <button class="auth-password-toggle" type="button" data-password-toggle data-target="confirm-password-input" aria-label="{{ t('auth.reg_show_confirm') }}" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
