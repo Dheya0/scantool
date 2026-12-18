@@ -76,7 +76,7 @@ def test_progress_monitor_uses_backoff_safe_logs_and_explicit_abort_url():
     assert "this.container.dataset.abortUrl" in script
     assert "messageSpan.textContent = cleanText" in script
     assert "message.innerHTML" not in script
-    assert "لا ترسل فحصًا جديدًا" in script
+    assert "tr('sp.connection_lost'" in script
     assert "lastLogSnapshot" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
 
