@@ -36,7 +36,7 @@ def _client_dictionary_keys():
 
 
 def test_server_translation_entries_have_both_languages():
-    assert len(TRANSLATIONS) == 705
+    assert len(TRANSLATIONS) == 706
     assert "sm.type.rpc_endpoints" in TRANSLATIONS
     for key, entry in TRANSLATIONS.items():
         assert isinstance(key, str) and key
