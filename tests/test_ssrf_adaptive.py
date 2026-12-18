@@ -18,8 +18,11 @@ class FakeOAST:
     def __init__(self):
         self.checked = []
 
-    def generate_payload_url(self, prefix, param):
-        return f"id-{param}", "oast.example.test"
+    def generate_payload_url(self, prefix, param, base_payload=None):
+        host = "oast.example.test"
+        if base_payload:
+            host = base_payload.replace("{{oob_domain}}", host)
+        return f"id-{param}", host
 
     def check_interaction(self, interaction_id):
         self.checked.append(interaction_id)
