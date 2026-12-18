@@ -124,15 +124,25 @@ def test_language_query_persists_and_switches_template_context():
     assert arabic["tagline"] == "منصة الفحص الأخلاقي"
 
 
-def test_known_server_message_is_translated_in_english_mode():
+def test_known_server_messages_and_report_warnings_are_translated_in_english_mode():
     app = Flask(__name__)
     app.config.update(TESTING=True, SECRET_KEY="translation-test-secret")
     register_i18n(app)
 
     @app.get("/message-probe")
     def message_probe():
-        return jsonify(message=translate_message("تم التحقق بنجاح!"))
+        return jsonify(
+            success=translate_message("تم التحقق بنجاح!"),
+            partial_report=translate_message(
+                "اكتمل الفحص بحالة جزئية؛ راجع فجوات التغطية والمحركات التي لم تُنفّذ قبل اعتماد النتيجة."
+            ),
+            no_findings=translate_message(
+                "لم تُرصد ثغرات ضمن نطاق واختبارات هذه الجلسة. هذا لا يثبت خلو التطبيق بالكامل."
+            ),
+        )
 
     client = app.test_client()
     response = client.get("/message-probe?lang=en").get_json()
-    assert response["message"] == "Verification completed successfully!"
+    assert response["success"] == "Verification completed successfully!"
+    assert response["partial_report"].startswith("The scan ended partially.")
+    assert response["no_findings"].startswith("No vulnerabilities were observed")
