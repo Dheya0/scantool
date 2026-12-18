@@ -163,7 +163,7 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
     script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
 
     assert "__ethicalScanProgressWatchdog" in template
-    assert "v=20261212-csp1" in template
+    assert "v=20261218-i18n2" in template
     assert "{{ t('scan.wait_time_init') }}" in template
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
@@ -293,4 +293,5 @@ def test_final_report_persists_module_execution_counts():
 
 def test_site_map_script_uses_a_versioned_cache_buster():
     page = (ROOT / "scanner" / "templates" / "site_map.html").read_text(encoding="utf-8")
-    assert "v=20261212-csp1" in page
+    assert "v=20261218-i18n2" in page
+    assert "defer></script>" in page
