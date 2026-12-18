@@ -48,4 +48,12 @@ T8 = {
         "ar": "إرسال الرسالة",
         "en": "Send message",
     },
+    "auth.setup2fa_qr_alt": {
+        "ar": "رمز QR لتطبيق المصادقة الثنائية",
+        "en": "QR code for the two-factor authenticator app",
+    },
+    "auth.setup2fa_copy_secret": {
+        "ar": "نسخ المفتاح السري",
+        "en": "Copy the secret key",
+    },
 }
