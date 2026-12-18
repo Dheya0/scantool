@@ -56,4 +56,12 @@ T8 = {
         "ar": "نسخ المفتاح السري",
         "en": "Copy the secret key",
     },
+    "auth.pw_match_rule": {
+        "ar": "يجب أن تتطابق كلمتا المرور.",
+        "en": "Passwords must match.",
+    },
+    "theme.light": {
+        "ar": "تفعيل المظهر الفاتح",
+        "en": "Switch to light theme",
+    },
 }
