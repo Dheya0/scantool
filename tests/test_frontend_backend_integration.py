@@ -126,7 +126,7 @@ def test_interactive_pages_keep_their_required_dom_contracts():
         },
         "verify_2fa.html": {
             "ids": {"2fa-form", "otp-input", "submit-btn"},
-            "scripts": {"js/verfiy_2fa.js"},
+            "scripts": {"js/verify_2fa.js"},
         },
         "scan_progress.html": {
             "ids": {"btn-abort-scan", "scan-status", "status-connection", "log-terminal"},
