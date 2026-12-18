@@ -96,7 +96,7 @@ T1 = {
     'auth.email_placeholder': {'ar': 'name@example.com', 'en': 'name@example.com'},
     'auth.password_create_label': {'ar': 'كلمة المرور', 'en': 'Password'},
     'auth.confirm_password_label': {'ar': 'تأكيد كلمة المرور', 'en': 'Confirm password'},
-    'auth.confirm_password_placeholder': {'ar': 'أدخل كلمة المرور', 'en': 'Re-enter your password'},
+    'auth.confirm_password_placeholder': {'ar': 'أعد إدخال كلمة المرور', 'en': 'Re-enter your password'},
     'auth.pw_strength.strong': {'ar': 'قوية', 'en': 'Strong'},
     'auth.pw_strength.medium': {'ar': 'متوسطة', 'en': 'Medium'},
     'auth.pw_strength.weak': {'ar': 'ضعيفة', 'en': 'Weak'},
