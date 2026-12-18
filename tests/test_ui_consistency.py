@@ -158,7 +158,7 @@ def test_report_and_application_map_follow_shared_theme_tokens():
     assert "#report-container .bg-dark" in unified
     assert "#report-container .evidence-box" in unified
 
-    assert "ethicalscanner:themechange" in site_map
+    assert "aegis:themechange" in site_map
     assert "getComputedStyle(document.documentElement)" in site_map
     assert "var(--es-text" in map_template
     assert "var(--es-muted" in map_template
