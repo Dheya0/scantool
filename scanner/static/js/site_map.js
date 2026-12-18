@@ -576,6 +576,6 @@
     canvas.addEventListener("pointerup", () => { drag = null; });
     canvas.addEventListener("pointercancel", () => { drag = null; });
 
-    document.addEventListener("ethicalscanner:themechange", () => render());
+    document.addEventListener("aegis:themechange", () => render());
     render();
 })();
