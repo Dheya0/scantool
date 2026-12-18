@@ -6,18 +6,18 @@
         <div class="col-md-6 col-lg-5 col-xl-4">
             <div class="card shadow-lg border-0 rounded-4 overflow-hidden animate-fade">
                 <div class="card-header bg-primary bg-gradient py-3 text-center">
-                    <h4 class="mb-0 text-white fw-bold">إعادة تعيين كلمة المرور</h4>
+                    <h4 class="mb-0 text-white fw-bold">{{ t('auth.request_reset_title') }}</h4>
                 </div>
                 <div class="card-body p-4 p-md-5 text-center">
                     <div class="mb-4">
                         <div class="display-4 text-primary mb-3">
                             <i class="bi bi-shield-lock"></i>
                         </div>
-                        <p class="text-muted">أدخل بريدك الإلكتروني المسجل وسنرسل لك رابطاً آمناً لاستعادة الوصول إلى حسابك.</p>
+                        <p class="text-muted">{{ t('auth.request_reset_body') }}</p>
                     </div>
                     {% if not mail_available %}
                     <div class="alert alert-warning text-start small" role="alert">
-                        خدمة البريد الإلكتروني غير مهيأة في النسخة التجريبية الحالية؛ لن يتم إنشاء رابط استعادة غير موثّق أو عرضه داخل الصفحة.
+                        {{ t('auth.mail_unavailable') }}
                     </div>
                     {% endif %}
 
@@ -25,8 +25,8 @@
                         {{ form.hidden_tag() }}
 
                         <div class="mb-4">
-                            <label class="form-label d-block text-start small fw-bold text-muted">البريد الإلكتروني</label>
-                            {{ form.email(class="form-control form-control-lg bg-dark border-secondary text-white text-center" + (" is-invalid" if form.email.errors else ""), placeholder="name@example.com") }}
+                            <label class="form-label d-block text-start small fw-bold text-muted" for="{{ form.email.id }}">{{ t('auth.email_label') }}</label>
+                            {{ form.email(class="form-control form-control-lg bg-dark border-secondary text-white text-center" + (" is-invalid" if form.email.errors else ""), placeholder="{{ t('auth.email_placeholder') }}") }}
 
                             {% if form.email.errors %}
                                 {% for error in form.email.errors %}
@@ -38,7 +38,7 @@
                         <div class="d-grid gap-2">
                             {{ form.submit(class="btn btn-primary btn-lg fw-bold shadow-sm", disabled=not mail_available) }}
                             <a href="{{ url_for('main.login_route') }}" class="btn btn-link text-decoration-none text-muted small mt-2">
-                                <i class="bi bi-arrow-right me-1"></i> العودة لتسجيل الدخول
+                                <i class="bi bi-arrow-right me-1"></i> {{ t('auth.back_to_login') }}
                             </a>
                         </div>
                     </form>
