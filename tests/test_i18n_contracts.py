@@ -79,7 +79,7 @@ def test_wtforms_placeholder_attributes_use_evaluated_translations():
     """Jinja expressions passed inside quoted WTForms kwargs stay literal."""
     offenders = []
     pattern = re.compile(
-        r"\{\{\s*form\.\w+\([\s\S]*?placeholder\s*=\s*(['"])\{\{",
+        r"""\{\{\s*form\.\w+\([\s\S]*?placeholder\s*=\s*(['"])\{\{""",
         flags=re.MULTILINE,
     )
     for template in TEMPLATE_ROOT.rglob("*.html"):
