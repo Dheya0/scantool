@@ -59,6 +59,7 @@ from .utils import (_prepare_report_context, is_forbidden_target, is_valid_url,
                     redact_sensitive_text)
 from .captcha import (calculate_captcha, get_client_ip, generate_fingerprint,
                       sign_captcha, verify_captcha)
+from .i18n import resolve_lang
 
 def _active_redis_client():
     """Resolve the current app-factory Redis client instead of a stale import-time reference."""
@@ -1318,7 +1319,7 @@ def results_route(scan_id):
         "duration": str(scan_stats.get("duration") or "")[:80],
     }
 
-    lang = request.args.get("lang", "ar")
+    lang = resolve_lang(request.args.get("lang"))
     context = _prepare_report_context(results, lang)
     context["scan_status"] = status
     context["report_warning"] = report_warning
