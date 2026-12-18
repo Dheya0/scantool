@@ -22,6 +22,7 @@
   {% block head_extra %}{% endblock %}
   <link rel="stylesheet" href="{{ url_for('static', filename='css/design-system.css') }}?v=aegis1">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/unified-ui.css') }}?v=aegis1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/scarab-ops.css') }}?v=aegis1">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/aegis-theme.css') }}?v=aegis1">
 </head>
 <body data-authenticated="{{ 'true' if current_user.is_authenticated else 'false' }}"
