@@ -119,6 +119,30 @@ def test_ssrf_oob_probe_is_not_sent_when_oast_client_is_disabled():
     assert module.context.findings == []
 
 
+def test_confirmed_ssrf_oast_finding_uses_supported_severity_and_claim():
+    module = _module()
+    module.time.sleep = lambda _seconds: None
+    module.context.oob_manager = FakeOAST()
+    point = {
+        "url": "https://app.example.test/api/search-preview",
+        "method": "get",
+        "param": "source",
+        "input_location": "query",
+        "context": {"params": {"source": [""]}},
+    }
+
+    module._test_ssrf_on_point(
+        point,
+        [{"name": "OOB canary", "type": "oob", "value": "http://{{oob_domain}}"}],
+    )
+
+    assert len(module.context.findings) == 1
+    finding = module.context.findings[0]
+    assert finding["severity"] == "High"
+    assert "controlled OAST host" in finding["description"]
+    assert "arbitrary external requests" not in finding["description"]
+
+
 def test_ssrf_read_only_route_classifier_rejects_state_changes():
     assert SSRFModule._is_read_only_fetch_route(
         "https://app.example.test/api/fetch-preview"
