@@ -4,8 +4,8 @@
 <div class="container py-5">
 
     <div class="mb-4">
-        <h1 class="fw-bold">إدارة الحساب</h1>
-        <p class="text-muted">قم بتحديث معلوماتك الشخصية، وإدارة إعدادات الأمان الخاصة بك من هنا.</p>
+        <h1 class="fw-bold">{{ t('prof.title') }}</h1>
+        <p class="text-muted">{{ t('prof.sub') }}</p>
     </div>
 
     <div class="row g-4">
@@ -13,9 +13,9 @@
         <div class="col-md-4 col-lg-3">
             <div class="card p-2">
                 <div class="list-group list-group-flush" id="settings-nav">
-                    <a href="#profile-settings" class="list-group-item list-group-item-action active"><i class="bi bi-person-circle me-2"></i>المعلومات الشخصية</a>
-                    <a href="#security-settings" class="list-group-item list-group-item-action"><i class="bi bi-shield-lock-fill me-2"></i>الأمان وكلمة المرور</a>
-                    <a href="#danger-zone" class="list-group-item list-group-item-action"><i class="bi bi-exclamation-octagon-fill me-2"></i>منطقة الخطر</a>
+                    <a href="#profile-settings" class="list-group-item list-group-item-action active"><i class="bi bi-person-circle me-2"></i>{{ t('prof.nav.personal') }}</a>
+                    <a href="#security-settings" class="list-group-item list-group-item-action"><i class="bi bi-shield-lock-fill me-2"></i>{{ t('prof.nav.security') }}</a>
+                    <a href="#danger-zone" class="list-group-item list-group-item-action"><i class="bi bi-exclamation-octagon-fill me-2"></i>{{ t('prof.nav.danger') }}</a>
                 </div>
             </div>
         </div>
@@ -25,53 +25,53 @@
 
             <div id="profile-settings" class="card mb-4">
                 <div class="card-body p-4">
-                    <h5 class="fw-bold">المعلومات الشخصية</h5>
+                    <h5 class="fw-bold">{{ t('prof.personal_title') }}</h5>
                     <hr>
                     <div>
-                        <strong>اسم المستخدم:</strong> {{ current_user.username }}
+                        <strong>{{ t('prof.username') }}</strong> {{ current_user.username }}
                     </div>
                     <div>
-                        <strong>البريد الإلكتر الإلكتروني:</strong> {{ current_user.email }}
+                        <strong>{{ t('prof.email') }}</strong> {{ current_user.email }}
                     </div>
                 </div>
             </div>
 
             <div id="security-settings" class="card mb-4">
                  <div class="card-body p-4">
-                    <h5 class="fw-bold">إعدادات الأمان</h5>
+                    <h5 class="fw-bold">{{ t('prof.security_title') }}</h5>
                     <hr>
                     <!-- 2FA Management -->
                     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <div>
-                            <h6 class="mb-1 fw-bold">المصادقة الثنائية (2FA)</h6>
-                            <p class="text-muted small mb-0">أضف طبقة حماية إضافية لحسابك.</p>
+                            <h6 class="mb-1 fw-bold">{{ t('prof.2fa_title') }}</h6>
+                            <p class="text-muted small mb-0">{{ t('prof.2fa_sub') }}</p>
                         </div>
                         <div>
                              {% if current_user.is_2fa_enabled %}
                                 <div class="d-flex align-items-center">
-                                    <span class="badge text-bg-success me-2">مُفعّلة</span>
+                                    <span class="badge text-bg-success me-2">{{ t('prof.2fa_on') }}</span>
                                     <form action="{{ url_for('main.disable_2fa_route') }}" method="POST" class="mt-2">
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                         <div class="row g-2">
                                             <div class="col-12">
                                                 <input type="password" name="current_password" class="form-control form-control-sm"
-                                                       placeholder="كلمة المرور الحالية" autocomplete="current-password" required>
+                                                       placeholder="{{ t('prof.current_pw') }}" autocomplete="current-password" required>
                                             </div>
                                             <div class="col-12">
                                                 <input type="text" name="otp" class="form-control form-control-sm"
-                                                       placeholder="رمز التحقق الحالي (6 أرقام)" inputmode="numeric"
+                                                       placeholder="{{ t('prof.otp_placeholder') }}" inputmode="numeric"
                                                        pattern="[0-9]{6}" maxlength="6" required>
                                             </div>
                                             <div class="col-12">
-                                                <button type="submit" class="btn btn-sm btn-outline-danger">تأكيد تعطيل 2FA</button>
+                                                <button type="submit" class="btn btn-sm btn-outline-danger">{{ t('prof.2fa_disable_confirm') }}</button>
                                             </div>
                                         </div>
                                     </form>
                                 </div>
                             {% else %}
                                <div class="d-flex align-items-center">
-                                    <span class="badge text-bg-danger me-2">غير مُفعّلة</span>
-                                     <a href="{{ url_for('main.setup_2fa_route') }}" class="btn btn-sm btn-outline-success">تفعيل الآن</a>
+                                    <span class="badge text-bg-danger me-2">{{ t('prof.2fa_off') }}</span>
+                                     <a href="{{ url_for('main.setup_2fa_route') }}" class="btn btn-sm btn-outline-success">{{ t('prof.2fa_enable_now') }}</a>
                                 </div>
                             {% endif %}
                         </div>
@@ -79,13 +79,13 @@
                     <hr>
                     <!-- Password Change Form -->
                     <div>
-                        <h6 class="mb-3 fw-bold">تغيير كلمة المرور</h6>
+                        <h6 class="mb-3 fw-bold">{{ t('prof.change_pw_title') }}</h6>
                          <form action="{{ url_for('main.change_password_route') }}" method="POST">
                             <!-- [ID FIX] Manually render CSRF with unique ID -->
                             {{ change_password_form.csrf_token(id='csrf_token_change_pw') }}
-                            <div class="mb-2">{{ change_password_form.current_password(class="form-control", placeholder="كلمة المرور الحالية") }}</div>
-                            <div class="mb-2">{{ change_password_form.new_password(class="form-control", placeholder="كلمة المرور الجديدة") }}</div>
-                            <div class="mb-2">{{ change_password_form.confirm_new_password(class="form-control", placeholder="تأكيد كلمة المرور الجديدة") }}</div>
+                            <div class="mb-2">{{ change_password_form.current_password(class="form-control", placeholder=t('prof.current_pw')) }}</div>
+                            <div class="mb-2">{{ change_password_form.new_password(class="form-control", placeholder=t('prof.new_pw')) }}</div>
+                            <div class="mb-2">{{ change_password_form.confirm_new_password(class="form-control", placeholder=t('prof.confirm_new_pw')) }}</div>
                             <!-- [ID FIX] Manually render submit button with unique ID -->
                             {{ change_password_form.submit(class="btn btn-primary mt-2", id="submit_change_pw") }}
                          </form>
@@ -96,15 +96,15 @@
             <!-- Danger Zone Section -->
             <div id="danger-zone" class="card border-danger">
                  <div class="card-body p-4">
-                    <h5 class="fw-bold text-danger">منطقة الخطر</h5>
-                    <p class="text-muted">الإجراءات التالية لا يمكن التراجع عنها.</p>
+                    <h5 class="fw-bold text-danger">{{ t('prof.danger_title') }}</h5>
+                    <p class="text-muted">{{ t('prof.danger_sub') }}</p>
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
-                            <h6 class="mb-0 fw-bold">حذف الحساب</h6>
-                            <p class="text-muted small mb-0">سيتم حذف جميع بياناتك وفحوصاتك بشكل دائم.</p>
+                            <h6 class="mb-0 fw-bold">{{ t('prof.delete_title') }}</h6>
+                            <p class="text-muted small mb-0">{{ t('prof.delete_sub') }}</p>
                         </div>
                         <button type="button" class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#deleteAccountModal">
-                            حذف حسابي
+                            {{ t('prof.delete_button') }}
                         </button>
                     </div>
                 </div>
@@ -118,19 +118,19 @@
   <div class="modal-dialog modal-dialog-centered">
     <div class="modal-content">
       <div class="modal-header bg-danger text-white">
-        <h5 class="modal-title"><i class="bi bi-exclamation-triangle-fill me-2"></i>تأكيد حذف الحساب</h5>
-        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+        <h5 class="modal-title"><i class="bi bi-exclamation-triangle-fill me-2"></i>{{ t('prof.delete_modal_title') }}</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="{{ t('common.close') }}"></button>
       </div>
       <div class="modal-body">
-        <p class="fw-bold">هل أنت متأكد تمامًا من رغبتك في حذف حسابك؟</p>
-        <p class="text-danger">سيتم حذف جميع الفحوصات والبيانات المرتبطة بحسابك نهائيًا. لا يمكن التراجع عن هذا الإجراء.</p>
+        <p class="fw-bold">{{ t('prof.delete_modal_q') }}</p>
+        <p class="text-danger">{{ t('prof.delete_modal_warn') }}</p>
 
         <!-- Account Deletion Form -->
         <form action="{{ url_for('main.delete_account_route') }}" method="POST">
            <!-- [ID FIX] Manually render CSRF with unique ID -->
            {{ delete_account_form.csrf_token(id='csrf_token_delete_acct') }}
            <div class="mb-3">
-             {{ delete_account_form.password.label(class="form-label") }}
+             <label class="form-label" for="{{ delete_account_form.password.id }}">{{ t('prof.current_pw') }}</label>
              {{ delete_account_form.password(class="form-control", required=True) }}
            </div>
             <!-- [ID FIX] Manually render submit button with unique ID -->
