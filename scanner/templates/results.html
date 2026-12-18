@@ -192,13 +192,13 @@
             <details class="report-coverage-details mt-3">
                 <summary>{{ t('res.execution_details') }}</summary>
                 <div class="report-coverage-detail-body">
-                    <p>{{ t('res.m.requests') }} <strong>{{ report_metrics.requests_made if report_metrics.requests_made is not none else 'غير متاح' }}</strong></p>
-                    <p>{{ t('res.m.duration') }} <strong>{{ report_metrics.duration or 'غير متاحة' }}</strong></p>
-                    <p>{{ t('res.m.completed') }} <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else 'غير متاح' }}</strong> من <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else 'غير متاح' }}</strong></p>
-                    <p>{{ t('res.m.failed') }} <strong>{{ report_metrics.modules_failed if report_metrics.modules_failed is not none else 'غير متاح' }}</strong></p>
-                    <p>{{ t('res.m.skipped') }} <strong>{{ report_metrics.modules_skipped if report_metrics.modules_skipped is not none else 'غير متاح' }}</strong></p>
-                    <p>{{ t('res.m.unstarted') }} <strong>{{ report_metrics.modules_unstarted if report_metrics.modules_unstarted is not none else 'غير متاح' }}</strong></p>
-                    <p>{{ t('res.m.sourcemaps') }} <strong>{{ report_coverage.source_maps }}</strong> · تدفقات المتصفح: <strong>{{ report_coverage.browser_flows }}</strong></p>
+                    <p>{{ t('res.m.requests') }} <strong>{{ report_metrics.requests_made if report_metrics.requests_made is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.duration') }} <strong>{{ report_metrics.duration or t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.completed') }} <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else t('common.not_available') }}</strong> من <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.failed') }} <strong>{{ report_metrics.modules_failed if report_metrics.modules_failed is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.skipped') }} <strong>{{ report_metrics.modules_skipped if report_metrics.modules_skipped is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.unstarted') }} <strong>{{ report_metrics.modules_unstarted if report_metrics.modules_unstarted is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.sourcemaps') }} <strong>{{ report_coverage.source_maps }}</strong> {{ t('res.m.flows') }}  <strong>{{ report_coverage.browser_flows }}</strong></p>
                     <p>{{ t('res.collected_note') }}</p>
                     {% for title, key in [(t('res.cat.pages'), 'pages'), (t('res.cat.paths'), 'interesting_paths'), (t('res.cat.api'), 'api_endpoints'), (t('res.cat.static'), 'static_assets')] %}
                     <details class="report-coverage-details mt-2">
@@ -264,7 +264,7 @@
         </p>
         {% if authorization_cells %}
         <details class="report-coverage-details mt-2">
-          <summary>{{ t('res.mx.details') }} · {{ authorization_cells|length }} خلية</summary>
+          <summary>{{ t('res.mx.details') }} · {{ authorization_cells|length }} {{ t('res.mx.cell') }}</summary>
           <div class="report-coverage-detail-body table-responsive">
             <table class="table table-sm align-middle">
               <thead><tr><th>{{ t('res.th.identity') }}</th><th>{{ t('res.th.role') }}</th><th>{{ t('res.th.resource') }}</th><th>{{ t('res.th.operation') }}</th><th>{{ t('res.th.expected') }}</th><th>HTTP</th><th>{{ t('res.th.result') }}</th></tr></thead>
@@ -345,7 +345,7 @@
     <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="execution-audit-heading">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <strong id="execution-audit-heading"><i class="bi bi-cpu me-2 text-primary"></i>{{ t('res.engines_log') }}</strong>
-        <span class="badge {{ 'bg-success' if pipe.get('status') == 'completed' else 'bg-warning text-dark' if pipe.get('status') == 'partial' else 'bg-danger' if pipe.get('status') == 'failed' else 'bg-secondary' }}">{{ pipe.get('status', 'غير مسجل')|upper }}</span>
+        <span class="badge {{ 'bg-success' if pipe.get('status') == 'completed' else 'bg-warning text-dark' if pipe.get('status') == 'partial' else 'bg-danger' if pipe.get('status') == 'failed' else 'bg-secondary' }}">{{ {'completed':t('res.state.completed'),'partial':t('res.state.partial'),'failed':t('res.state.failed'),'running':t('res.state.running'),'skipped':t('res.state.skipped')}.get(pipe.get('status'), t('res.not_recorded')) }}</span>
       </div>
       <div class="card-body">
         <p class="small text-secondary">{{ t('res.engines_log_note') }}</p>
@@ -375,9 +375,9 @@
           <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>{{ t('res.eng.not_started') }}</small><strong>{{ counts.get('unstarted',coverage.get('unstarted_modules',[])|length) }}</strong></div></div>
         </div>
         <div class="row g-2 small mb-3">
-          <div class="col-md-4">{{ t('res.eng.execution') }} <strong>{{ coverage.get('module_execution_completeness','غير متاح') }}</strong></div>
-          <div class="col-md-4">{{ t('res.eng.surface') }} <strong>{{ coverage.get('surface_coverage_completeness','غير متاح') }}</strong></div>
-          <div class="col-md-4">{{ t('res.eng.total') }} <strong>{{ coverage.get('overall_coverage_completeness','غير متاح') }}</strong></div>
+          <div class="col-md-4">{{ t('res.eng.execution') }} <strong>{{ coverage.get('module_execution_completeness',t('common.not_available')) }}</strong></div>
+          <div class="col-md-4">{{ t('res.eng.surface') }} <strong>{{ coverage.get('surface_coverage_completeness',t('common.not_available')) }}</strong></div>
+          <div class="col-md-4">{{ t('res.eng.total') }} <strong>{{ coverage.get('overall_coverage_completeness',t('common.not_available')) }}</strong></div>
         </div>
         {% if coverage.get('module_states') %}
         <details class="report-coverage-details mb-3"><summary>{{ t('res.per_engine_status') }} · {{ coverage.get('module_states',{})|length }}</summary>
