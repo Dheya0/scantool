@@ -396,52 +396,52 @@
             <div class="d-flex justify-content-between align-items-start gap-3 mb-3">
                 <div>
                     <div class="small text-danger fw-bold mb-1">EXPLICIT AUTHORIZATION REQUIRED</div>
-                    <h2 class="h5 fw-bold mb-1" id="critical-route-dialog-title">تنبيه: هذا مسار حساس</h2>
-                    <p class="small text-secondary mb-0">لن يبدأ أي اختبار نشط قبل إكمال الإقرار أدناه.</p>
+                    <h2 class="h5 fw-bold mb-1" id="critical-route-dialog-title">{{ t('sm.sensitive_warning') }}</h2>
+                    <p class="small text-secondary mb-0">{{ t('sm.no_test_before') }}</p>
                 </div>
-                <button class="btn btn-sm btn-outline-secondary" type="button" id="critical-route-dialog-close" aria-label="إغلاق">×</button>
+                <button class="btn btn-sm btn-outline-secondary" type="button" id="critical-route-dialog-close" aria-label="{{ t('common.close') }}">×</button>
             </div>
             <div class="dialog-warning mb-3">
-                تصنيف المسار مبني على مؤشرات في عنوانه وبنية التطبيق، ولا يعني بحد ذاته وجود ثغرة. الاختبار النشط يرسل طلبات تجريبية وقد يظهر في سجلات الموقع أو يؤثر في الخدمة.
+                {{ t('sm.classification_note') }}
             </div>
             <div class="small mb-3">
-                <div class="text-secondary mb-1">المسار المحدد</div>
+                <div class="text-secondary mb-1">{{ t('sm.selected_route') }}</div>
                 <code id="critical-route-selected-locator" class="text-break"></code>
-                <div class="text-secondary mt-2">سبب التصنيف</div>
+                <div class="text-secondary mt-2">{{ t('sm.class_reason') }}</div>
                 <span id="critical-route-selected-reason"></span>
             </div>
             <form method="post" action="{{ active_test_url }}" id="critical-route-authorization-form">
                 <input type="hidden" name="csrf_token" value="{{ active_test_csrf_token }}">
                 <input type="hidden" name="route_key" id="critical-route-key">
                 <div class="mb-3">
-                    <label class="form-label fw-bold" for="critical-route-target-url">عنوان الاختبار الفعلي</label>
+                    <label class="form-label fw-bold" for="critical-route-target-url">{{ t('sm.test_url') }}</label>
                     <input class="form-control" type="url" name="target_url" id="critical-route-target-url" required>
-                    <div class="form-text">يجب أن يطابق العنوان المسار والمضيف والمنفذ المسجلين في الخريطة. استبدل أي جزء {id} بمعرّف اختباري مصرح به. ستُختبر أسماء معاملات الاستعلام المكتشفة لهذا المسار فقط، ويجب أن تكون قيمة كل معامل ESSCAN_TEST؛ أي قيمة حقيقية ستُرفض.</div>
+                    <div class="form-text">{{ t('sm.test_url_help') }}</div>
                 </div>
                 <div class="acknowledgement mb-3">
                     <div class="form-check mb-2">
                         <input class="form-check-input" type="checkbox" value="yes" name="authorization_confirmed" id="critical-route-authorization-confirmed" required>
                         <label class="form-check-label" for="critical-route-authorization-confirmed">
-                            أؤكد أنني مالك الموقع أو أن لدي تفويضًا كتابيًا ساريًا من مالكه لاختبار هذا المسار المحدد.
+                            {{ t('sm.ack.ownership') }}
                         </label>
                     </div>
                     <div class="form-check">
                         <input class="form-check-input" type="checkbox" value="yes" name="risk_acknowledged" id="critical-route-risk-acknowledged" required>
                         <label class="form-check-label" for="critical-route-risk-acknowledged">
-                            أفهم أن الطلبات النشطة قد تُسجل أو ترفع الحمل أو تُظهر سلوكًا غير متوقع، وأتحمل مسؤولية التحقق من التفويض والتنسيق مع مالك الموقع بشأن وقت الاختبار ونطاقه.
+                            {{ t('sm.ack.risk') }}
                         </label>
                     </div>
                 </div>
                 <p class="small text-secondary">
-                    سيُشغّل فحصًا محدودًا على المسار المختار فقط باستخدام مجسات غير مدمرة. لا يرسل أوامر حذف أو شراء أو تحويل أو تغيير حالة، ويمنع الطلبات الخارجة عن المسار. هذا الإقرار يسجل موافقتك ولا يُعد إعفاءً قانونيًا أو نقلًا تلقائيًا لمسؤولية أي طرف.
+                    {{ t('sm.ack.limited') }}
                 </p>
                 <div class="mb-3">
-                    <label class="form-label small fw-bold" for="critical-route-confirmation-phrase">اكتب العبارة التالية للتأكيد: AUTHORIZE ACTIVE TEST</label>
+                    <label class="form-label small fw-bold" for="critical-route-confirmation-phrase">{{ t('sm.confirm_phrase') }}</label>
                     <input class="form-control" type="text" name="typed_confirmation" id="critical-route-confirmation-phrase" autocomplete="off" required>
                 </div>
                 <div class="d-flex justify-content-end gap-2">
-                    <button class="btn btn-outline-secondary" type="button" id="critical-route-dialog-cancel">إلغاء</button>
-                    <button class="btn btn-danger fw-bold" type="submit" id="critical-route-submit">تأكيد الموافقة وبدء الاختبار النشط</button>
+                    <button class="btn btn-outline-secondary" type="button" id="critical-route-dialog-cancel">{{ t('common.cancel') }}</button>
+                    <button class="btn btn-danger fw-bold" type="submit" id="critical-route-submit">{{ t('sm.confirm_active_test') }}</button>
                 </div>
             </form>
         </div>
