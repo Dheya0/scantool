@@ -63,6 +63,23 @@ def test_all_first_party_javascript_translation_calls_exist_in_client_dictionary
     assert not missing, f"Missing client translations: {missing}"
 
 
+
+def test_wtforms_placeholder_attributes_use_evaluated_translations():
+    """Jinja expressions passed inside quoted WTForms kwargs stay literal."""
+    offenders = []
+    pattern = re.compile(
+        r"\\{\\{\\s*form\\.\\w+\\([\\s\\S]*?placeholder\\s*=\\s*(['\"])\\{\\{",
+        flags=re.MULTILINE,
+    )
+    for template in TEMPLATE_ROOT.rglob("*.html"):
+        source = template.read_text(encoding="utf-8")
+        if pattern.search(source):
+            offenders.append(template.name)
+    assert not offenders, (
+        "WTForms placeholders must receive evaluated Jinja expressions, "
+        "not quoted Jinja source: " + ", ".join(sorted(offenders))
+    )
+
 def test_language_query_persists_and_switches_template_context():
     app = Flask(__name__)
     app.config.update(TESTING=True, SECRET_KEY="translation-test-secret")
