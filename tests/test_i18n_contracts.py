@@ -46,6 +46,16 @@ def test_server_translation_entries_have_both_languages():
         assert isinstance(entry["en"], str)
 
 
+
+def test_translation_values_do_not_expose_escaped_unicode_sequences():
+    assert "party’s liability" in TRANSLATIONS["sm.ack.limited"]["en"]
+    for key, entry in TRANSLATIONS.items():
+        for language, value in entry.items():
+            assert not re.search(r"\\\\u[0-9a-fA-F]{4}", value), (
+                f"{key}.{language} contains a literal Unicode escape"
+            )
+
+
 def test_all_template_translation_calls_exist_on_server():
     refs = _literal_translation_refs(TEMPLATE_ROOT.glob("*.html"))
     # Empty is valid before the full AEGIS template pass is ported; once
