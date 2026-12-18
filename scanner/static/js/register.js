@@ -1,5 +1,12 @@
 // static/js/register.js
 
+const t = (key, fallback) => {
+    const translator = window.AEGIS_I18N && window.AEGIS_I18N.t;
+    if (typeof translator !== 'function') return fallback;
+    const value = translator(key);
+    return value === key || value == null ? fallback : value;
+};
+
 class PasswordStrengthValidator {
     constructor(passwordInputId, progressContainerId, reqsConfig) {
         // --- 1. تخزين عناصر DOM ---
@@ -69,7 +76,7 @@ class PasswordStrengthValidator {
         this.progressBar.style.width = `${strength}%`;
         this.progressBar.setAttribute('aria-valuenow', String(Math.round(strength)));
         if (this.strengthLabel) {
-            this.strengthLabel.textContent = strength === 100 ? 'قوية' : strength >= 60 ? 'متوسطة' : 'ضعيفة';
+            this.strengthLabel.textContent = strength === 100 ? t('pw.strength.strong', 'Strong') : strength >= 60 ? t('pw.strength.medium', 'Medium') : t('pw.strength.weak', 'Weak');
         }
         
         // تغيير لون شريط التقدم
@@ -88,11 +95,11 @@ class PasswordStrengthValidator {
 document.addEventListener('DOMContentLoaded', () => {
     // إعداد المتطلبات هنا
     const requirementsConfig = {
-        length: { id: 'req-length', re: /.{8,}/, label: '8 أحرف على الأقل' },
-        upper:  { id: 'req-upper', re: /[A-Z]/, label: 'حرف إنجليزي كبير' },
-        lower:  { id: 'req-lower', re: /[a-z]/, label: 'حرف إنجليزي صغير' },
-        number: { id: 'req-number', re: /[0-9]/, label: 'رقم واحد على الأقل' },
-        special:{ id: 'req-special', re: /[\W_]/, label: 'رمز خاص واحد على الأقل' }
+        length: { id: 'req-length', re: /.{8,}/, label: t('pw.rule.length', 'At least 8 characters') },
+        upper:  { id: 'req-upper', re: /[A-Z]/, label: t('pw.rule.upper', 'One uppercase letter') },
+        lower:  { id: 'req-lower', re: /[a-z]/, label: t('pw.rule.lower', 'One lowercase letter') },
+        number: { id: 'req-number', re: /[0-9]/, label: t('pw.rule.digit', 'At least one digit') },
+        special:{ id: 'req-special', re: /[\W_]/, label: t('pw.rule.symbol', 'One special character') }
     };
     
     // إنشاء نسخة جديدة من الكلاس
