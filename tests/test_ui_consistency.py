@@ -327,5 +327,5 @@ def test_robots_and_retryable_503_contracts_are_registered():
 
 def test_dashboard_preview_uses_an_existing_static_asset():
     template = read("scanner/templates/index.html")
-    assert "images/dashboard.png" in template
-    assert (STATIC / "images" / "dashboard.png").is_file()
+    assert "images/hero-shield.svg" in template
+    assert (STATIC / "images" / "hero-shield.svg").is_file()
