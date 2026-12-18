@@ -1,0 +1,105 @@
+"""Regression tests for AEGIS server/browser translation contracts."""
+import re
+from pathlib import Path
+
+from flask import Flask, jsonify
+
+from scanner.i18n import (
+    EN,
+    TRANSLATIONS,
+    get_lang,
+    register_i18n,
+    t,
+    translate_message,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+JS_ROOT = ROOT / "scanner" / "static" / "js"
+TEMPLATE_ROOT = ROOT / "scanner" / "templates"
+
+
+def _literal_translation_refs(paths):
+    pattern = re.compile(r"""\bt\(\s*(['"])([^'"]+)\1""")
+    found = set()
+    for path in paths:
+        source = path.read_text(encoding="utf-8")
+        found.update(match.group(2) for match in pattern.finditer(source))
+    return found
+
+
+def _client_dictionary_keys():
+    source = (JS_ROOT / "i18n.js").read_text(encoding="utf-8")
+    return set(
+        re.findall(r"""^\s*['"]([^'"]+)['"]\s*:\s*\{""", source, re.MULTILINE)
+    )
+
+
+def test_server_translation_entries_have_both_languages():
+    assert len(TRANSLATIONS) == 705
+    assert "sm.type.rpc_endpoints" in TRANSLATIONS
+    for key, entry in TRANSLATIONS.items():
+        assert isinstance(key, str) and key
+        assert set(("ar", "en")).issubset(entry)
+        assert isinstance(entry["ar"], str)
+        assert isinstance(entry["en"], str)
+
+
+def test_all_template_translation_calls_exist_on_server():
+    refs = _literal_translation_refs(TEMPLATE_ROOT.glob("*.html"))
+    assert refs, "Expected templates to contain server translation calls."
+    missing = sorted(refs - TRANSLATIONS.keys())
+    assert not missing, f"Missing server translations: {missing}"
+
+
+def test_all_first_party_javascript_translation_calls_exist_in_client_dictionary():
+    scripts = [
+        path for path in JS_ROOT.glob("*.js")
+        if path.name not in {"bootstrap.bundle.min.js", "i18n.js"}
+    ]
+    refs = _literal_translation_refs(scripts)
+    missing = sorted(refs - _client_dictionary_keys())
+    assert not missing, f"Missing client translations: {missing}"
+
+
+def test_language_query_persists_and_switches_template_context():
+    app = Flask(__name__)
+    app.config.update(TESTING=True, SECRET_KEY="translation-test-secret")
+    register_i18n(app)
+
+    @app.get("/language-probe")
+    def language_probe():
+        return jsonify(
+            lang=get_lang(),
+            tagline=t("app.tagline"),
+            formatted=t("sm.cluster_note", n=3),
+        )
+
+    client = app.test_client()
+    english = client.get("/language-probe?lang=en").get_json()
+    assert english["lang"] == EN
+    assert english["tagline"] == "Ethical Web Scanner"
+    assert english["formatted"].startswith("3 elements grouped")
+
+    # The selection is session-persisted, so the query parameter is no longer
+    # required on the next request.
+    persisted = client.get("/language-probe").get_json()
+    assert persisted["lang"] == EN
+
+    arabic = client.get("/language-probe?lang=ar").get_json()
+    assert arabic["lang"] == "ar"
+    assert arabic["tagline"] == "منصة الفحص الأخلاقي"
+
+
+def test_known_server_message_is_translated_in_english_mode():
+    app = Flask(__name__)
+    app.config.update(TESTING=True, SECRET_KEY="translation-test-secret")
+    register_i18n(app)
+
+    @app.get("/message-probe")
+    def message_probe():
+        return jsonify(message=translate_message("تم التحقق بنجاح!"))
+
+    client = app.test_client()
+    response = client.get("/message-probe?lang=en").get_json()
+    assert response["message"] == "Verification completed successfully!"
