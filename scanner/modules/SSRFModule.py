@@ -240,21 +240,34 @@ class SSRFModule(ScannerModule):
 
             # --- 1. الكشف خارج النطاق (OOB عبر interactsh) ---
             if payload_type == 'oob':
-                if not self.context.oob_manager:
+                oob_manager = getattr(self.context, "oob_manager", None)
+                # Do not send the disabled-manager sentinel to the target. A missing
+                # or unverified OAST client must produce a truthful skipped state.
+                if oob_manager is None or getattr(oob_manager, "enabled", False) is not True:
                     continue
 
-                interaction_id, final_payload = self.context.oob_manager.generate_payload_url(
+                interaction_id, final_payload = oob_manager.generate_payload_url(
                     prefix="ssrf", param=point['param'], base_payload=payload_value
                 )
+                if (
+                    not interaction_id
+                    or interaction_id == "oob-disabled"
+                    or not final_payload
+                    or "oob-disabled.invalid" in str(final_payload)
+                ):
+                    continue
 
                 self._send_payload(point, final_payload)
                 time.sleep(3)
 
-                if self.context.oob_manager.check_interaction(interaction_id):
+                if oob_manager.check_interaction(interaction_id):
                     self._report_vulnerability(
                         name="Server-Side Request Forgery (OOB/Blind Confirmed)",
-                        severity="Critical",
-                        description=f"The parameter '{point['param']}' allows arbitrary external requests.",
+                        severity="High",
+                        description=(
+                            f"The parameter '{point['param']}' caused a server-side "
+                            "request to the controlled OAST host."
+                        ),
                         point=point, payload=final_payload,
                         proof=f"Received interaction for unique ID: {interaction_id}"
                     )
