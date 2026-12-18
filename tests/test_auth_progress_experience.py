@@ -130,7 +130,7 @@ def test_progress_routes_surface_rq_worker_pickup_state():
     assert "'worker_state': rq_job_status" in routes
     assert "initial_phase=initial_phase" in routes
     page = read("scanner/templates/scan_progress.html")
-    assert "{{ initial_phase or 'تهيئة المحرك' }}" in page
+    assert "{{ initial_phase or t('scan.init_engine') }}" in page
 
 
 def test_global_design_system_is_loaded_after_page_styles():
