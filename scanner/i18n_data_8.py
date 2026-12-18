@@ -44,4 +44,8 @@ T8 = {
         "ar": "الطريقة غير محددة",
         "en": "Method not specified",
     },
+    "contact.submit": {
+        "ar": "إرسال الرسالة",
+        "en": "Send message",
+    },
 }
