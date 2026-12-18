@@ -2,6 +2,20 @@
  * Ethical Scanner - resilient live scan monitor.
  * Scan execution is owned by RQ; this client observes durable server state only.
  */
+
+const tr = (key, fallback) => {
+    const translator = window.AEGIS_I18N && window.AEGIS_I18N.t;
+    if (typeof translator !== 'function') return fallback;
+    const value = translator(key);
+    return value === key || value == null ? fallback : value;
+};
+
+const uiLocale = () => (
+    window.AEGIS_I18N && typeof window.AEGIS_I18N.currentLang === 'function'
+        ? window.AEGIS_I18N.currentLang()
+        : ((document.documentElement.lang || 'ar').slice(0, 2).toLowerCase() === 'en' ? 'en' : 'ar')
+);
+
 class ScanProgressManager {
     constructor(containerId) {
         this.container = document.getElementById(containerId);
@@ -80,18 +94,18 @@ class ScanProgressManager {
 
     _statusLabel(status) {
         const labels = {
-            queued: 'بانتظار عامل التنفيذ',
-            started: 'بدأ التنفيذ',
-            running: 'قيد التنفيذ',
-            deferred: 'بانتظار الموارد',
-            scheduled: 'مجدول',
-            aborting: 'جارٍ إيقاف الفحص وحفظ النتائج',
-            completed: 'اكتمل التقييم',
-            partial: 'اكتمل التقييم جزئيًا — راجع فجوات التغطية',
-            error: 'تعذر إكمال التقييم',
-            aborted: 'تم إيقاف التقييم'
+            queued: tr('sp.waiting_worker', 'Waiting for the execution worker'),
+            started: tr('sp.started', 'Execution started'),
+            running: tr('sp.running', 'Running'),
+            deferred: tr('sp.awaiting_resources', 'Awaiting resources'),
+            scheduled: tr('sp.scheduled', 'Scheduled'),
+            aborting: tr('sp.aborting', 'Stopping the scan and saving results'),
+            completed: tr('sp.assessed', 'Assessment completed'),
+            partial: tr('sp.assessed_partial', 'Assessment partially completed — review coverage gaps'),
+            error: tr('sp.assessment_failed', 'Assessment could not complete'),
+            aborted: tr('sp.assessed_aborted', 'Assessment aborted')
         };
-        return labels[status] || 'حالة الفحص: ' + status;
+        return labels[status] || tr('sp.scan_status', 'Scan status: ') + status;
     }
 
     _updateStatusLabel(status) {
@@ -127,19 +141,19 @@ class ScanProgressManager {
         const runningDelta = isRunning ? Math.max(0, (Date.now() - this.lastServerTime) / 1000) : 0;
         const elapsed = Math.floor(this.lastServerElapsed + runningDelta);
         if (['queued', 'deferred', 'scheduled'].includes(this.scanStatus)) {
-            this.elements.elapsedTime.textContent = 'وقت الانتظار: ' + this._formatDuration(this.lastQueueWait);
+            this.elements.elapsedTime.textContent = tr('sp.wait_time', 'Wait time: ') + this._formatDuration(this.lastQueueWait);
         } else {
-            this.elements.elapsedTime.textContent = 'زمن التنفيذ: ' + this._formatDuration(elapsed);
+            this.elements.elapsedTime.textContent = tr('sp.exec_time', 'Execution time: ') + this._formatDuration(elapsed);
         }
     }
 
     _setConnectionState(state) {
         if (!this.elements.connection || !this.elements.connectionText) return;
         const labels = {
-            connecting: 'جارٍ قراءة حالة الفحص',
-            connected: 'متصل · التحديث حي',
-            retrying: 'إعادة الاتصال · المحاولة ' + Math.max(1, this.consecutiveFetchFailures),
-            offline: 'تعذر تحديث الحالة مؤقتًا'
+            connecting: tr('sp.reading_status', 'Reading scan status'),
+            connected: tr('sp.connected_live', 'Connected · live updates'),
+            retrying: tr('sp.reconnect_attempt', 'Reconnecting · attempt ') + Math.max(1, this.consecutiveFetchFailures),
+            offline: tr('sp.update_failed', 'Status update temporarily failed')
         };
         this.elements.connection.dataset.state = state;
         this.elements.connectionText.textContent = labels[state] || labels.connecting;
@@ -201,7 +215,7 @@ class ScanProgressManager {
                     finalUrl.pathname === new URL(this.loginUrl, window.location.origin).pathname) {
                     if (this.elements.connection) this.elements.connection.dataset.state = 'offline';
                     this._setText(this.elements.connectionText, 'انتهت جلسة الدخول؛ سجّل الدخول لمتابعة التقرير');
-                    this._setText(this.elements.lastUpdate, 'بعد تسجيل الدخول يمكنك فتح التقرير المحفوظ من سجل الفحوصات.');
+                    this._setText(this.elements.lastUpdate, tr('sp.login_hint', 'After signing in, open the saved report from scan history.'));
                 }
             }
         } catch (error) {
@@ -264,13 +278,13 @@ class ScanProgressManager {
             this.nextPollDelay = Math.min(15000, 1500 * Math.pow(2, Math.min(this.consecutiveFetchFailures, 4)));
             this._setConnectionState(this.consecutiveFetchFailures >= 5 ? 'offline' : 'retrying');
             if (this.elements.lastUpdate) {
-                const detail = error && error.message ? String(error.message).slice(0, 120) : 'تعذر الوصول إلى حالة المهمة';
-                this.elements.lastUpdate.textContent = 'تعذر تحديث الحالة (' + detail + ')؛ ستتم إعادة المحاولة تلقائيًا.';
+                const detail = error && error.message ? String(error.message).slice(0, 120) : tr('sp.task_unreachable', 'Task status unreachable');
+                this.elements.lastUpdate.textContent = tr('sp.update_error', 'Could not update status (') + detail + tr('sp.will_retry', '); retrying automatically.');
             }
             if (this.consecutiveFetchFailures === 3 && this.elements.logTerminal) {
                 const warning = document.createElement('div');
                 warning.className = 'log-line text-warning';
-                warning.textContent = 'انقطع الاتصال بخدمة الحالة مؤقتًا. ستتم إعادة المحاولة تلقائيًا؛ لا ترسل فحصًا جديدًا.';
+                warning.textContent = tr('sp.connection_lost', 'Connection to the status service was lost. Retrying automatically; do not start a new scan.');
                 this.elements.logTerminal.appendChild(warning);
             }
             // Keep the actual scan status and phase visible; connection health is a separate state.
@@ -322,13 +336,13 @@ class ScanProgressManager {
         });
         const terminal = ['completed', 'partial', 'error', 'aborted'].includes(this.scanStatus);
         const meta = {
-            queued: ['بانتظار', 'queued'], unstarted: ['لم يبدأ', 'unstarted'],
-            running: ['قيد التشغيل', 'running'], completed: ['مكتمل', 'completed'],
-            partial: ['جزئي', 'partial'], cached: ['مخزّن', 'cached'],
-            failed: ['فشل', 'failed'], timed_out: ['انتهت المهلة', 'failed'],
-            skipped: ['متجاوز', 'skipped'], rejected: ['مرفوض / غير مجدول', 'rejected'],
-            passive: ['مراقب سلبي', 'passive'], not_scheduled: ['محدد ولم يُجدول', 'not-scheduled'],
-            unselected: ['متاح · غير محدد', 'unselected']
+            queued: [tr('sp.st.waiting', 'Waiting'), 'queued'], unstarted: [tr('sp.st.not_started', 'Not started'), 'unstarted'],
+            running: [tr('sp.st.running', 'Running'), 'running'], completed: [tr('sp.st.completed', 'Completed'), 'completed'],
+            partial: [tr('sp.st.partial', 'Partial'), 'partial'], cached: [tr('sp.st.deferred', 'Stored'), 'cached'],
+            failed: [tr('sp.st.failed', 'Failed'), 'failed'], timed_out: [tr('sp.st.timeout', 'Timed out'), 'failed'],
+            skipped: [tr('sp.st.skipped', 'Skipped'), 'skipped'], rejected: [tr('sp.st.rejected', 'Rejected / not scheduled'), 'rejected'],
+            passive: [tr('sp.st.passive', 'Passive monitor'), 'passive'], not_scheduled: [tr('sp.st.selected', 'Selected but not scheduled'), 'not-scheduled'],
+            unselected: [tr('sp.st.available', 'Available · not selected'), 'unselected']
         };
         const scheduledSet = new Set(scheduled);
         const moduleNames = [...new Set([...available, ...scheduled, ...selected, ...passive, ...rejectedByName.keys(), ...Object.keys(states)])].slice(0, 500);
@@ -342,7 +356,7 @@ class ScanProgressManager {
             else if (selected.has(name)) state = 'not_scheduled';
             else state = 'unselected';
             let detail = typeof details[name] === 'string' ? details[name].slice(0, 180) : '';
-            if (state === 'rejected') detail = rejectedByName.get(name) || 'تعذر إدراج المحرك في خطة التنفيذ.';
+            if (state === 'rejected') detail = rejectedByName.get(name) || tr('sp.plan_fail', 'Could not fit the engine into the execution plan.');
             return { name, state, detail };
         });
         const signature = JSON.stringify({ status: this.scanStatus, available, scheduled, entries });
@@ -352,7 +366,7 @@ class ScanProgressManager {
         if (!entries.length) {
             const empty = document.createElement('p');
             empty.className = 'scan-engine-empty';
-            empty.textContent = 'بانتظار استلام فهرس المحركات من عامل التنفيذ…';
+            empty.textContent = tr('sp.awaiting_index', 'Waiting for the engine index from the worker…');
             fragment.appendChild(empty);
         } else {
             entries.forEach(entry => {
@@ -371,11 +385,11 @@ class ScanProgressManager {
                 heading.appendChild(badge);
                 row.appendChild(heading);
                 let source = '';
-                if (passive.has(entry.name)) source = 'مراقب سلبي يحلل الاستجابات المرصودة';
-                else if (autoEnabled.has(entry.name)) source = 'أُضيف تلقائياً ضمن خطة الفحص';
-                else if (selected.has(entry.name)) source = 'محدد في إعدادات الفحص';
-                else if (entry.state === 'unselected') source = 'محرك مسجل ومتاح لكنه غير محدد لهذه الجلسة';
-                else if (entry.state === 'not_scheduled') source = 'تم تحديد المحرك لكنه لم يدخل جدول التنفيذ';
+                if (passive.has(entry.name)) source = tr('sp.passive_note', 'Passive monitor analyzing observed responses');
+                else if (autoEnabled.has(entry.name)) source = tr('sp.auto_added', 'Auto-added within the scan plan');
+                else if (selected.has(entry.name)) source = tr('sp.selected_settings', 'Selected in scan settings');
+                else if (entry.state === 'unselected') source = tr('sp.registered_note', 'Registered and available but not selected for this session');
+                else if (entry.state === 'not_scheduled') source = tr('sp.scheduled_note', 'Engine selected but not entered into the schedule');
                 if (source) {
                     const note = document.createElement('small');
                     note.className = 'scan-engine-source';
@@ -394,11 +408,11 @@ class ScanProgressManager {
         container.replaceChildren(fragment);
         const active = entries.filter(item => item.state === 'running').length;
         const summary = [
-            available.length.toLocaleString('ar') + ' متاح',
-            scheduled.length.toLocaleString('ar') + ' مجدول',
-            active.toLocaleString('ar') + ' نشط'
+            available.length.toLocaleString(uiLocale()) + ' ' + tr('sp.avail', 'Available'),
+            scheduled.length.toLocaleString(uiLocale()) + ' ' + tr('sp.sched', 'Scheduled'),
+            active.toLocaleString(uiLocale()) + ' ' + tr('sp.active', 'Active')
         ];
-        if (importFailures.length) summary.push(importFailures.length.toLocaleString('ar') + ' تعذر تحميلها');
+        if (importFailures.length) summary.push(importFailures.length.toLocaleString(uiLocale()) + ' ' + tr('sp.load_failed', 'failed to load'));
         this._setText(this.elements.moduleMeta, summary.join(' · '));
     }
 
@@ -422,7 +436,7 @@ class ScanProgressManager {
         this.lastServerTime = Date.now();
         this._renderElapsed();
         if (this.elements.lastUpdate) {
-            this.elements.lastUpdate.textContent = 'آخر تحديث: ' + new Intl.DateTimeFormat('ar', {
+            this.elements.lastUpdate.textContent = tr('sp.last_update', 'Last update: ') + new Intl.DateTimeFormat(uiLocale(), {
                 hour: '2-digit', minute: '2-digit', second: '2-digit'
             }).format(new Date());
         }
@@ -442,19 +456,19 @@ class ScanProgressManager {
         const totalModules = this._number(live.modules_total);
         this._renderModuleStates(data);
 
-        this._setText(this.elements.statRequests, requests.toLocaleString('ar'));
-        this._setText(this.elements.statVulns, vulnerabilities.toLocaleString('ar'));
-        this._setText(this.elements.statErrors, errors.toLocaleString('ar'));
-        this._setText(this.elements.statBlocked, blocked.toLocaleString('ar'));
+        this._setText(this.elements.statRequests, requests.toLocaleString(uiLocale()));
+        this._setText(this.elements.statVulns, vulnerabilities.toLocaleString(uiLocale()));
+        this._setText(this.elements.statErrors, errors.toLocaleString(uiLocale()));
+        this._setText(this.elements.statBlocked, blocked.toLocaleString(uiLocale()));
 
         const moduleDone = completed + cached;
         const modulePercent = totalModules > 0 ? Math.min(100, Math.round((moduleDone / totalModules) * 100)) : 0;
         this._setText(this.elements.statModulesProgress, totalModules > 0
-            ? moduleDone.toLocaleString('ar') + ' / ' + totalModules.toLocaleString('ar')
+            ? moduleDone.toLocaleString(uiLocale()) + ' / ' + totalModules.toLocaleString(uiLocale())
             : 'غير متاح');
         this._setText(this.elements.statModuleSummary,
-            completed.toLocaleString('ar') + ' / ' + cached.toLocaleString('ar') + ' / ' +
-            active.toLocaleString('ar') + ' / ' + failed.toLocaleString('ar'));
+            completed.toLocaleString(uiLocale()) + ' / ' + cached.toLocaleString(uiLocale()) + ' / ' +
+            active.toLocaleString(uiLocale()) + ' / ' + failed.toLocaleString(uiLocale()));
         if (this.elements.modulesProgressBar) {
             this.elements.modulesProgressBar.style.width = modulePercent + '%';
             this.elements.modulesProgressBar.setAttribute('aria-valuenow', String(modulePercent));
@@ -463,33 +477,33 @@ class ScanProgressManager {
         if (operationLimit > 0) {
             const budgetPercent = Math.min(100, Math.round((operations / operationLimit) * 100));
             this._setText(this.elements.networkBudgetText,
-                operations.toLocaleString('ar') + ' / ' + operationLimit.toLocaleString('ar'));
+                operations.toLocaleString(uiLocale()) + ' / ' + operationLimit.toLocaleString(uiLocale()));
             if (this.elements.networkBudgetBar) {
                 this.elements.networkBudgetBar.style.width = budgetPercent + '%';
                 this.elements.networkBudgetBar.setAttribute('aria-valuenow', String(budgetPercent));
                 this.elements.networkBudgetBar.classList.toggle('bg-warning', budgetPercent >= 90);
             }
         } else {
-            this._setText(this.elements.networkBudgetText, 'غير متاح');
+            this._setText(this.elements.networkBudgetText, tr('sp.not_available', 'Not available'));
         }
 
         const hasRate = live.network_rate_per_second !== undefined && live.network_rate_per_second !== null && live.network_rate_per_second !== '';
         const rate = hasRate ? this._number(live.network_rate_per_second) : null;
         const waits = this._number(live.rate_limit_waits);
         this._setText(this.elements.networkRateText, hasRate
-            ? rate.toLocaleString('ar') + ' طلب/ث · ' + waits.toLocaleString('ar') + ' انتظار'
+            ? rate.toLocaleString(uiLocale()) + ' ' + tr('sp.req_rate', 'req/s · ') + waits.toLocaleString(uiLocale()) + ' ' + tr('sp.idle', 'idle')
             : 'غير متاح');
 
         const budgetReason = String(live.resource_budget_exhausted || '');
         if (budgetReason && this.elements.resourceBudgetAlert) {
             const reasonLabels = {
-                network_operations: 'تم بلوغ الحد الأقصى لعمليات الشبكة. لن تُرسل طلبات إضافية إلى الهدف.',
-                wall_clock: 'انتهت ميزانية زمن الفحص. يحافظ المحرك على النتائج التي جُمعت.',
-                cpu_time: 'تم بلوغ ميزانية وقت المعالج لهذه الجلسة.',
-                memory: 'تم بلوغ حد الذاكرة المسموح به لهذه الجلسة.'
+                network_operations: tr('sp.budget.network', 'The network operation cap was reached. No further requests will be sent to the target.'),
+                wall_clock: tr('sp.budget.time', 'The scan time budget expired. The engine keeps the collected results.'),
+                cpu_time: tr('sp.budget.cpu', 'The CPU time budget for this session was reached.'),
+                memory: tr('sp.budget.memory', 'The allowed memory limit for this session was reached.')
             };
             this.elements.resourceBudgetAlert.textContent =
-                reasonLabels[budgetReason] || 'تم بلوغ أحد حدود موارد الفحص.';
+                reasonLabels[budgetReason] || tr('sp.budget.limit', 'A scan resource limit was reached.');
             this.elements.resourceBudgetAlert.hidden = false;
         } else if (this.elements.resourceBudgetAlert) {
             this.elements.resourceBudgetAlert.textContent = '';
@@ -508,8 +522,8 @@ class ScanProgressManager {
                 const waiting = document.createElement('div');
                 waiting.className = 'log-line text-info';
                 waiting.textContent = this.scanStatus === 'queued'
-                    ? 'تم قبول الفحص. ننتظر بدء عامل التنفيذ.'
-                    : 'عامل الفحص متصل. ستظهر أحداث التنفيذ هنا.';
+                    ? tr('sp.accepted', 'Scan accepted. Waiting for the worker to start.')
+                    : tr('sp.worker_connected', 'The scan worker is connected. Execution events will appear here.');
                 this.elements.logTerminal.appendChild(waiting);
             }
             this.lastLogSnapshot = logSnapshot;
@@ -556,8 +570,8 @@ class ScanProgressManager {
         if (this.elements.abortBtn) {
             this.elements.abortBtn.disabled = true;
             this.elements.abortBtn.textContent = status === 'completed'
-                ? 'اكتمل الفحص'
-                : status === 'partial' ? 'اكتمل جزئيًا' : 'انتهت الجلسة';
+                ? tr('sp.scan_complete', 'Scan completed')
+                : status === 'partial' ? tr('sp.scan_partial', 'Partially completed') : tr('sp.session_ended', 'Session ended');
         }
         if (this.elements.progressBar) this.elements.progressBar.classList.remove('progress-bar-animated');
         const destination = data.results_url || this.resultsUrl;
@@ -571,7 +585,7 @@ class ScanProgressManager {
                 console.warn('[Progress] Ignoring invalid results URL.', error);
             }
         } else {
-            this._setText(this.elements.lastUpdate, 'اكتمل الفحص؛ يجري فتح التقرير المحفوظ تلقائيًا.');
+            this._setText(this.elements.lastUpdate, tr('sp.opening_report', 'Scan completed; opening the saved report automatically.'));
         }
     }
 
@@ -579,13 +593,13 @@ class ScanProgressManager {
         if (!this.elements.abortBtn) return;
         this.elements.abortBtn.addEventListener('click', async () => {
             if (this.abortRequested || this.isFinished) return;
-            if (!window.confirm('هل تريد إيقاف التقييم الآن؟ سيحفظ المحرك النتائج التي اكتملت قبل الإيقاف.')) return;
+            if (!window.confirm(tr('sp.confirm_abort', 'Abort the assessment now? The engine will save the results completed so far.'))) return;
 
             const button = this.elements.abortBtn;
             const originalMarkup = button.innerHTML;
             button.disabled = true;
             button.setAttribute('aria-busy', 'true');
-            button.textContent = 'جارٍ إرسال طلب الإيقاف...';
+            button.textContent = tr('sp.abort_sending', 'Sending the abort request...');
 
             const controller = new AbortController();
             const timeout = window.setTimeout(() => controller.abort(), 15000);
@@ -606,8 +620,8 @@ class ScanProgressManager {
 
                 this.abortRequested = true;
                 button.textContent = result.scan_status === 'aborting'
-                    ? 'وصل طلب الإيقاف؛ يجري حفظ النتائج...'
-                    : 'تم استلام طلب الإيقاف؛ نتحقق من الحالة...';
+                    ? tr('sp.abort_received', 'Abort request received; saving results...')
+                    : tr('sp.abort_verifying', 'Abort request accepted; verifying status...');
                 this._fetchStatus();
             } catch (error) {
                 console.error('[Progress] Abort request failed:', error);
@@ -615,7 +629,7 @@ class ScanProgressManager {
                 button.removeAttribute('aria-busy');
                 button.innerHTML = originalMarkup;
                 this.abortRequested = false;
-                window.alert('تعذر إرسال طلب الإيقاف. سيستمر تحديث الحالة، ويمكنك إعادة المحاولة.');
+                window.alert(tr('sp.abort_failed', 'Could not send the abort request. Status updates continue; you can retry.'));
             } finally {
                 window.clearTimeout(timeout);
             }
@@ -664,8 +678,8 @@ function bootstrapScanProgress() {
         const connectionText = document.getElementById('status-connection-text');
         const lastUpdate = document.getElementById('scan-last-update');
         if (connection) connection.dataset.state = 'offline';
-        if (connectionText) connectionText.textContent = 'تعذر تشغيل مراقبة الفحص';
-        if (lastUpdate) lastUpdate.textContent = 'فشل بدء مراقب الحالة؛ أعد تحميل الصفحة بعد لحظات.';
+        if (connectionText) connectionText.textContent = tr('sp.monitor_failed', 'Could not start scan monitoring');
+        if (lastUpdate) lastUpdate.textContent = tr('sp.monitor_boot_failed', 'Status monitor failed to start; reload the page in a moment.');
     }
 }
 
