@@ -275,7 +275,9 @@ def test_contact_form_explains_and_disables_email_delivery_without_smtp():
     assert "mail_available = all(" in routes
     assert "mail_available=mail_available" in routes
     assert "disabled=not mail_available" in contact
-    assert "إعداد MAIL_SERVER" in contact
+    assert "{{ t('contact.mail_warning') }}" in contact
+    from scanner.i18n import TRANSLATIONS
+    assert "MAIL_SERVER" in TRANSLATIONS["contact.mail_warning"]["ar"]
 
 
 def test_every_executable_template_script_uses_flask_talisman_nonce():
