@@ -71,7 +71,7 @@
     </div>
   </nav>
   <main id="main-content" class="{% if current_user.is_authenticated and request.endpoint == 'main.index_route' %}chat-app-main{% elif request.endpoint in ('main.scan_progress_route', 'main.site_map_route', 'main.results_route') %}app-main app-main-wide{% else %}app-main{% endif %}" tabindex="-1">
-    <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3" role="region" aria-label="{{ t('nav.account') }}" aria-live="polite" aria-relevant="additions text">
+    <div class="toast-container position-fixed top-0 start-50 translate-middle-x p-3" role="region" aria-label="{{ t('common.notifications') }}" aria-live="polite" aria-relevant="additions text">
       {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
           {% for category, message in messages %}
