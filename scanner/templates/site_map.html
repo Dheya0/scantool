@@ -59,41 +59,41 @@
 {% endblock %}
 
 {% block content %}
-<div class="container-fluid px-lg-4 py-4 site-map-page" dir="rtl">
+<div class="container-fluid px-lg-4 py-4 site-map-page" dir="{{ 'rtl' if is_rtl else 'ltr' }}">
     <div class="site-map-hero p-4 mb-4">
         <div class="d-flex flex-wrap align-items-center justify-content-between gap-3">
             <div>
                 <div class="small text-primary fw-bold mb-2"><i class="bi bi-diagram-3 me-1"></i> SITE INTELLIGENCE / APPLICATION TOPOLOGY</div>
-                <h1 class="h3 fw-bold mb-2">خريطة التطبيق المستهدف</h1>
+                <h1 class="h3 fw-bold mb-2">{{ t('sm.map_title') }}</h1>
                 <div class="text-secondary">{{ site_profile.origin }}</div>
                 <div class="small text-secondary mt-2">
-                    ملف الموقع #{{ site_profile.id }} · {{ site_profile.scan_count }} عمليات فحص محفوظة ·
-                    آخر تحديث: {{ site_profile.last_scan_at or 'غير متوفر' }}
+                    {{ t('sm.profile_file') }} #{{ site_profile.id }} · {{ site_profile.scan_count }} {{ t('sm.saved_scan_ops') }} ·
+                    {{ t('sm.last_update') }} {{ site_profile.last_scan_at or t('sm.not_available') }}
                 </div>
             </div>
-            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-arrow-right me-1"></i> العودة إلى لوحة الفحص</a>
+            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-arrow-right me-1"></i> {{ t('sm.back_to_dashboard') }}</a>
         </div>
     </div>
 
     {% set graph = site_profile.graph or {} %}
     {% set summary = graph.get('summary', {}) %}
     <div class="row g-3 mb-4">
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر</small><strong>{{ summary.get('node_count', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>العلاقات</small><strong>{{ summary.get('edge_count', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط النهاية</small><strong>{{ summary.get('endpoints', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>مسارات حرجة</small><strong>{{ summary.get('critical_routes', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>مسارات عالية الحساسية</small><strong>{{ summary.get('high_risk_routes', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>التقنيات</small><strong>{{ summary.get('technologies', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>البروتوكولات</small><strong>{{ summary.get('protocols', [])|length }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>المنافذ المصرح بها</small><strong>{{ summary.get('network_ports', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>مزودو الهوية</small><strong>{{ summary.get('identity_providers', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>عقود API</small><strong>{{ summary.get('api_contracts', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>أنواع API</small><strong>{{ summary.get('api_types', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>حقول API</small><strong>{{ summary.get('api_fields', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>العمليات والقنوات</small><strong>{{ summary.get('api_operations', 0) + summary.get('message_channels', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>نقاط RPC</small><strong>{{ summary.get('rpc_endpoints', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>طرق RPC</small><strong>{{ summary.get('rpc_methods', 0) }}</strong></div></div>
-        <div class="col-6 col-lg-2"><div class="map-stat"><small>العناصر المرتبطة بنتائج</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.elements') }}</small><strong>{{ summary.get('node_count', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.relations') }}</small><strong>{{ summary.get('edge_count', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.endpoints') }}</small><strong>{{ summary.get('endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.critical') }}</small><strong>{{ summary.get('critical_routes', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.sensitive') }}</small><strong>{{ summary.get('high_risk_routes', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.tech') }}</small><strong>{{ summary.get('technologies', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.protocols') }}</small><strong>{{ summary.get('protocols', [])|length }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.authorized_ports') }}</small><strong>{{ summary.get('network_ports', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.idp') }}</small><strong>{{ summary.get('identity_providers', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.contracts') }}</small><strong>{{ summary.get('api_contracts', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.api_types') }}</small><strong>{{ summary.get('api_types', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.api_fields') }}</small><strong>{{ summary.get('api_fields', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.ops_channels') }}</small><strong>{{ summary.get('api_operations', 0) + summary.get('message_channels', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.rpc_endpoints') }}</small><strong>{{ summary.get('rpc_endpoints', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.rpc_methods') }}</small><strong>{{ summary.get('rpc_methods', 0) }}</strong></div></div>
+        <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.finding_linked') }}</small><strong>{{ summary.get('findings', 0) }}</strong></div></div>
     </div>
 
     {% set adaptive_plan = site_profile.get('adaptive_test_plan', {}) %}
@@ -102,84 +102,84 @@
     <div class="adaptive-plan-panel p-3 p-lg-4 mb-4">
         <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-3">
             <div>
-                <h2 class="h5 fw-bold mb-1"><i class="bi bi-cpu text-primary me-2"></i>خطة الاختبارات التكيفية المبنية على الأدلة</h2>
-                <p class="small text-secondary mb-0">طبقة توجيه مبنية على الرسم البياني وسجل الأدلة؛ تطابق المهام المؤهلة مع نقاط الإدخال الفعلية لتقديم الأصول الأعلى أولوية إلى الطابور المحدود.</p>
+                <h2 class="h5 fw-bold mb-1"><i class="bi bi-cpu text-primary me-2"></i>{{ t('sm.planner_title') }}</h2>
+                <p class="small text-secondary mb-0">{{ t('sm.planner_sub') }}</p>
             </div>
             <span class="small text-secondary">الإصدار {{ adaptive_plan.get('version', 1) }}</span>
         </div>
         <div class="row g-2 mb-3">
-            <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام المراجعة</small><strong>{{ adaptive_summary.get('tasks', 0) }}</strong></div></div>
-            <div class="col-6 col-lg-3"><div class="map-stat"><small>تتطلب موافقة منفصلة</small><strong>{{ adaptive_summary.get('approval_required', 0) }}</strong></div></div>
-            <div class="col-6 col-lg-3"><div class="map-stat"><small>مرشحة لقراءة آمنة</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
-            <div class="col-6 col-lg-3"><div class="map-stat"><small>مؤجلة لنتيجة نظيفة حديثة</small><strong>{{ adaptive_summary.get('deferred_known_clean', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.review_tasks') }}</small><strong>{{ adaptive_summary.get('tasks', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.require_separate_approval') }}</small><strong>{{ adaptive_summary.get('approval_required', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.filter.safe_short') }}</small><strong>{{ adaptive_summary.get('read_only_candidates', 0) }}</strong></div></div>
+            <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.deferred_clean') }}</small><strong>{{ adaptive_summary.get('deferred_known_clean', 0) }}</strong></div></div>
         </div>
         {% set adaptive_runtime = site_profile.get('adaptive_behavior_summary', {}) %}
         {% if adaptive_runtime.get('adaptive_plan_status') == 'ready' %}
         <section class="mb-3" aria-labelledby="adaptive-runtime-heading">
             <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-                <h3 class="h6 fw-bold mb-0" id="adaptive-runtime-heading">قياس التوجيه والتنفيذ في الفحص الأخير</h3>
+                <h3 class="h6 fw-bold mb-0" id="adaptive-runtime-heading">{{ t('sm.metrics_title') }}</h3>
                 <span class="small {{ 'text-success' if adaptive_runtime.get('plan_driven_point_ordering') else 'text-secondary' }}">
                     {{ 'تم توجيه الطابور وفق الخطة' if adaptive_runtime.get('plan_driven_point_ordering') else 'لم تتحقق مطابقة تنفيذية للخطة' }}
                 </span>
             </div>
             <div class="row g-2">
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط طابقت الخطة</small><strong>{{ adaptive_runtime.get('planned_points_matched', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>أُدرجت في حد التنفيذ</small><strong>{{ adaptive_runtime.get('planned_points_selected', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>اختُبرت فعلياً</small><strong>{{ adaptive_runtime.get('planned_points_tested', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام بلا شذوذ متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_clean', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>شذوذ سلوكي متكرر</small><strong>{{ adaptive_runtime.get('adaptive_tasks_anomalous', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>مهام غير حاسمة</small><strong>{{ adaptive_runtime.get('adaptive_tasks_inconclusive', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>نقاط تجاوزتها الذاكرة</small><strong>{{ adaptive_runtime.get('deferred_points_skipped', 0) }}</strong></div></div>
-                <div class="col-6 col-lg-3"><div class="map-stat"><small>طلبات وحدة السلوك</small><strong>{{ adaptive_runtime.get('requests_sent', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.matched') }}</small><strong>{{ adaptive_runtime.get('planned_points_matched', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.executed') }}</small><strong>{{ adaptive_runtime.get('planned_points_selected', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.tested') }}</small><strong>{{ adaptive_runtime.get('planned_points_tested', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.no_anomaly') }}</small><strong>{{ adaptive_runtime.get('adaptive_tasks_clean', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.anomaly') }}</small><strong>{{ adaptive_runtime.get('adaptive_tasks_anomalous', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.inconclusive') }}</small><strong>{{ adaptive_runtime.get('adaptive_tasks_inconclusive', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.memory_skipped') }}</small><strong>{{ adaptive_runtime.get('deferred_points_skipped', 0) }}</strong></div></div>
+                <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.m.behavior_requests') }}</small><strong>{{ adaptive_runtime.get('requests_sent', 0) }}</strong></div></div>
             </div>
             <p class="small text-secondary mt-2 mb-0">
-                تُعرض هنا مؤشرات تشغيل من نتيجة الفحص المحفوظة؛ عدد المهام في الخطة لا يساوي عدد الاختبارات المنفّذة. قد تُستبعد نقاط بعد المطابقة بسبب سياسة النطاق أو بوابات السلامة أو عدم استقرار خط الأساس.
+                {{ t('sm.metrics_note') }}
             </p>
         </section>
         {% endif %}
-        <div class="adaptive-plan-workflow" aria-label="مراحل دورة الاختبار التكيفي">
-            <div class="adaptive-plan-stage"><strong><i class="bi bi-diagram-3 me-1"></i> 01 · اكتشاف السطح</strong><span>رسم الأصول والعلاقات والعمليات داخل النطاق المصرّح.</span></div>
-            <div class="adaptive-plan-stage"><strong><i class="bi bi-filter-circle me-1"></i> 02 · مطابقة الأدلة</strong><span>ربط المهام بنقاط الإدخال الفعلية، مع استبعاد المهام الحساسة من التوجيه الآمن.</span></div>
-            <div class="adaptive-plan-stage"><strong><i class="bi bi-shield-check me-1"></i> 03 · تنفيذ مضبوط</strong><span>توجيه النقاط المطابقة فقط؛ وتظل بوابات السلامة والميزانية وموافقة المسارات الحرجة حاكمة.</span></div>
+        <div class="adaptive-plan-workflow" aria-label="{{ t('sm.adaptive_cycle') }}">
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-diagram-3 me-1"></i> {{ t('sm.step1.title') }}</strong><span>{{ t('sm.step1.body') }}</span></div>
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-filter-circle me-1"></i> {{ t('sm.step2.title') }}</strong><span>{{ t('sm.step2.body') }}</span></div>
+            <div class="adaptive-plan-stage"><strong><i class="bi bi-shield-check me-1"></i> {{ t('sm.step3.title') }}</strong><span>{{ t('sm.step3.body') }}</span></div>
         </div>
         {% if adaptive_plan.get('tasks') %}
-        <div class="adaptive-plan-toolbar" role="search" aria-label="تصفية مهام الخطة التكيفية">
+        <div class="adaptive-plan-toolbar" role="search" aria-label="{{ t('sm.filter_plan_tasks') }}">
             <label class="mb-0">
-                <span class="visually-hidden">بحث في المهام</span>
-                <input class="form-control" type="search" id="adaptive-plan-search" placeholder="ابحث عن مسار أو عملية أو نوع مراجعة..." autocomplete="off">
+                <span class="visually-hidden">{{ t('sm.search_tasks') }}</span>
+                <input class="form-control" type="search" id="adaptive-plan-search" placeholder="{{ t('sm.search_placeholder_tasks') }}" autocomplete="off">
             </label>
             <label class="mb-0">
-                <span class="visually-hidden">تصفية حسب القرار</span>
+                <span class="visually-hidden">{{ t('sm.filter_decision') }}</span>
                 <select class="form-select" id="adaptive-plan-decision">
-                    <option value="">كل القرارات</option>
-                    <option value="read_only_candidate">مرشحة للقراءة الآمنة</option>
-                    <option value="deferred_known_clean">مؤجلة بسبب نتيجة نظيفة حديثة</option>
-                    <option value="requires_operator_approval">تتطلب موافقة المشغّل</option>
-                    <option value="passive_review">مراجعة سلبية</option>
+                    <option value="">{{ t('sm.filter.all') }}</option>
+                    <option value="read_only_candidate">{{ t('sm.filter.safe') }}</option>
+                    <option value="deferred_known_clean">{{ t('sm.filter.deferred') }}</option>
+                    <option value="requires_operator_approval">{{ t('sm.filter.operator') }}</option>
+                    <option value="passive_review">{{ t('sm.filter.passive') }}</option>
                 </select>
             </label>
             <label class="mb-0">
-                <span class="visually-hidden">تصفية حسب الأولوية</span>
+                <span class="visually-hidden">{{ t('sm.filter_priority') }}</span>
                 <select class="form-select" id="adaptive-plan-priority">
-                    <option value="">كل مستويات الأولوية</option>
-                    <option value="critical">حرجة · 80 فأكثر</option>
-                    <option value="high">مرتفعة · 60 إلى 79</option>
-                    <option value="normal">متوسطة · 35 إلى 59</option>
-                    <option value="low">منخفضة · أقل من 35</option>
+                    <option value="">{{ t('sm.filter.all_priority') }}</option>
+                    <option value="critical">{{ t('sm.prio.critical') }}</option>
+                    <option value="high">{{ t('sm.prio.high') }}</option>
+                    <option value="normal">{{ t('sm.prio.medium') }}</option>
+                    <option value="low">{{ t('sm.prio.low') }}</option>
                 </select>
             </label>
-            <span class="small text-secondary text-nowrap" id="adaptive-plan-count" aria-live="polite">عرض حتى 30 مهمة</span>
+            <span class="small text-secondary text-nowrap" id="adaptive-plan-count" aria-live="polite">{{ t('sm.show_tasks') }}</span>
         </div>
         <div class="table-responsive">
             <table class="table table-dark table-sm table-hover adaptive-plan-table mb-0">
                 <thead>
                     <tr>
-                        <th>الأولوية</th>
-                        <th>الأصل / العملية</th>
-                        <th>نوع المراجعة</th>
-                        <th>القرار</th>
-                        <th>إجراء المشغّل</th>
-                        <th>مبررات الترتيب</th>
+                        <th>{{ t('sm.col.priority') }}</th>
+                        <th>{{ t('sm.col.asset') }}</th>
+                        <th>{{ t('sm.col.review') }}</th>
+                        <th>{{ t('sm.col.decision') }}</th>
+                        <th>{{ t('sm.col.action') }}</th>
+                        <th>{{ t('sm.col.rationale') }}</th>
                     </tr>
                 </thead>
                 <tbody id="adaptive-plan-rows">
