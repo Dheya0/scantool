@@ -194,7 +194,7 @@
                 <div class="report-coverage-detail-body">
                     <p>{{ t('res.m.requests') }} <strong>{{ report_metrics.requests_made if report_metrics.requests_made is not none else t('common.not_available') }}</strong></p>
                     <p>{{ t('res.m.duration') }} <strong>{{ report_metrics.duration or t('common.not_available') }}</strong></p>
-                    <p>{{ t('res.m.completed') }} <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else t('common.not_available') }}</strong> من <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.completed') }} <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else t('common.not_available') }}</strong> {{ t('res.m.of') }} <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else t('common.not_available') }}</strong></p>
                     <p>{{ t('res.m.failed') }} <strong>{{ report_metrics.modules_failed if report_metrics.modules_failed is not none else t('common.not_available') }}</strong></p>
                     <p>{{ t('res.m.skipped') }} <strong>{{ report_metrics.modules_skipped if report_metrics.modules_skipped is not none else t('common.not_available') }}</strong></p>
                     <p>{{ t('res.m.unstarted') }} <strong>{{ report_metrics.modules_unstarted if report_metrics.modules_unstarted is not none else t('common.not_available') }}</strong></p>
