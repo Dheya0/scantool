@@ -105,7 +105,7 @@
                 <h2 class="h5 fw-bold mb-1"><i class="bi bi-cpu text-primary me-2"></i>{{ t('sm.planner_title') }}</h2>
                 <p class="small text-secondary mb-0">{{ t('sm.planner_sub') }}</p>
             </div>
-            <span class="small text-secondary">الإصدار {{ adaptive_plan.get('version', 1) }}</span>
+            <span class="small text-secondary">{{ t('sm.version') }} {{ adaptive_plan.get('version', 1) }}</span>
         </div>
         <div class="row g-2 mb-3">
             <div class="col-6 col-lg-3"><div class="map-stat"><small>{{ t('sm.review_tasks') }}</small><strong>{{ adaptive_summary.get('tasks', 0) }}</strong></div></div>
