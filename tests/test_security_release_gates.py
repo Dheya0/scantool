@@ -7,9 +7,6 @@ import re
 import uuid
 from types import SimpleNamespace
 
-from flask_wtf.csrf import generate_csrf
-
-
 def _make_app(tmp_path, monkeypatch):
     import scanner
 
@@ -53,8 +50,14 @@ def _login(client, user_id):
 
 
 def _csrf_header(client):
-    with client.session_transaction() as state:
-        return {"X-CSRFToken": generate_csrf()}
+    response = client.get("/")
+    assert response.status_code == 200
+    match = re.search(
+        r'<meta\\s+name="csrf-token"\\s+content="([^"]+)"',
+        response.get_data(as_text=True),
+    )
+    assert match, "Dashboard must expose the application CSRF token."
+    return {"X-CSRFToken": match.group(1)}
 
 
 class _JsonResponse:
@@ -444,7 +447,7 @@ def test_critical_route_validates_consent_scope_enqueue_and_worker_audit(tmp_pat
         final_entry = final_results["critical_route_active_tests"][0]
         assert final_entry["status"] == "completed"
         assert final_entry["completed_at"]
-        assert final_entry["requests_made"] == 2
+        assert final_entry["result_summary"]["requests_made"] == 2
 
 
 def test_critical_route_queue_failure_is_recorded_without_target_requests(tmp_path, monkeypatch):
