@@ -64,7 +64,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Compile Python sources
-        run: python -m compileall -q scanner run.py && python -m py_compile scripts/run_owasp_lab_integration.py scripts/run_ui_browser_smoke.py
+        run: python -m compileall -q scanner run.py && python -m py_compile scripts/run_owasp_lab_integration.py scripts/run_ui_browser_smoke.py scripts/run_critical_route_integration.py
 
       - name: Build and inspect the distributable wheel
         run: |
@@ -552,6 +552,11 @@ jobs:
           # The harness issues only bounded in-scope GET requests and validates
           # provenance -> graph correlation -> offline evidence verification.
           docker compose exec -T scanner-worker python scripts/run_owasp_lab_integration.py
+
+      - name: Exercise consented critical-route testing through the separate RQ worker
+        run: |
+          docker compose exec -T scanner-worker python -c "from urllib.request import urlopen; r=urlopen('http://127.0.0.1:8765/', timeout=3); assert r.status == 200; print('Critical-route loopback fixture is ready.')"
+          docker compose exec -T scanner python scripts/run_critical_route_integration.py
 
       - name: Collect service status on failure
         if: failure()

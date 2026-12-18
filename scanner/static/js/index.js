@@ -208,6 +208,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 alert(t('dash.enter_target', 'Enter the target URL first (starting with http/https).'));
                 return;
             }
+            const authorization = document.getElementById('authorization_confirmed');
+            if (!authorization || !authorization.checked) {
+                alert(t(
+                    'dash.consent_required',
+                    'Confirm that you own this target or have valid written permission before starting reconnaissance.'
+                ));
+                authorization?.focus();
+                return;
+            }
 
             const panel = document.getElementById('ai-recon-result');
             const spinner = document.getElementById('ai-spinner');
@@ -226,7 +235,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 const res = await fetch('/ai-recon', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf },
-                    body: JSON.stringify({ target_url: url })
+                    body: JSON.stringify({
+                        target_url: url,
+                        authorization_confirmed: authorization.checked
+                    })
                 });
                 const data = await res.json();
                 spinner.style.display = 'none';

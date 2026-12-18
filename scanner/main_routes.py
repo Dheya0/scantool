@@ -513,7 +513,12 @@ def verify_2fa_route():
             login_user(user, remember=True)
             flash('تم التحقق بنجاح!', 'success')
             next_page = request.args.get('next')
-            if next_page and next_page.startswith('/'):
+            if (
+                next_page
+                and next_page.startswith('/')
+                and not next_page.startswith('//')
+                and '\\' not in next_page
+            ):
                 return redirect(next_page)
             return redirect(url_for('main.index_route'))
         else:
@@ -1554,25 +1559,43 @@ def critical_route_active_test_route(profile_id):
 @login_required
 @limiter.limit("10 per hour")
 def ai_recon_route():
-    # [فحص 2026-12 — H2] جسم غير JSON يعيد 400 بدل 500، مع منع الأهداف الداخلية كسائر الفحص
-    target_url = ((request.get_json(silent=True) or {}).get('target_url') or '').strip()
-    if not target_url:
+    # AI reconnaissance performs real network requests too; it must use the
+    # same explicit server-side authorization gate and bounded budgets as scans.
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+
+    target_url = data.get('target_url')
+    if not isinstance(target_url, str) or not target_url.strip():
         return jsonify({"error": "Target URL is required."}), 400
-    if not is_valid_url(target_url):
-        return jsonify({"error": "Invalid target URL."}), 400
-    if os.getenv('SCANNER_ALLOW_INTERNAL_TARGETS') != '1' and is_forbidden_target(target_url):
-        return jsonify({"error": "Internal/cloud-metadata targets are blocked by policy."}), 403
+    target_url = target_url.strip()
+
+    try:
+        options = validate_scan_options({
+            "target_url": target_url,
+            "authorization_confirmed": data.get("authorization_confirmed"),
+            "thread_count": 5,
+            "max_depth": 1,
+            "timeout": 10,
+            "max_network_operations": 30,
+            "max_duration_seconds": 60,
+            "max_cpu_seconds": 30,
+            "max_memory_mb": 256,
+            "site_intelligence_enabled": False,
+        })
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     temp_scan_id = f"ai-recon-{uuid.uuid4().hex[:8]}"
     app_instance = current_app._get_current_object()
 
     scanner = None
     try:
-        scanner = EthicalSecurityScannerV7(app_instance, target_url, temp_scan_id, {})
+        scanner = EthicalSecurityScannerV7(app_instance, target_url, temp_scan_id, options)
         recon_module = AIReconModule(scanner.context)
         return jsonify(recon_module.run())
-    except Exception as e:
-        logger.error("AI Recon failed (%s).", type(e).__name__, exc_info=True)
+    except Exception as exc:
+        logger.error("AI Recon failed (%s).", type(exc).__name__, exc_info=True)
         return jsonify({"error": "Failed to perform AI reconnaissance"}), 500
     finally:
         if scanner is not None:
@@ -2666,8 +2689,9 @@ def oauth_login(provider):
 @main_bp.route('/login/<provider>/callback')
 def oauth_callback(provider):
     oauth_instance = current_app.extensions.get('authlib.integrations.flask_client')
-    client = getattr(oauth_instance, provider, None)
-    if not client: abort(404)
+    client = getattr(oauth_instance, provider, None) if oauth_instance else None
+    if not client or provider not in {'google', 'github'}:
+        abort(404)
 
     try:
         token = client.authorize_access_token()
@@ -2675,41 +2699,81 @@ def oauth_callback(provider):
 
         if provider == 'google':
             user_info = client.parse_id_token(token)
+            if not isinstance(user_info, dict) or user_info.get('email_verified') is not True:
+                raise ValueError("Google did not attest that the email address is verified.")
             email = user_info.get('email')
             name = user_info.get('name')
 
         elif provider == 'github':
-            resp = client.get('user')
-            profile = resp.json()
+            profile_response = client.get('user')
+            profile = profile_response.json() if profile_response else {}
             name = profile.get('name') or profile.get('login')
 
-            emails_resp = client.get('user/emails')
-            emails = emails_resp.json() if emails_resp else []
-            primary_email_obj = next((e for e in emails if e.get('primary')), None)
-            email = primary_email_obj['email'] if primary_email_obj else (emails[0]['email'] if emails else None)
+            emails_response = client.get('user/emails')
+            emails = emails_response.json() if emails_response else []
+            if not isinstance(emails, list):
+                emails = []
+            verified_emails = [
+                item for item in emails
+                if isinstance(item, dict)
+                and item.get('verified') is True
+                and isinstance(item.get('email'), str)
+                and item['email'].strip()
+            ]
+            selected_email = next(
+                (item for item in verified_emails if item.get('primary') is True),
+                verified_emails[0] if verified_emails else None,
+            )
+            email = selected_email.get('email') if selected_email else None
 
-    except Exception as e:
-        logger.error(f"OAuth callback error for provider '{provider}': {e}", exc_info=True)
-        flash('حدث خطأ أثناء المصادقة مع المزود. يرجى المحاولة مرة أخرى.', 'danger')
+        if not isinstance(email, str):
+            raise ValueError("The identity provider did not return a verified email address.")
+        email = email.strip().casefold()
+        if not email or len(email) > 120 or '@' not in email:
+            raise ValueError("The identity provider returned an invalid email address.")
+
+    except Exception as exc:
+        # Do not log provider response bodies or tokens; they may contain credentials.
+        logger.warning(
+            "OAuth callback rejected for provider '%s' (%s).",
+            provider,
+            type(exc).__name__,
+        )
+        flash(
+            'تعذر التحقق من البريد الإلكتروني لدى مزود الهوية. استخدم بريداً موثقاً ثم أعد المحاولة.',
+            'danger',
+        )
         return redirect(url_for('main.login_route'))
 
-    if not email:
-        flash(f'لم نتمكن من الحصول على بريدك الإلكتروني من {provider.capitalize()}.', 'warning')
-        return redirect(url_for('main.login_route'))
-
-    user = User.query.filter_by(email=email).first()
+    user = User.query.filter(func.lower(User.email) == email).first()
     if not user:
-        new_username = name or email.split('@')[0]
+        base_username = str(name or email.split('@', 1)[0]).strip()[:72] or 'oauth-user'
+        new_username = base_username
         while User.query.filter_by(username=new_username).first():
-            new_username = f"{new_username}{uuid.uuid4().hex[:4]}"
+            new_username = f"{base_username[:72]}-{uuid.uuid4().hex[:6]}"
 
         user = User(email=email, username=new_username, is_email_confirmed=True)
-        # [أمان] تعيين كلمة مرور عشوائية غير قابلة للتخمين
+        # Provider verification is required before this account can be marked confirmed.
         user.set_password(secrets.token_urlsafe(32))
         db.session.add(user)
         db.session.commit()
         flash(f'تم إنشاء حسابك بنجاح باستخدام {provider.capitalize()}!', 'success')
 
+    # OAuth is a first factor only. Preserve the local TOTP requirement on
+    # accounts that have enabled application-managed two-factor authentication.
+    if user.is_2fa_enabled:
+        already_authenticated_as_user = (
+            current_user.is_authenticated
+            and str(current_user.get_id()) == str(user.id)
+        )
+        if not already_authenticated_as_user:
+            if current_user.is_authenticated:
+                logout_user()
+            session.pop('user_id_for_2fa', None)
+            session['user_id_for_2fa'] = user.id
+            return redirect(url_for('main.verify_2fa_route'))
+
+    session.pop('user_id_for_2fa', None)
     login_user(user)
     flash(f'أهلاً بك مرة أخرى، {user.username}!', 'success')
     return redirect(url_for('main.index_route'))
