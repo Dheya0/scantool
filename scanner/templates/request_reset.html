@@ -26,7 +26,7 @@
 
                         <div class="mb-4">
                             <label class="form-label d-block text-start small fw-bold text-muted" for="{{ form.email.id }}">{{ t('auth.email_label') }}</label>
-                            {{ form.email(class="form-control form-control-lg bg-dark border-secondary text-white text-center" + (" is-invalid" if form.email.errors else ""), placeholder="{{ t('auth.email_placeholder') }}") }}
+                            {{ form.email(class="form-control form-control-lg bg-dark border-secondary text-white text-center" + (" is-invalid" if form.email.errors else ""), placeholder=t('auth.email_placeholder')) }}
 
                             {% if form.email.errors %}
                                 {% for error in form.email.errors %}
