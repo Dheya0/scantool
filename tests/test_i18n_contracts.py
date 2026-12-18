@@ -21,7 +21,7 @@ TEMPLATE_ROOT = ROOT / "scanner" / "templates"
 
 
 def _literal_translation_refs(paths):
-    pattern = re.compile(r"""\bt\(\s*(['"])([^'"]+)\1""")
+    pattern = re.compile(r"""\b(?:t|tr)\(\s*(['"])([^'"]+)\1""")
     found = set()
     for path in paths:
         source = path.read_text(encoding="utf-8")
