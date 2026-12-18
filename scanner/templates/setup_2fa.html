@@ -9,8 +9,8 @@
 
                     <div class="text-center mb-4">
                         <h2 class="fw-bold"><i class="bi bi-shield-lock-fill text-primary" aria-hidden="true"></i></h2>
-                        <h1 class="fw-bold mt-2">تفعيل المصادقة الثنائية (2FA)</h1>
-                        <p class="text-muted fs-5">أضف طبقة حماية إضافية لحسابك في ثلاث خطوات بسيطة.</p>
+                        <h1 class="fw-bold mt-2">{{ t('auth.setup2fa_title') }}</h1>
+                        <p class="text-muted fs-5">{{ t('auth.setup2fa_sub') }}</p>
                     </div>
 
                     <hr class="my-4">
@@ -20,33 +20,33 @@
 
                         <!-- Step 1 & 2: Scan QR Code -->
                         <div class="col-md-5 text-center">
-                            <h5 class="fw-bold mb-3"><span class="badge bg-primary me-2 rounded-pill">1</span> تحميل تطبيق مصادقة</h5>
+                            <h5 class="fw-bold mb-3"><span class="badge bg-primary me-2 rounded-pill">1</span> {{ t('auth.setup2fa_step1') }}</h5>
                             <p class="text-muted small">
-                                قم بتثبيت تطبيق مثل Google Authenticator, Authy, أو Microsoft Authenticator.
+                                {{ t('auth.setup2fa_step1_note') }}
                             </p>
 
-                            <h5 class="fw-bold mt-4 mb-3"><span class="badge bg-primary me-2 rounded-pill">2</span> مسح الرمز التالي</h5>
+                            <h5 class="fw-bold mt-4 mb-3"><span class="badge bg-primary me-2 rounded-pill">2</span> {{ t('auth.setup2fa_step2') }}</h5>
 
                             <!-- [SECURITY] Ensure session is properly configured for SameSite, Secure, HttpOnly -->
-                            <img src="data:image/png;base64,{{ qr_code }}" alt="2FA QR Code for authenticator app" class="img-fluid p-2 bg-white border rounded shadow-sm" style="max-width: 190px;">
+                            <img src="data:image/png;base64,{{ qr_code }}" alt="{{ t('auth.setup2fa_qr_alt') }}" class="img-fluid p-2 bg-white border rounded shadow-sm" style="max-width: 190px;">
 
                             <div class="accordion accordion-flush mt-3" id="manualSetupAccordion">
                                 <div class="accordion-item">
                                     <h2 class="accordion-header">
                                         <button class="accordion-button collapsed small p-2" type="button" data-bs-toggle="collapse" data-bs-target="#manualEntryPanel" aria-expanded="false" aria-controls="manualEntryPanel">
-                                            لا تستطيع مسح الرمز؟
+                                            {{ t('auth.setup2fa_cant_scan') }}
                                         </button>
                                     </h2>
                                     <div id="manualEntryPanel" class="accordion-collapse collapse" data-bs-parent="#manualSetupAccordion">
                                         <div class="accordion-body text-start">
-                                            <p class="small text-muted mb-2">أدخل هذا المفتاح يدويًا في تطبيقك:</p>
+                                            <p class="small text-muted mb-2">{{ t('auth.setup2fa_manual_note') }}</p>
                                             <div class="input-group">
                                                 <input type="text" class="form-control" value="{{ session.get('2fa_secret', 'Error retrieving key') }}" readonly id="secret-key-input" aria-label="Secret Key for 2FA">
-                                                <button class="btn btn-outline-secondary" type="button" id="copy-secret-btn" title="Copy to clipboard" aria-label="Copy secret key to clipboard">
+                                                <button class="btn btn-outline-secondary" type="button" id="copy-secret-btn" title="{{ t('auth.setup2fa_copy_secret') }}" aria-label="{{ t('auth.setup2fa_copy_secret') }}">
                                                     <i class="bi bi-clipboard" aria-hidden="true"></i>
                                                 </button>
                                             </div>
-                                             <p class="small text-danger mt-2"><strong>تنبيه:</strong> هذا المفتاح بمثابة كلمة مرور. لا تشاركه أبدًا.</p>
+                                             <p class="small text-danger mt-2"><strong>{{ t('auth.setup2fa_warn_label') }}</strong> {{ t('auth.setup2fa_warn') }}</p>
                                         </div>
                                     </div>
                                 </div>
@@ -55,9 +55,9 @@
 
                         <!-- Step 3: Verification -->
                         <div class="col-md-7 border-md-end-1 pe-md-5">
-                            <h5 class="fw-bold mb-3 text-center text-md-end"><span class="badge bg-primary me-2 rounded-pill">3</span> تأكيد التفعيل</h5>
+                            <h5 class="fw-bold mb-3 text-center text-md-end"><span class="badge bg-primary me-2 rounded-pill">3</span> {{ t('auth.setup2fa_step3') }}</h5>
                             <p class="text-muted small text-center text-md-end">
-                                بعد مسح الرمز، أدخل الرمز المكون من 6 أرقام من تطبيقك لتأكيد ربط الحساب.
+                                {{ t('auth.setup2fa_step3_note') }}
                             </p>
                              <form method="POST" action="" id="setup-2fa-form" novalidate class="mt-4">
                                 {{ form.hidden_tag() }} <!-- Renders CSRF token -->
@@ -81,7 +81,7 @@
                                     {% endfor %}
                                 </div>
                                 <div class="d-grid mt-4">
-                                     {{ form.submit(class="btn btn-primary btn-lg fw-bold", value="تفعيل وحماية الحساب") }}
+                                     {{ form.submit(class="btn btn-primary btn-lg fw-bold", value="{{ t('auth.setup2fa_submit') }}") }}
                                 </div>
                              </form>
                         </div>
