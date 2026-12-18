@@ -8,61 +8,61 @@
                 <!-- Header with Icon -->
                 <div class="text-center mb-5">
                     <h2 class="fw-bold"><i class="bi bi-shield-check text-primary"></i></h2>
-                    <h1 class="fw-bold mt-2">سياسة الخصوصية</h1>
-                    <p class="text-muted">نسخة {{ current_year }}</p>
+                    <h1 class="fw-bold mt-2">{{ t('privacy.title') }}</h1>
+                    <p class="text-muted">{{ t('privacy.version', year=current_year) }}</p>
                 </div>
 
                 <div class="page-content" style="line-height: 1.8;">
-                    <p class="lead">نشكرك على استخدام "الماسح الأمني الأخلاقي" (المشار إليه فيما بعد بـ "الخدمة"). نحن ملتزمون بحماية خصوصيتك وأمان بياناتك. تشرح سياسة الخصوصية هذه كيفية جمعنا واستخدامنا وحمايتنا لمعلوماتك.</p>
+                    <p class="lead">{{ t('privacy.intro') }}</p>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">1.</span> المعلومات التي نجمعها</h3>
-                    <p>نقوم بجمع أنواع مختلفة من المعلومات لتوفير وتحسين خدمتنا لك:</p>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">1.</span> {{ t('privacy.section1.title') }}</h3>
+                    <p>{{ t('privacy.section1.body') }}</p>
                     <ul>
-                        <li><strong>معلومات شخصية:</strong>
+                        <li><strong>{{ t('privacy.personal.title') }}:</strong>
                             <ul>
-                                <li><strong>معلومات الحساب:</strong> عند إنشاء حساب، نطلب منك تقديم معلومات مثل اسم المستخدم، عنوان البريد الإلكتروني، وكلمة المرور (مخزنة بشكل مشفر وغير قابلة للاسترجاع).</li>
-                                <li><strong>معلومات المصادقة الثنائية (2FA):</strong> إذا قمت بتفعيل هذه الميزة، نقوم بتخزين مفتاح سري مرتبط بحسابك لتأمين عملية تسجيل الدخول.</li>
+                                <li>{{ t('privacy.account') }}</li>
+                                <li>{{ t('privacy.twofa') }}</li>
                             </ul>
                         </li>
-                        <li class="mt-3"><strong>بيانات الاستخدام والفحص:</strong>
+                        <li class="mt-3"><strong>{{ t('privacy.usage.title') }}:</strong>
                             <ul>
-                                <li><strong>عناوين الأهداف (Target URLs):</strong> نقوم بتخزين عناوين URL التي تقوم بتقديمها لبدء عمليات الفحص.</li>
-                                <li><strong>نتائج الفحص:</strong> نقوم بتخزين التقارير الناتجة عن عمليات الفحص التي تجريها.</li>
-                                <li><strong>بيانات الاتصال (Logs):</strong> قد نقوم بتخزين عنوان IP الخاص بك وتفاصيل المتصفح بشكل مؤقت لأغراض أمنية وتشخيصية.</li>
+                                <li>{{ t('privacy.target_urls') }}</li>
+                                <li>{{ t('privacy.scan_results') }}</li>
+                                <li>{{ t('privacy.logs') }}</li>
                             </ul>
                         </li>
-                         <li class="mt-3"><strong>ملفات تعريف الارتباط (Cookies):</strong>
+                         <li class="mt-3"><strong>{{ t('privacy.cookies.title') }}:</strong>
                             <ul>
-                                <li>نحن نستخدم ملفات تعريف الارتباط الأساسية والضرورية فقط لإدارة جلسة تسجيل الدخول الخاصة بك.</li>
+                                <li>{{ t('privacy.cookies.body') }}</li>
                             </ul>
                         </li>
                     </ul>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">2.</span> كيف نستخدم معلوماتك</h3>
-                    <p>نستخدم المعلومات التي نجمعها للأغراض التالية فقط:</p>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">2.</span> {{ t('privacy.section2.title') }}</h3>
+                    <p>{{ t('privacy.section2.body') }}</p>
                     <ul>
-                        <li>لتوفير وتشغيل وصيانة الخدمة.</li>
-                        <li>لإدارة حسابك، وتشغيل الفحوصات، وعرض النتائج لك.</li>
-                        <li>للتواصل معك بشأن تحديثات الخدمة أو الإشعارات الأمنية.</li>
+                        <li>{{ t('privacy.use.service') }}</li>
+                        <li>{{ t('privacy.use.account') }}</li>
+                        <li>{{ t('privacy.use.updates') }}</li>
                     </ul>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">3.</span> مشاركة وكشف المعلومات</h3>
-                    <p class="fw-bold">نحن لا نبيع أو نؤجر أو نشارك معلوماتك الشخصية مع أطراف ثالثة لأغراض تسويقية على الإطلاق.</p>
-                    <p>قد نشارك معلوماتك فقط في الحالات المحدودة التالية: بموجب القانون، أو لحماية حقوقنا وأمان خدمتنا.</p>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">3.</span> {{ t('privacy.section3.title') }}</h3>
+                    <p class="fw-bold">{{ t('privacy.section3.no_sale') }}</p>
+                    <p>{{ t('privacy.section3.limited') }}</p>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">4.</span> أمن البيانات</h3>
-                    <p>نحن نأخذ أمن بياناتك على محمل الجد ونستخدم تدابير أمنية تقنية وتنظيمية معقولة لحمايتها. مع ذلك، لا توجد طريقة نقل عبر الإنترنت أو تخزين إلكتروني آمنة بنسبة 100%.</p>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">4.</span> {{ t('privacy.section4.title') }}</h3>
+                    <p>{{ t('privacy.section4.body') }}</p>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">5.</span> حقوقك</h3>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">5.</span> {{ t('privacy.section5.title') }}</h3>
                     <!-- [CORRECTED] Use 'main.' prefix for blueprints -->
-                    <p>لديك الحق في الوصول إلى معلوماتك الشخصية أو تحديثها أو طلب حذفها. يمكنك إدارة معلومات حسابك مباشرة من خلال <a href="{{ url_for('main.profile_route') }}">صفحة "إدارة الحساب"</a>.</p>
+                    <p>{{ t('privacy.section5.body') }} <a href="{{ url_for('main.profile_route') }}">{{ t('privacy.section5.link') }}</a>.</p>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">6.</span> التغييرات على هذه السياسة</h3>
-                    <p>قد نقوم بتحديث سياسة الخصوصية هذه من وقت لآخر. سنعلمك بأي تغييرات عن طريق نشر السياسة الجديدة على هذه الصفحة.</p>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">6.</span> {{ t('privacy.section6.title') }}</h3>
+                    <p>{{ t('privacy.section6.body') }}</p>
 
-                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">7.</span> اتصل بنا</h3>
+                    <h3 class="fw-bold mt-5 pt-3 border-top"><span class="text-primary me-2">7.</span> {{ t('privacy.section7.title') }}</h3>
                     <!-- [CORRECTED] Use 'main.' prefix for blueprints -->
-                    <p>إذا كانت لديك أي أسئلة حول سياسة الخصوصية هذه، يرجى التواصل معنا عبر <a href="{{ url_for('main.contact_route') }}">صفحة الدعم الخاصة بنا</a>.</p>
+                    <p>{{ t('privacy.section7.body') }} <a href="{{ url_for('main.contact_route') }}">{{ t('privacy.section7.link') }}</a>.</p>
                 </div>
             </div>
         </div>
