@@ -4,6 +4,8 @@ from pathlib import Path
 
 from jinja2 import Environment
 
+from scanner.i18n import TRANSLATIONS
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT_TEMPLATE = ROOT / "scanner" / "templates" / "report_template.html"
@@ -130,7 +132,8 @@ def test_registered_engine_catalogue_renders_passive_observers_from_raw_and_expo
     pdf_section = env.from_string(pdf_source[pdf_start:pdf_end])
 
     for candidate in (coverage, exported_coverage):
-        html_rendered = html_section.render(coverage=candidate, lang="ar")
+        translate_ar = lambda key, **params: TRANSLATIONS.get(key, {}).get("ar", key)
+        html_rendered = html_section.render(coverage=candidate, lang="ar", t=translate_ar)
         pdf_rendered = pdf_section.render(coverage=candidate, lang="ar")
         assert html_rendered.count("مراقب سلبي") == 2
         assert pdf_rendered.count("مراقب سلبي") == 2
