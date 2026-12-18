@@ -214,7 +214,7 @@ class ScanProgressManager {
                 if (finalUrl.origin === window.location.origin && this.loginUrl &&
                     finalUrl.pathname === new URL(this.loginUrl, window.location.origin).pathname) {
                     if (this.elements.connection) this.elements.connection.dataset.state = 'offline';
-                    this._setText(this.elements.connectionText, 'انتهت جلسة الدخول؛ سجّل الدخول لمتابعة التقرير');
+                    this._setText(this.elements.connectionText, tr('sp.session_expired', 'Session expired; sign in to follow the report'));
                     this._setText(this.elements.lastUpdate, tr('sp.login_hint', 'After signing in, open the saved report from scan history.'));
                 }
             }
@@ -257,7 +257,7 @@ class ScanProgressManager {
                 if (destination.origin === window.location.origin && this.loginUrl &&
                     destination.pathname === new URL(this.loginUrl, window.location.origin).pathname) {
                     this._setConnectionState('offline');
-                    this._setText(this.elements.connectionText, 'انتهت جلسة الدخول؛ سجّل الدخول لمتابعة التقرير');
+                    this._setText(this.elements.connectionText, tr('sp.session_expired', 'Session expired; sign in to follow the report'));
                     throw new Error('Authentication session expired.');
                 }
             }
@@ -465,7 +465,7 @@ class ScanProgressManager {
         const modulePercent = totalModules > 0 ? Math.min(100, Math.round((moduleDone / totalModules) * 100)) : 0;
         this._setText(this.elements.statModulesProgress, totalModules > 0
             ? moduleDone.toLocaleString(uiLocale()) + ' / ' + totalModules.toLocaleString(uiLocale())
-            : 'غير متاح');
+            : tr('sp.not_available', 'Not available'));
         this._setText(this.elements.statModuleSummary,
             completed.toLocaleString(uiLocale()) + ' / ' + cached.toLocaleString(uiLocale()) + ' / ' +
             active.toLocaleString(uiLocale()) + ' / ' + failed.toLocaleString(uiLocale()));
@@ -492,7 +492,7 @@ class ScanProgressManager {
         const waits = this._number(live.rate_limit_waits);
         this._setText(this.elements.networkRateText, hasRate
             ? rate.toLocaleString(uiLocale()) + ' ' + tr('sp.req_rate', 'req/s · ') + waits.toLocaleString(uiLocale()) + ' ' + tr('sp.idle', 'idle')
-            : 'غير متاح');
+            : tr('sp.not_available', 'Not available'));
 
         const budgetReason = String(live.resource_budget_exhausted || '');
         if (budgetReason && this.elements.resourceBudgetAlert) {
