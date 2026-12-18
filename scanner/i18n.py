@@ -74,6 +74,13 @@ def get_lang():
     return language if language in SUPPORTED else DEFAULT_LANG
 
 
+def resolve_lang(explicit=None):
+    """Resolve a validated explicit language before the persisted user choice."""
+    if explicit in SUPPORTED:
+        return explicit
+    return get_lang()
+
+
 def t(key, **kwargs):
     """Translate a stable key, falling back to the key when it is unknown."""
     entry = TRANSLATIONS.get(key)
