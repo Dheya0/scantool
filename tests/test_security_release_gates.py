@@ -49,15 +49,10 @@ def _login(client, user_id):
         state["_fresh"] = True
 
 
-def _csrf_header(client):
-    response = client.get("/")
-    assert response.status_code == 200
-    match = re.search(
-        r'<meta\\s+name="csrf-token"\\s+content="([^"]+)"',
-        response.get_data(as_text=True),
-    )
-    assert match, "Dashboard must expose the application CSRF token."
-    return {"X-CSRFToken": match.group(1)}
+def _disable_csrf_for_authorization_unit_test(app):
+    # These tests isolate the explicit target-authorization gate. CSRF is
+    # exercised by the critical-route POST integration test below.
+    app.config["WTF_CSRF_ENABLED"] = False
 
 
 class _JsonResponse:
@@ -188,6 +183,7 @@ def test_ai_recon_requires_authorization_before_constructing_scanner(tmp_path, m
     import scanner.main_routes as routes
 
     app = _make_app(tmp_path, monkeypatch)
+    _disable_csrf_for_authorization_unit_test(app)
     user_id = _create_user(app)
     client = app.test_client()
     _login(client, user_id)
@@ -204,7 +200,6 @@ def test_ai_recon_requires_authorization_before_constructing_scanner(tmp_path, m
             "target_url": "https://app.example.test/",
             "authorization_confirmed": False,
         },
-        headers=_csrf_header(client),
     )
     assert response.status_code == 400
     assert constructed == []
@@ -214,6 +209,7 @@ def test_ai_recon_passes_verified_consent_and_bounded_options_to_scanner(tmp_pat
     import scanner.main_routes as routes
 
     app = _make_app(tmp_path, monkeypatch)
+    _disable_csrf_for_authorization_unit_test(app)
     user_id = _create_user(app)
     client = app.test_client()
     _login(client, user_id)
@@ -244,7 +240,6 @@ def test_ai_recon_passes_verified_consent_and_bounded_options_to_scanner(tmp_pat
             "target_url": "https://app.example.test/",
             "authorization_confirmed": True,
         },
-        headers=_csrf_header(client),
     )
     assert response.status_code == 200
     assert response.get_json()["module_status"] == "completed"

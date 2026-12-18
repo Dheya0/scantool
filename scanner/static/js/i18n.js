@@ -35,6 +35,7 @@
     'dash.send_failed': { ar: 'تعذر إرسال الفحص. حاول مجددًا بعد التحقق من الاتصال.', en: 'Could not submit the scan. Check the connection and try again.' },
     'dash.later': { ar: 'لاحقاً', en: 'Later' },
     'dash.enter_target': { ar: 'أدخل رابط الهدف أولاً (يبدأ بـ http/https).', en: 'Enter the target URL first (starting with http/https).' },
+    'dash.consent_required': { ar: 'أكد أنك تملك الهدف أو لديك إذن كتابي ساري قبل بدء الاستطلاع.', en: 'Confirm that you own this target or have valid written permission before starting reconnaissance.' },
     'dash.ai_failed': { ar: 'تعذر تنفيذ خدمة التحليل الذكي (HTTP ', en: 'Smart analysis service failed (HTTP ' },
     'dash.ai_no_lib': { ar: 'مكتبة Gemini الحديثة غير مثبتة على الخادم.', en: 'The modern Gemini library is not installed on the server.' },
     'dash.ai_no_key': { ar: 'محرك Gemini غير مفعّل. يلزم ضبط GEMINI_API_KEY في إعدادات Render.', en: 'The Gemini engine is not enabled. Set GEMINI_API_KEY in the Render settings.' },

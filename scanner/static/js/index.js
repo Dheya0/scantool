@@ -211,7 +211,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const authorization = document.getElementById('authorization_confirmed');
             if (!authorization || !authorization.checked) {
                 alert(t(
-                    'dash.consent_label',
+                    'dash.consent_required',
                     'Confirm that you own this target or have valid written permission before starting reconnaissance.'
                 ));
                 authorization?.focus();
