@@ -91,6 +91,22 @@ def test_wtforms_placeholder_attributes_use_evaluated_translations():
         "not quoted Jinja source: " + ", ".join(sorted(offenders))
     )
 
+
+def test_dynamic_translation_scripts_run_after_the_shared_language_dictionary():
+    base = (TEMPLATE_ROOT / "base.html").read_text(encoding="utf-8")
+    site_map = (TEMPLATE_ROOT / "site_map.html").read_text(encoding="utf-8")
+    progress = (TEMPLATE_ROOT / "scan_progress.html").read_text(encoding="utf-8")
+
+    assert "filename='js/i18n.js')" in base
+    assert "filename='js/i18n.js')" in base and "defer></script>" in base.split("filename='js/i18n.js')", 1)[1].splitlines()[0]
+    assert "filename='js/site_map.js')" in site_map
+    assert "filename='js/site_map.js')" in site_map and "defer></script>" in site_map.split("filename='js/site_map.js')", 1)[1].splitlines()[0]
+    # The progress monitor binds on DOMContentLoaded, after defer scripts execute.
+    assert "document.addEventListener('DOMContentLoaded', bootstrapScanProgress" in (
+        (JS_ROOT / "scan_progress.js").read_text(encoding="utf-8")
+    )
+    assert "filename='js/scan_progress.js')" in progress
+
 def test_language_query_persists_and_switches_template_context():
     app = Flask(__name__)
     app.config.update(TESTING=True, SECRET_KEY="translation-test-secret")
