@@ -1,6 +1,7 @@
 """Tests for schema-aware SSRF input discovery and safe OAST gating."""
 
 import logging
+import time
 
 from scanner.modules.SSRFModule import SSRFModule
 
@@ -120,7 +121,7 @@ def test_ssrf_oob_probe_is_not_sent_when_oast_client_is_disabled():
 
 
 def test_confirmed_ssrf_oast_finding_uses_supported_severity_and_claim(monkeypatch):
-    monkeypatch.setattr("scanner.modules.SSRFModule.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
     module = _module()
     module.context.oob_manager = FakeOAST()
     point = {
