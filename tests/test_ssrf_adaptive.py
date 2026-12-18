@@ -80,6 +80,45 @@ def test_ssrf_post_canary_requires_read_only_contract():
     assert module.context.findings[0]["cwe"] == "CWE-918"
 
 
+def test_ssrf_oob_probe_is_not_sent_when_oast_client_is_disabled():
+    module = _module()
+
+    class DisabledOAST:
+        enabled = False
+
+        def generate_payload_url(self, prefix, param, base_payload=None):
+            return "oob-disabled", "oob-disabled.invalid"
+
+        def check_interaction(self, interaction_id):
+            raise AssertionError("Disabled OAST must never be polled.")
+
+    module.context.oob_manager = DisabledOAST()
+    sent_payloads = []
+
+    def record_request(point, payload):
+        sent_payloads.append(payload)
+        return FakeResponse(), point["url"]
+
+    module._send_payload = record_request
+    point = {
+        "url": "https://app.example.test/api/search-preview",
+        "method": "get",
+        "param": "source",
+        "input_location": "query",
+        "context": {"params": {"source": [""]}},
+    }
+
+    module._test_ssrf_on_point(
+        point,
+        [{"name": "OOB canary", "type": "oob", "value": "http://{{oob_domain}}"}],
+    )
+
+    # The single empty-string request is the baseline. No disabled OAST
+    # placeholder is ever sent to the target application.
+    assert sent_payloads == [""]
+    assert module.context.findings == []
+
+
 def test_ssrf_read_only_route_classifier_rejects_state_changes():
     assert SSRFModule._is_read_only_fetch_route(
         "https://app.example.test/api/fetch-preview"
