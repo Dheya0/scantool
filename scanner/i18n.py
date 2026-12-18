@@ -17,6 +17,7 @@ from .i18n_data_5 import T5
 from .i18n_data_6 import T6
 from .i18n_data_7 import T7
 from .i18n_data_8 import T8
+from .i18n_data_9 import T9
 from .i18n_errors import ERROR_TRANSLATIONS
 
 AR = "ar"
@@ -34,7 +35,7 @@ APP_TAGLINE = {
 def _build_translation_table():
     """Merge translation chunks while refusing duplicates and malformed data."""
     merged = {}
-    for chunk in (T1, T2, T3, T4, T5, T6, T7, T8):
+    for chunk in (T1, T2, T3, T4, T5, T6, T7, T8, T9):
         if not isinstance(chunk, dict):
             raise TypeError("AEGIS translation chunk must be a dictionary")
         duplicates = merged.keys() & chunk.keys()
