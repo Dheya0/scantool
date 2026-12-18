@@ -63,6 +63,21 @@ def test_csv_cells_are_safe_from_spreadsheet_formula_injection():
     assert _csv_safe_cell("normal text") == "normal text"
 
 
+def test_module_registry_health_export_requires_an_actual_boolean():
+    from scanner.main_routes import _safe_export_coverage
+
+    for invalid_value in ("false", "true", 1, None):
+        exported = _safe_export_coverage({
+            "module_registry": {
+                "registered_count": 2,
+                "healthy": invalid_value,
+                "registered_modules": ["SQLInjectionModule", "XSSModule"],
+            }
+        })
+
+        assert exported["module_registry"]["healthy"] is False
+
+
 def test_private_assessment_responses_are_not_cached():
     from werkzeug.wrappers import Response
     from scanner.main_routes import _apply_private_assessment_headers
