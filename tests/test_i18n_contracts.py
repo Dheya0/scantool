@@ -9,6 +9,7 @@ from scanner.i18n import (
     TRANSLATIONS,
     get_lang,
     register_i18n,
+    resolve_lang,
     t,
     translate_message,
 )
@@ -91,6 +92,7 @@ def test_language_query_persists_and_switches_template_context():
             lang=get_lang(),
             tagline=t("app.tagline"),
             formatted=t("sm.cluster_note", n=3),
+            resolved=resolve_lang(request.args.get("lang")),
         )
 
     client = app.test_client()
@@ -98,11 +100,14 @@ def test_language_query_persists_and_switches_template_context():
     assert english["lang"] == EN
     assert english["tagline"] == "Ethical Web Scanner"
     assert english["formatted"].startswith("3 elements grouped")
+    assert english["resolved"] == "en"
 
     # The selection is session-persisted, so the query parameter is no longer
     # required on the next request.
     persisted = client.get("/language-probe").get_json()
     assert persisted["lang"] == EN
+    assert persisted["resolved"] == "en"
+    assert client.get("/language-probe?lang=invalid").get_json()["resolved"] == "en"
 
     arabic = client.get("/language-probe?lang=ar").get_json()
     assert arabic["lang"] == "ar"
