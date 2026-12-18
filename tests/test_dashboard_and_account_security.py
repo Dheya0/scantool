@@ -167,7 +167,7 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
     assert "{{ t('scan.wait_time_init') }}" in template
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
-    assert "لا ترسل فحصًا جديدًا" in script
+    assert "tr('sp.connection_lost'" in script
 
 def test_scan_progress_page_reconciles_finished_worker_before_rendering():
     routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
