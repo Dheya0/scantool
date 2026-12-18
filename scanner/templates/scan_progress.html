@@ -88,12 +88,12 @@
          data-login-url="{{ url_for('main.login_route') }}"
          data-abort-url="{{ url_for('main.abort_scan_route', scan_id=scan_id) }}"
          aria-labelledby="scan-page-title">
-    <p class="visually-hidden" id="oast-status-note">خدمات OAST اختيارية؛ لا تُعرض هنا حالة اتصال غير متحقق منها.</p>
+    <p class="visually-hidden" id="oast-status-note">{{ t('scan.oast_note') }}</p>
     <header class="scan-overview">
         <div class="scan-title-row">
             <div>
                 <span class="scan-kicker"><span class="scan-kicker-dot"></span> LIVE ASSESSMENT MONITOR</span>
-                <h1 class="scan-title" id="scan-page-title">تقدم الفحص</h1>
+                <h1 class="scan-title" id="scan-page-title">{{ t('scan.title') }}</h1>
                 <div class="scan-target">
                     <span class="badge text-bg-primary bg-opacity-10 border border-primary border-opacity-25">ID: {{ scan_id[:8] }}</span>
                     <code dir="auto">{{ target_url }}</code>
@@ -102,14 +102,14 @@
             <div class="scan-title-actions">
                 <span class="scan-connection-pill scan-status-pill">
                     <i class="bi bi-activity" aria-hidden="true"></i>
-                    <strong id="scan-status">بانتظار عامل التنفيذ</strong>
+                    <strong id="scan-status">{{ t('scan.status_waiting') }}</strong>
                 </span>
                 <span class="scan-connection-pill" id="status-connection" data-state="connecting" role="status" aria-live="polite">
                     <span class="scan-connection-dot" aria-hidden="true"></span>
-                    <span id="status-connection-text">جارٍ الاتصال بالخادم...</span>
+                    <span id="status-connection-text">{{ t('scan.connecting') }}</span>
                 </span>
                 <button id="btn-abort-scan" class="btn btn-outline-danger scan-abort-button" type="button" aria-describedby="abort-scan-help">
-                    <i class="bi bi-stop-circle me-1" aria-hidden="true"></i> إيقاف الفحص
+                    <i class="bi bi-stop-circle me-1" aria-hidden="true"></i> {{ t('scan.abort') }}
                 </button>
             </div>
         </div>
@@ -117,80 +117,80 @@
         <div class="scan-progress-card">
             <div class="scan-progress-heading">
                 <div>
-                    <span class="scan-phase-label">المرحلة الحالية</span>
-                    <strong id="scan-phase-top">{{ initial_phase or 'تهيئة المحرك' }}</strong>
-                    <small id="scan-last-update">بانتظار أول تحديث من الخادم</small>
+                    <span class="scan-phase-label">{{ t('scan.current_phase') }}</span>
+                    <strong id="scan-phase-top">{{ initial_phase or t('scan.init_engine') }}</strong>
+                    <small id="scan-last-update">{{ t('scan.waiting_first_update') }}</small>
                 </div>
                 <span id="progress-text">0%</span>
             </div>
             <div class="progress scan-progress-track">
                 <div id="progress-bar" class="progress-bar progress-bar-striped progress-bar-animated"
-                     role="progressbar" aria-label="نسبة تقدم الفحص" aria-valuemin="0" aria-valuemax="100"
+                     role="progressbar" aria-label="{{ t('scan.progress_label') }}" aria-valuemin="0" aria-valuemax="100"
                      aria-valuenow="0" aria-valuetext="0%" style="width:0%"></div>
             </div>
             <div class="scan-progress-meta">
-                <span id="elapsed-time">وقت الانتظار: 00:00</span>
-                <span id="abort-scan-help" class="visually-hidden">يحفظ المحرك النتائج المتاحة عند الإيقاف.</span>
+                <span id="elapsed-time">{{ t('scan.wait_time_init') }}</span>
+                <span id="abort-scan-help" class="visually-hidden">{{ t('scan.abort_help') }}</span>
             </div>
         </div>
     </header>
 
-    <section class="scan-stat-grid" aria-label="إحصاءات الفحص المباشرة">
+    <section class="scan-stat-grid" aria-label="{{ t('scan.live_stats') }}">
         <div class="scan-stat-card">
             <span class="scan-stat-icon"><i class="bi bi-arrow-left-right" aria-hidden="true"></i></span>
-            <span><small>الطلبات المرسلة</small><strong id="stat-requests">0</strong></span>
+            <span><small>{{ t('scan.stat.requests') }}</small><strong id="stat-requests">0</strong></span>
         </div>
         <div class="scan-stat-card is-risk">
             <span class="scan-stat-icon"><i class="bi bi-bug" aria-hidden="true"></i></span>
-            <span><small>الملاحظات الأمنية</small><strong id="stat-vulns">0</strong></span>
+            <span><small>{{ t('scan.stat.findings') }}</small><strong id="stat-vulns">0</strong></span>
         </div>
         <div class="scan-stat-card">
             <span class="scan-stat-icon"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i></span>
-            <span><small>أخطاء التنفيذ</small><strong id="stat-errors">0</strong></span>
+            <span><small>{{ t('scan.stat.errors') }}</small><strong id="stat-errors">0</strong></span>
         </div>
         <div class="scan-stat-card">
             <span class="scan-stat-icon"><i class="bi bi-shield-x" aria-hidden="true"></i></span>
-            <span><small>طلبات حُجبت بالسياسة</small><strong id="stat-blocked">0</strong></span>
+            <span><small>{{ t('scan.stat.blocked') }}</small><strong id="stat-blocked">0</strong></span>
         </div>
     </section>
 
     <section class="scan-main-grid">
         <div class="scan-panel">
             <div class="scan-panel-header">
-                <div class="scan-panel-title"><i class="bi bi-terminal" aria-hidden="true"></i> سجل الفحص</div>
-                <span class="scan-panel-subtitle">تحديث مباشر</span>
+                <div class="scan-panel-title"><i class="bi bi-terminal" aria-hidden="true"></i> {{ t('scan.panel_title') }}</div>
+                <span class="scan-panel-subtitle">{{ t('scan.live_update') }}</span>
             </div>
-            <div id="log-terminal" class="log-terminal" role="log" aria-label="أحداث تنفيذ الفحص" aria-live="polite" aria-relevant="additions text">
-                <div class="log-line text-info">جارٍ الاتصال بحالة المهمة...</div>
+            <div id="log-terminal" class="log-terminal" role="log" aria-label="{{ t('scan.log_label') }}" aria-live="polite" aria-relevant="additions text">
+                <div class="log-line text-info">{{ t('scan.connecting_task') }}</div>
             </div>
         </div>
 
-        <aside class="scan-sidebar" aria-label="تفاصيل موارد المحرك">
+        <aside class="scan-sidebar" aria-label="{{ t('scan.resources_label') }}">
             <div class="scan-side-card">
-                <div class="scan-side-title"><span><i class="bi bi-cpu me-1" aria-hidden="true"></i> الوحدات</span></div>
-                <div class="scan-side-row"><span class="scan-side-label">المكتمل / المجموع</span><strong id="stat-modules-progress" class="scan-side-value">0 / 0</strong></div>
+                <div class="scan-side-title"><span><i class="bi bi-cpu me-1" aria-hidden="true"></i> {{ t('scan.modules') }}</span></div>
+                <div class="scan-side-row"><span class="scan-side-label">{{ t('scan.completed_total') }}</span><strong id="stat-modules-progress" class="scan-side-value">0 / 0</strong></div>
                 <div class="progress scan-mini-track mt-2">
-                    <div id="modules-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="تقدم الوحدات" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
+                    <div id="modules-progress-bar" class="progress-bar bg-info" role="progressbar" aria-label="{{ t('scan.modules_progress') }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                 </div>
-                <div class="scan-side-row"><span class="scan-side-label">مكتمل · مخزّن · نشط · متعثر</span><strong id="stat-module-summary" class="scan-side-value">0 / 0 / 0 / 0</strong></div>
+                <div class="scan-side-row"><span class="scan-side-label">{{ t('scan.summary_label') }}</span><strong id="stat-module-summary" class="scan-side-value">0 / 0 / 0 / 0</strong></div>
                 <details class="scan-engine-details" open>
                     <summary>
-                        <span>فهرس المحركات المسجلة وحالة هذه الجلسة</span>
-                        <small id="scan-engine-meta">تمييز المتاح عن المجدول</small>
+                        <span>{{ t('scan.engine_index') }}</span>
+                        <small id="scan-engine-meta">{{ t('scan.distinguish') }}</small>
                     </summary>
                     <div id="scan-engine-list" class="scan-engine-list" aria-live="polite">
-                        <p class="scan-engine-empty">سيظهر كل محرك وحالته فور استلام خطة التنفيذ.</p>
+                        <p class="scan-engine-empty">{{ t('scan.engine_empty') }}</p>
                     </div>
                 </details>
             </div>
 
             <div class="scan-side-card" id="scan-budget-card">
-                <div class="scan-side-title"><span><i class="bi bi-speedometer2 me-1" aria-hidden="true"></i> ميزانية العمليات</span></div>
-                <div class="scan-side-row"><span class="scan-side-label">العمليات / الحد</span><strong id="network-budget-text" class="scan-side-value">0 / 0</strong></div>
+                <div class="scan-side-title"><span><i class="bi bi-speedometer2 me-1" aria-hidden="true"></i> {{ t('scan.budget') }}</span></div>
+                <div class="scan-side-row"><span class="scan-side-label">{{ t('scan.ops_limit') }}</span><strong id="network-budget-text" class="scan-side-value">0 / 0</strong></div>
                 <div class="progress scan-mini-track mt-2">
-                    <div id="network-budget-bar" class="progress-bar bg-primary" role="progressbar" aria-label="استهلاك ميزانية الشبكة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
+                    <div id="network-budget-bar" class="progress-bar bg-primary" role="progressbar" aria-label="{{ t('scan.network_budget') }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                 </div>
-                <div class="scan-side-row"><span class="scan-side-label">المعدل / مرات الانتظار</span><strong id="network-rate-text" class="scan-side-value">غير متاح</strong></div>
+                <div class="scan-side-row"><span class="scan-side-label">{{ t('scan.rate_wait') }}</span><strong id="network-rate-text" class="scan-side-value">{{ t('common.not_available') }}</strong></div>
                 <div id="resource-budget-alert" role="status" aria-live="polite" hidden></div>
             </div>
 
