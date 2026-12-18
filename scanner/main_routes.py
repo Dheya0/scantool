@@ -1898,11 +1898,13 @@ def _safe_export_finding(finding):
         mode = verification.get("verification_mode")
         if isinstance(mode, str) and mode in allowed_modes:
             safe_verification["verification_mode"] = mode
-        safe_verification["active_verification_performed"] = bool(
-            verification.get("active_verification_performed", False)
+        active_verification = verification.get("active_verification_performed", False)
+        verification_reused = verification.get("verification_reused", False)
+        safe_verification["active_verification_performed"] = (
+            active_verification if isinstance(active_verification, bool) else False
         )
-        safe_verification["verification_reused"] = bool(
-            verification.get("verification_reused", False)
+        safe_verification["verification_reused"] = (
+            verification_reused if isinstance(verification_reused, bool) else False
         )
         for field in (
             "original_request_reference", "reused_from_finding_id",
@@ -1937,9 +1939,13 @@ def _safe_export_finding(finding):
         missing = _safe_export_identifier_list(verification.get("missing_signals"), limit=12)
         if missing:
             safe_verification["missing_signals"] = missing
-        safe_verification["cross_engine_corroborated"] = bool(
-            verification.get("cross_engine_corroborated", len(safe_sources) >= 2)
-        )
+        if "cross_engine_corroborated" in verification:
+            corroborated = verification.get("cross_engine_corroborated")
+            safe_verification["cross_engine_corroborated"] = (
+                corroborated if isinstance(corroborated, bool) else False
+            )
+        else:
+            safe_verification["cross_engine_corroborated"] = len(safe_sources) >= 2
 
         comparison = verification.get("comparison")
         if isinstance(comparison, dict):
@@ -2111,7 +2117,11 @@ def _safe_export_pipeline(pipeline):
     claims = pipeline.get("claims", {})
     if isinstance(claims, dict):
         safe["claims"] = {
-            key: bool(claims.get(key, False))
+            key: (
+                claims.get(key)
+                if isinstance(claims.get(key), bool)
+                else False
+            )
             for key in ("active_verification_performed", "evidence_integrity_validation_performed")
         }
     return safe
@@ -2146,9 +2156,10 @@ def _safe_export_coverage(coverage):
             registered_count = max(0, min(1000, int(registry.get("registered_count", 0) or 0)))
         except (TypeError, ValueError, OverflowError):
             registered_count = 0
+        registry_healthy = registry.get("healthy", False)
         safe_registry = {
             "registered_count": registered_count,
-            "healthy": bool(registry.get("healthy", False)),
+            "healthy": registry_healthy if isinstance(registry_healthy, bool) else False,
             "registered_modules": _safe_export_module_names(
                 registry.get("registered_modules"), limit=400
             ),
