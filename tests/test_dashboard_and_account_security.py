@@ -91,7 +91,7 @@ def test_password_reset_passes_email_string_and_fails_closed_without_smtp():
     assert '("MAIL_SERVER", "MAIL_USERNAME", "MAIL_PASSWORD")' in utils
     assert "return False" in utils
     assert "not mail_available" in routes
-    assert "لن يتم إنشاء رابط استعادة غير موثّق أو عرضه داخل الصفحة" in template
+    assert "{{ t('auth.mail_unavailable') }}" in template
 
 
 def test_advanced_tabs_work_without_bootstrap_and_preferences_survive_refresh():
@@ -163,11 +163,11 @@ def test_progress_page_has_asset_watchdog_and_visible_connection_failure_state()
     script = (ROOT / "scanner" / "static" / "js" / "scan_progress.js").read_text(encoding="utf-8")
 
     assert "__ethicalScanProgressWatchdog" in template
-    assert "v=20261212-csp1" in template
-    assert "وقت الانتظار: 00:00" in template
+    assert "v=20261218-i18n2" in template
+    assert "{{ t('scan.wait_time_init') }}" in template
     assert "window.__ethicalScanProgressLoaded = true" in script
     assert "STATUS CONNECTION INTERRUPTED" in script
-    assert "لا ترسل فحصًا جديدًا" in script
+    assert "tr('sp.connection_lost'" in script
 
 def test_scan_progress_page_reconciles_finished_worker_before_rendering():
     routes = (ROOT / "scanner" / "main_routes.py").read_text(encoding="utf-8")
@@ -214,15 +214,15 @@ def test_report_distinguishes_completed_empty_findings_from_partial_or_failed_sc
 
     assert "report-state-banner" in template
     assert "scan_status" in template
-    assert "أُوقف الفحص قبل اكتماله" in template
-    assert "تعذر إكمال التقييم الأمني" in template
-    assert "هذا لا يثبت خلو التطبيق بالكامل" in template
+    assert "{{ t('res.aborted') }}" in template
+    assert "{{ t('res.unavailable') }}" in template
+    assert "{{ t('res.no_vulns_note') }}" in template
 
 
 def test_progress_page_never_claims_oast_is_connected_without_verification():
     template = (ROOT / "scanner" / "templates" / "scan_progress.html").read_text(encoding="utf-8")
 
-    assert "لا تُعرض هنا حالة اتصال غير متحقق منها" in template
+    assert "{{ t('scan.oast_note') }}" in template
     assert "OOB Service" not in template
     assert "Connected" not in template
 
@@ -268,10 +268,10 @@ def test_results_route_exposes_saved_discovery_coverage_and_safe_surface_lists()
 def test_site_map_approval_rows_open_the_corresponding_graph_node():
     template = (ROOT / "scanner" / "templates" / "site_map.html").read_text(encoding="utf-8")
     script = (ROOT / "scanner" / "static" / "js" / "site_map.js").read_text(encoding="utf-8")
-    assert "<th>إجراء المشغّل</th>" in template
+    assert "{{ t('sm.col.action') }}" in template
     assert "data-open-risk-review" in template
     assert "nodeByKey.get(button.dataset.openRiskReview)" in script
-    assert 'item.textContent.includes("طلب اختبار نشط محدود")' in script
+    assert 'item.textContent.includes(tr("sm.active_test"' in script
 
 
 def test_site_map_uses_relationship_aware_layers_and_connected_type_clusters():
@@ -293,4 +293,5 @@ def test_final_report_persists_module_execution_counts():
 
 def test_site_map_script_uses_a_versioned_cache_buster():
     page = (ROOT / "scanner" / "templates" / "site_map.html").read_text(encoding="utf-8")
-    assert "v=20261212-csp1" in page
+    assert "v=20261218-i18n2" in page
+    assert "defer></script>" in page

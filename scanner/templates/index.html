@@ -11,45 +11,45 @@
 
 {% block content %}
 {% if current_user.is_authenticated %}
-<div class="chat-workspace" dir="rtl">
-    <aside class="chat-sidebar" aria-label="التنقل الرئيسي">
+<div class="chat-workspace" dir="{{ 'rtl' if is_rtl else 'ltr' }}">
+    <aside class="chat-sidebar" aria-label="{{ t('common.primary_nav') }}">
         <a class="chat-brand" href="{{ url_for('main.index_route') }}">
-            <span class="chat-brand-mark"><i class="bi bi-shield-lock-fill"></i></span>
-            <span>Ethical Scanner</span>
+            <span class="chat-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#aegis-mark"/></svg></span>
+            <span>AEGIS</span>
         </a>
 
         <a class="chat-new-session" href="{{ url_for('main.index_route') }}">
             <i class="bi bi-plus-lg"></i>
-            <span>فحص جديد</span>
+            <span>{{ t('dash.new_scan') }}</span>
         </a>
 
-        <div class="chat-sidebar-label">مساحة العمل</div>
+        <div class="chat-sidebar-label">{{ t('dash.workspace') }}</div>
         <nav class="chat-side-nav">
             <a class="chat-side-link active" href="{{ url_for('main.index_route') }}">
-                <i class="bi bi-chat-square-text"></i><span>المحادثة الأمنية</span>
+                <i class="bi bi-chat-square-text"></i><span>{{ t('dash.security_chat') }}</span>
             </a>
             <a class="chat-side-link" href="{{ url_for('main.site_profiles_route') }}">
-                <i class="bi bi-diagram-3"></i><span>خرائط وذاكرة المواقع</span>
+                <i class="bi bi-diagram-3"></i><span>{{ t('dash.site_maps_memory') }}</span>
             </a>
             <a class="chat-side-link" href="{{ url_for('main.profile_route') }}">
-                <i class="bi bi-person-gear"></i><span>إعدادات الحساب</span>
+                <i class="bi bi-person-gear"></i><span>{{ t('dash.account_settings') }}</span>
             </a>
         </nav>
 
         <div class="chat-sidebar-note">
-            <strong><i class="bi bi-shield-check me-1"></i> فحص مسؤول</strong>
-            <p>النطاق المصرّح فقط.</p>
+            <strong><i class="bi bi-shield-check me-1"></i> {{ t('dash.authorized_scan') }}</strong>
+            <p>{{ t('dash.authorized_scope_only') }}</p>
         </div>
 
         <div class="chat-sidebar-user">
             <span class="chat-user-avatar">{{ (current_user.username or 'U')[:1]|upper }}</span>
             <div class="chat-user-meta">
                 <strong>{{ current_user.username }}</strong>
-                <span>حساب Ethical Scanner</span>
+                <span>{{ t('dash.account_label') }}</span>
             </div>
             <form action="{{ url_for('main.logout_route') }}" method="POST" class="m-0">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button type="submit" class="btn btn-sm btn-link text-secondary p-1" aria-label="تسجيل الخروج" title="تسجيل الخروج">
+                <button type="submit" class="btn btn-sm btn-link text-secondary p-1" aria-label="{{ t('nav.logout') }}" title="{{ t('nav.logout') }}">
                     <i class="bi bi-box-arrow-left"></i>
                 </button>
             </form>
@@ -59,14 +59,14 @@
     <section class="chat-main">
         <header class="chat-topbar">
             <div class="chat-topbar-title">
-                <i class="bi bi-stars" style="color:#69cbb0"></i>
-                <span>المساعد الأمني</span>
+                <i class="bi bi-stars" ></i>
+                <span>{{ t('dash.assistant') }}</span>
                 <span class="chat-model-pill">ESS Intelligence</span>
             </div>
             <div class="chat-topbar-actions">
-                <span class="chat-model-pill">جلسة تقييم أمني</span>
+                <span class="chat-model-pill">{{ t('dash.assessment_session') }}</span>
                 <button class="chat-theme-toggle" type="button" data-theme-toggle
-                        aria-label="تفعيل المظهر الفاتح" title="تفعيل المظهر الفاتح" aria-pressed="false">
+                        aria-label="{{ t('nav.theme_toggle') }}" title="{{ t('nav.theme_toggle') }}" aria-pressed="false">
                     <i class="bi bi-sun-fill" data-theme-icon aria-hidden="true"></i>
                 </button>
             </div>
@@ -76,15 +76,15 @@
             <section class="chat-welcome">
                 <div class="chat-welcome-mark"><i class="bi bi-shield-lock"></i></div>
                 <div class="chat-eyebrow">ETHICAL SECURITY INTELLIGENCE</div>
-                <h1>ما الذي تريد فحصه اليوم؟</h1>
-                <p>أدخل النطاق المصرّح به واضبط مستوى التغطية قبل بدء الفحص.</p>
+                <h1>{{ t('dash.welcome_title') }}</h1>
+                <p>{{ t('dash.welcome_body') }}</p>
             </section>
 
             <section class="chat-history-panel" aria-labelledby="recent-scans-title">
                 <div class="chat-history-heading">
                     <div>
-                        <span class="chat-history-eyebrow">SCAN WORKSPACE</span>
-                        <h2 id="recent-scans-title">آخر الفحوصات</h2>
+                        <span class="chat-history-eyebrow">{{ t('dash.recent_eyebrow') }}</span>
+                        <h2 id="recent-scans-title">{{ t('dash.recent_title') }}</h2>
                     </div>
                     <span class="chat-history-count">{{ recent_scans|length }} / 8</span>
                 </div>
@@ -99,21 +99,21 @@
                                     <div class="chat-history-meta">
                                         <span>{{ item.created_at }}</span>
                                         <span class="chat-history-separator">•</span>
-                                        <span>{{ item.finding_count }} نتيجة مرصودة</span>
+                                        <span>{{ item.finding_count }} {{ t('dash.recent_findings') }}</span>
                                         {% if item.duration %}<span class="chat-history-separator">•</span><span>{{ item.duration }}</span>{% endif %}
                                     </div>
                                 </div>
                                 <div class="chat-history-right">
                                     <span class="chat-history-status-label status-label-{{ item.status }}">
-                                        {% if item.status == 'completed' %}اكتمل
-                                        {% elif item.status == 'error' %}تعذر الإكمال
-                                        {% elif item.status == 'aborted' %}أُوقف
-                                        {% elif item.status == 'running' or item.status == 'started' %}قيد التنفيذ
-                                        {% elif item.status == 'queued' or item.status == 'deferred' %}في الانتظار
+                                        {% if item.status == 'completed' %}{{ t('dash.status.completed') }}
+                                        {% elif item.status == 'error' %}{{ t('dash.status.error') }}
+                                        {% elif item.status == 'aborted' %}{{ t('dash.status.aborted') }}
+                                        {% elif item.status == 'running' or item.status == 'started' %}{{ t('dash.status.running') }}
+                                        {% elif item.status == 'queued' or item.status == 'deferred' %}{{ t('dash.status.queued') }}
                                         {% else %}{{ item.status }}{% endif %}
                                     </span>
                                     <a class="chat-history-open" href="{% if terminal %}{{ url_for('main.results_route', scan_id=item.scan_id) }}{% else %}{{ url_for('main.scan_progress_route', scan_id=item.scan_id) }}{% endif %}">
-                                        {% if terminal %}عرض التقرير{% else %}متابعة{% endif %}
+                                        {% if terminal %}{{ t('dash.view_report') }}{% else %}{{ t('dash.continue') }}{% endif %}
                                         <i class="bi bi-arrow-up-left"></i>
                                     </a>
                                 </div>
@@ -123,21 +123,21 @@
                 {% else %}
                     <div class="chat-history-empty">
                         <i class="bi bi-clock-history"></i>
-                        <strong>لا توجد فحوصات محفوظة بعد</strong>
+                        <strong>{{ t('dash.history_empty') }}</strong>
                     </div>
                 {% endif %}
             </section>
 
             <section class="chat-form-panel">
                 <div class="chat-form-intro">
-                    <h2>ابدأ محادثة فحص جديدة</h2>
+                    <h2>{{ t('dash.new_session_title') }}</h2>
                 </div>
 
                 <div class="card chat-scan-card">
                     <div class="card-header">
                         <h4 class="mb-0">
-                            <span><i class="bi bi-radar me-2"></i>جلسة تقييم أمني</span>
-                            <span class="chat-model-pill">جلسة جديدة</span>
+                            <span><i class="bi bi-radar me-2"></i>{{ t('dash.session_card_title') }}</span>
+                            <span class="chat-model-pill">{{ t('dash.new_session_pill') }}</span>
                         </h4>
                     </div>
                     <div class="card-body">
@@ -146,22 +146,22 @@
                             <input type="hidden" name="csrf_token" value="{{ csrf_token_for_form }}">
 
                             <div class="chat-url-composer mb-3">
-                                <label for="target_url" class="form-label">عنوان الموقع أو التطبيق الذي تريد تقييمه</label>
+                                <label for="target_url" class="form-label">{{ t('dash.target_label') }}</label>
                                 <div class="chat-url-input-row">
                                     <span class="input-group-text"><i class="bi bi-link-45deg"></i></span>
                                     <input type="url" class="form-control" id="target_url" name="target_url" placeholder="https://example.com" required autocomplete="url" inputmode="url">
                                     <button class="btn btn-outline-light px-3" type="button" id="ai-recon-btn">
-                                        <i class="bi bi-stars me-1"></i> تحليل ذكي
+                                        <i class="bi bi-stars me-1"></i> {{ t('dash.ai_recon') }}
                                     </button>
                                 </div>
-                                <p class="chat-url-help">أدخل عنوانًا يبدأ بـ http:// أو https://.</p>
+                                <p class="chat-url-help">{{ t('dash.url_help') }}</p>
                             </div>
 
                             <!-- [فحص 2026-12 — نتيجة H2] بوابة التفويض: إقرار إلزامي قبل أي فحص -->
                             <div class="form-check form-switch chat-consent">
                                 <input class="form-check-input" type="checkbox" role="switch" name="authorization_confirmed" id="authorization_confirmed" required>
                                 <label class="form-check-label small text-muted" for="authorization_confirmed">
-                                    أقرّ بأنني مالك هذا الهدف أو أملك تصريحاً كتابياً ساري المفعول بفحصه أمنياً.
+                                    {{ t('dash.consent_label') }}
                                 </label>
                             </div>
 
@@ -173,12 +173,12 @@
                             <ul class="nav nav-pills nav-fill gap-2 p-1 small bg-dark rounded-5 shadow-sm mb-5" id="scanTabs" role="tablist">
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link rounded-5 active fw-bold" id="basic-tab" data-bs-toggle="tab" data-bs-target="#basic-panel" aria-controls="basic-panel" aria-selected="true" type="button" role="tab">
-                                        <i class="bi bi-sliders me-1"></i> الإعدادات الأساسية
+                                        <i class="bi bi-sliders me-1"></i> {{ t('dash.basic_tab') }}
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link rounded-5 fw-bold" id="advanced-tab" data-bs-toggle="tab" data-bs-target="#advanced-panel" aria-controls="advanced-panel" aria-selected="false" type="button" role="tab">
-                                        <i class="bi bi-gear-wide-connected me-1"></i> خيارات متقدمة
+                                        <i class="bi bi-gear-wide-connected me-1"></i> {{ t('dash.advanced_tab') }}
                                     </button>
                                 </li>
                             </ul>
@@ -193,10 +193,10 @@
                                         <div class="card-body">
                                             <div id="ai-spinner" class="text-center py-3" style="display: none;">
                                                 <div class="spinner-grow text-primary" role="status"></div>
-                                                <p class="mt-3 text-primary fw-bold">جاري تحليل بصمة الموقع بالذكاء الاصطناعي...</p>
+                                                <p class="mt-3 text-primary fw-bold">{{ t('dash.ai_analyzing') }}</p>
                                             </div>
                                             <div id="ai-content">
-                                                <h5 class="card-title text-primary fw-bold mb-3"><i class="bi bi-robot me-2"></i>توصيات المحرك الذكي</h5>
+                                                <h5 class="card-title text-primary fw-bold mb-3"><i class="bi bi-robot me-2"></i>{{ t('dash.ai_reco_title') }}</h5>
                                                 <p id="ai-summary" class="card-text mb-2"></p>
                                                 <div id="ai-tech-tags" class="mb-3"></div>
                                                 <p id="ai-recommendations" class="small text-info italic"></p>
@@ -205,28 +205,28 @@
                                     </div>
 
                                     <details class="chat-settings-disclosure">
-                                        <summary><span><i class="bi bi-sliders"></i> وحدات الفحص ونطاق التغطية</span><small>تخصيص الوحدات النشطة والمتخصصة</small></summary>
+                                        <summary><span><i class="bi bi-sliders"></i> {{ t('dash.modules_disclosure') }}</span><small>{{ t('dash.modules_disclosure_sub') }}</small></summary>
                                         <div class="chat-settings-content">
-                                    <h5 class="fw-bold mb-4 border-bottom pb-2 text-secondary"><i class="bi bi-stack me-2"></i>وحدات الفحص النشطة</h5>
+                                    <h5 class="fw-bold mb-4 border-bottom pb-2 text-secondary"><i class="bi bi-stack me-2"></i>{{ t('dash.active_modules') }}</h5>
 
                                     <div class="row g-4 mb-4 text-start">
                                         <!-- الاستطلاع -->
                                         <div class="col-md-6 col-lg-3">
                                             <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
-                                                <h6 class="text-primary fw-bold mb-3"><i class="bi bi-search me-2"></i>الاستطلاع</h6>
+                                                <h6 class="text-primary fw-bold mb-3"><i class="bi bi-search me-2"></i>{{ t('dash.cat.recon') }}</h6>
                                                 <div class="vstack gap-2">
-                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="UniversalCrawlerModule" checked><label class="form-check-label">الزاحف المطور</label></div>
-                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="PortScanningModule" checked><label class="form-check-label">فحص المنافذ</label></div>
-                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="DirectoryBruteforceModule" checked><label class="form-check-label">اكتشاف المجلدات</label></div>
-                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="APIDiscoveryModule" checked><label class="form-check-label">اكتشاف الـ API</label></div>
-                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="ModernAttackSurfaceModule" checked><label class="form-check-label">اكتشاف أسطح التطبيقات الحديثة</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="UniversalCrawlerModule" checked><label class="form-check-label">{{ t('dash.m.crawler') }}</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="PortScanningModule" checked><label class="form-check-label">{{ t('dash.m.ports') }}</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="DirectoryBruteforceModule" checked><label class="form-check-label">{{ t('dash.m.dirs') }}</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="APIDiscoveryModule" checked><label class="form-check-label">{{ t('dash.m.api') }}</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="ModernAttackSurfaceModule" checked><label class="form-check-label">{{ t('dash.m.modern_surface') }}</label></div>
                                                 </div>
                                             </div>
                                         </div>
                                         <!-- هجمات الحقن -->
                                         <div class="col-md-6 col-lg-3">
                                             <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
-                                                <h6 class="text-danger fw-bold mb-3"><i class="bi bi-bug-fill me-2"></i>هجمات الحقن</h6>
+                                                <h6 class="text-danger fw-bold mb-3"><i class="bi bi-bug-fill me-2"></i>{{ t('dash.cat.injection') }}</h6>
                                                 <div class="vstack gap-2">
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="SQLInjectionModuleV5" checked><label class="form-check-label">SQL Injection</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="XSSModuleV5" checked><label class="form-check-label">XSS (Ref/Stored)</label></div>
@@ -241,7 +241,7 @@
                                         <!-- هجمات منطقية -->
                                         <div class="col-md-6 col-lg-3">
                                             <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
-                                                <h6 class="text-warning fw-bold mb-3"><i class="bi bi-diagram-3-fill me-2"></i>منطق الأعمال</h6>
+                                                <h6 class="text-warning fw-bold mb-3"><i class="bi bi-diagram-3-fill me-2"></i>{{ t('dash.cat.logic') }}</h6>
                                                 <div class="vstack gap-2">
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="AccessControlModule" checked><label class="form-check-label">IDOR / BAC</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="BusinessLogicModule" checked><label class="form-check-label">Business Logic</label></div>
@@ -252,7 +252,7 @@
                                         <!-- بصمات وإعدادات -->
                                         <div class="col-md-6 col-lg-3">
                                             <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
-                                                <h6 class="text-success fw-bold mb-3"><i class="bi bi-shield-check me-2"></i>التكوين السلبي</h6>
+                                                <h6 class="text-success fw-bold mb-3"><i class="bi bi-shield-check me-2"></i>{{ t('dash.cat.passive') }}</h6>
                                                 <div class="vstack gap-2">
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="FingerprintModule" checked><label class="form-check-label">Fingerprinting</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="WAFDetectionModule" checked><label class="form-check-label">WAF Detection</label></div>
@@ -260,7 +260,7 @@
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="CookieSecurityModule" checked><label class="form-check-label">Cookie Security</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="ThreatIntelModule" checked><label class="form-check-label">CVE Intel</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="HttpsModule" checked><label class="form-check-label">SSL/TLS &amp; HSTS</label></div>
-                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="InformationDisclosureModule" checked><label class="form-check-label">تسريب المعلومات</label></div>
+                                                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="InformationDisclosureModule" checked><label class="form-check-label">{{ t('dash.m.info_disclosure') }}</label></div>
                                                 </div>
                                             </div>
                                         </div>
@@ -268,8 +268,8 @@
                                     <div class="row g-4 mt-3">
                                         <div class="col-md-6">
                                             <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
-                                                <h6 class="text-info fw-bold mb-2">واجهات التطبيقات والهوية</h6>
-                                                <p class="small text-secondary mb-3">فحوص متخصصة لواجهات API وآليات المصادقة والعميل.</p>
+                                                <h6 class="text-info fw-bold mb-2">{{ t('dash.sub.api_identity') }}</h6>
+                                                <p class="small text-secondary mb-3">{{ t('dash.sub.api_identity_note') }}</p>
                                                 <div class="vstack gap-2">
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="GraphQLSecurityModule"><label class="form-check-label">GraphQL Security</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="JWTSecurityModule"><label class="form-check-label">JWT Security</label></div>
@@ -281,8 +281,8 @@
                                         </div>
                                         <div class="col-md-6">
                                             <div class="p-3 rounded-3 bg-dark h-100 border border-secondary border-opacity-25">
-                                                <h6 class="text-warning fw-bold mb-2">البروتوكولات وسلوك التطبيق</h6>
-                                                <p class="small text-secondary mb-3">اختبارات نشطة إضافية؛ قد تزيد عدد الطلبات ومدة الفحص.</p>
+                                                <h6 class="text-warning fw-bold mb-2">{{ t('dash.sub.protocols') }}</h6>
+                                                <p class="small text-secondary mb-3">{{ t('dash.sub.protocols_note') }}</p>
                                                 <div class="vstack gap-2">
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="CachePoisoningModule"><label class="form-check-label">Web Cache Poisoning / Deception</label></div>
                                                     <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="modules[]" value="RequestSmugglingModule"><label class="form-check-label">HTTP Request Smuggling</label></div>
@@ -303,99 +303,99 @@
                                     <div class="row g-4">
                                         <div class="col-md-6">
                                             <div class="card bg-dark border-secondary p-3">
-                                                <h6 class="fw-bold text-white mb-3">الأداء والتحكم</h6>
+                                                <h6 class="fw-bold text-white mb-3">{{ t('dash.perf_control') }}</h6>
                                                 <div class="mb-3">
-                                                    <label class="form-label small">عدد الخيوط (Threads)</label>
+                                                    <label class="form-label small">{{ t('dash.threads') }}</label>
                                                     <input type="range" class="form-range" name="thread_count" min="10" max="100" step="10" value="50" data-thread-count-range>
                                                     <output class="text-primary fw-bold">50</output>
                                                 </div>
                                                 <div class="mb-3">
-                                                    <label class="form-label small">عمق الزحف (Max Depth)</label>
+                                                    <label class="form-label small">{{ t('dash.max_depth') }}</label>
                                                     <input type="number" class="form-control bg-black border-secondary" name="max_depth" value="5" min="1" max="20">
                                                 </div>
                                             </div>
                                         </div>
                                         <div class="col-md-6">
                                             <div class="card bg-dark border-secondary p-3">
-                                                <h6 class="fw-bold text-white mb-3">النطاق والربط</h6>
+                                                <h6 class="fw-bold text-white mb-3">{{ t('dash.scope_binding') }}</h6>
                                                 <div class="mb-3">
-                                                    <label class="form-label small">النطاقات المسموح بها (Scope)</label>
+                                                    <label class="form-label small">{{ t('dash.scope_domains') }}</label>
                                                     <input type="text" class="form-control bg-black border-secondary" name="scope_domains" placeholder="api.target.com, dev.target.com">
                                                 </div>
                                                 <div class="mb-3">
-                                                    <label class="form-label small">المنافذ المصرح بفحصها (اختياري)</label>
+                                                    <label class="form-label small">{{ t('dash.scope_ports') }}</label>
                                                     <input type="text" class="form-control bg-black border-secondary" name="scope_ports" placeholder="80, 443, 8080">
-                                                    <div class="form-text">لن يتم فحص أي منفذ إضافي ما لم تدرجه صراحة وتفعّل التفويض أدناه.</div>
+                                                    <div class="form-text">{{ t('dash.scope_ports_note') }}</div>
                                                     <div class="form-check form-switch mt-2">
                                                         <input class="form-check-input" type="checkbox" id="authorize_port_scan" name="authorize_port_scan">
-                                                        <label class="form-check-label small" for="authorize_port_scan">أفوّض فحص المنافذ المدرجة أعلاه</label>
+                                                        <label class="form-check-label small" for="authorize_port_scan">{{ t('dash.scope_ports_auth') }}</label>
                                                     </div>
                                                 </div>
                                                 <div class="mb-3">
-                                                    <label class="form-label small">OAST URL (للثغرات العمياء)</label>
+                                                    <label class="form-label small">{{ t('dash.oast_label') }}</label>
                                                     <input type="text" class="form-control bg-black border-secondary" name="oob_url" placeholder="https://oast.pro">
-                                                    <div class="form-text">عنوان خادم interactsh (مثل https://oast.pro) — يُترك فارغاً لتعطيل الكشف الأعمى بأمانة.</div>
+                                                    <div class="form-text">{{ t('dash.oast_note') }}</div>
                                                 </div>
                                             </div>
                                         </div>
                                         <div class="col-md-6">
                                             <div class="card bg-dark border-secondary p-3 h-100">
-                                                <h6 class="fw-bold text-white mb-3">فحص صلاحيات الوصول IDOR (اختياري)</h6>
+                                                <h6 class="fw-bold text-white mb-3">{{ t('dash.idor_title') }}</h6>
                                                 <div class="row g-2">
-                                                    <div class="col-md-6 mb-1"><label class="form-label small">رابط تسجيل الدخول</label><input type="url" class="form-control form-control-sm bg-black border-secondary" name="login_url" placeholder="https://target.com/login"></div>
-                                                    <div class="col-md-6 mb-1"><label class="form-label small">زر الدخول (CSS selector)</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="submit_button" placeholder="button[type=submit]"></div>
-                                                    <div class="col-md-6 mb-1"><label class="form-label small">حقل اسم المستخدم (CSS)</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="username_field" placeholder="#email"></div>
-                                                    <div class="col-md-6 mb-1"><label class="form-label small">حقل كلمة المرور (CSS)</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="password_field" placeholder="#password"></div>
-                                                    <div class="col-md-6 mb-1"><label class="form-label small">حسابك (تسجيل دخول آلي)</label><input type="text" class="form-control form-control-sm bg-black border-secondary mb-1" name="username_value" placeholder="username"><input type="password" class="form-control form-control-sm bg-black border-secondary" name="password_value" placeholder="password" autocomplete="off"></div>
-                                                    <div class="col-md-6 mb-1"><label class="form-label small">حساب تجريبي ثانٍ (للمقارنة)</label><input type="text" class="form-control form-control-sm bg-black border-secondary mb-1" name="username_value_2" placeholder="username2"><input type="password" class="form-control form-control-sm bg-black border-secondary" name="password_value_2" placeholder="password2" autocomplete="off"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">{{ t('dash.login_url') }}</label><input type="url" class="form-control form-control-sm bg-black border-secondary" name="login_url" placeholder="https://target.com/login"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">{{ t('dash.submit_button') }}</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="submit_button" placeholder="button[type=submit]"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">{{ t('dash.username_field') }}</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="username_field" placeholder="#email"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">{{ t('dash.password_field') }}</label><input type="text" class="form-control form-control-sm bg-black border-secondary" name="password_field" placeholder="#password"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">{{ t('dash.primary_account') }}</label><input type="text" class="form-control form-control-sm bg-black border-secondary mb-1" name="username_value" placeholder="username"><input type="password" class="form-control form-control-sm bg-black border-secondary" name="password_value" placeholder="password" autocomplete="off"></div>
+                                                    <div class="col-md-6 mb-1"><label class="form-label small">{{ t('dash.secondary_account') }}</label><input type="text" class="form-control form-control-sm bg-black border-secondary mb-1" name="username_value_2" placeholder="username2"><input type="password" class="form-control form-control-sm bg-black border-secondary" name="password_value_2" placeholder="password2" autocomplete="off"></div>
                                                 </div>
-                                                <div class="form-text">تُستخدم في الذاكرة أثناء الفحص فقط ولا تُحفظ. يتطلب Chrome (Selenium).</div>
+                                                <div class="form-text">{{ t('dash.idor_note') }}</div>
                                             </div>
                                         </div>
                                         <div class="col-md-6">
                                             <div class="card bg-dark border-secondary p-3 h-100">
-                                                <h6 class="fw-bold text-white mb-2">اختبارات RPC للقراءة فقط</h6>
+                                                <h6 class="fw-bold text-white mb-2">{{ t('dash.rpc_title') }}</h6>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="protocol_active_test_authorized" name="protocol_active_test_authorized" value="1">
-                                                    <label class="form-check-label small" for="protocol_active_test_authorized">أفوّض استدعاء RPC methods المحددة أدناه</label>
+                                                    <label class="form-check-label small" for="protocol_active_test_authorized">{{ t('dash.rpc_auth') }}</label>
                                                 </div>
-                                                <label class="form-label small" for="protocol_read_only_methods">أسماء methods المسموح بها (مفصولة بفاصلة)</label>
+                                                <label class="form-label small" for="protocol_read_only_methods">{{ t('dash.rpc_methods') }}</label>
                                                 <input type="text" class="form-control form-control-sm bg-black border-secondary" id="protocol_read_only_methods" name="protocol_read_only_methods" placeholder="status.get, catalog.list">
-                                                <div class="form-text">يُرسل المحرك استدعاءً بلا parameters عبر POST فقط للأسماء المدرجة هنا. لا تُدرج create/update/delete أو methods تغيّر الحالة. WebSocket وgRPC لا يُعاد تشغيلهما.</div>
+                                                <div class="form-text">{{ t('dash.rpc_note') }}</div>
                                             </div>
                                         </div>
                                         <div class="col-md-6">
                                             <div class="card bg-dark border-secondary p-3 h-100">
-                                                <h6 class="fw-bold text-white mb-2">BOLA / BOPLA — موارد اختبار اصطناعية</h6>
+                                                <h6 class="fw-bold text-white mb-2">{{ t('dash.bola_title') }}</h6>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="api_bola_test_authorized" name="api_bola_test_authorized" value="1">
-                                                    <label class="form-check-label small" for="api_bola_test_authorized">أفوّض اختبار قراءة الموارد بحسابين مستقلين</label>
+                                                    <label class="form-check-label small" for="api_bola_test_authorized">{{ t('dash.bola_auth') }}</label>
                                                 </div>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="api_bola_synthetic_records_confirmed" name="api_bola_synthetic_records_confirmed" value="1">
-                                                    <label class="form-check-label small" for="api_bola_synthetic_records_confirmed">أؤكد أن جميع الموارد المحددة أدناه اصطناعية ومخصصة للاختبار</label>
+                                                    <label class="form-check-label small" for="api_bola_synthetic_records_confirmed">{{ t('dash.bola_confirm') }}</label>
                                                 </div>
                                                 <label class="form-label small" for="api_bola_test_resources">Synthetic resource fixtures (JSON)</label>
                                                 <textarea class="form-control form-control-sm bg-black border-secondary font-monospace" id="api_bola_test_resources" name="api_bola_test_resources" rows="4" placeholder='[{"url":"https://target.example/api/resources/test-001","owner_account":"primary","owner_marker":"SYNTHETIC-OWNER-MARKER-001","operation_id":"getResource","restricted_property_names":["salary"],"synthetic":true}]'></textarea>
-                                                <div class="form-text">يتطلب حساباً أساسياً وحساباً ثانياً. ضع URL دقيقاً لمورد GET اصطناعي، وقيمة owner_marker لا تظهر إلا للمالك. restricted_property_names اختيارية لاختبار BOPLA. لا تُستخدم سجلات إنتاجية.</div>
+                                                <div class="form-text">{{ t('dash.bola_note') }}</div>
                                             </div>
                                         </div>
                                         <div class="col-md-6">
                                             <div class="card bg-dark border-secondary p-3 h-100">
-                                                <h6 class="fw-bold text-white mb-2">مصفوفة الهوية والصلاحيات متعددة الأدوار</h6>
+                                                <h6 class="fw-bold text-white mb-2">{{ t('dash.matrix_title') }}</h6>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="api_authorization_matrix_authorized" name="api_authorization_matrix_authorized" value="1">
-                                                    <label class="form-check-label small" for="api_authorization_matrix_authorized">أفوّض المقارنة النشطة بين أدوار الاختبار المحددة</label>
+                                                    <label class="form-check-label small" for="api_authorization_matrix_authorized">{{ t('dash.matrix_auth') }}</label>
                                                 </div>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="api_authorization_matrix_synthetic_records_confirmed" name="api_authorization_matrix_synthetic_records_confirmed" value="1">
-                                                    <label class="form-check-label small" for="api_authorization_matrix_synthetic_records_confirmed">أؤكد أن الحسابات والسجلات مخصصة للاختبار الاصطناعي</label>
+                                                    <label class="form-check-label small" for="api_authorization_matrix_synthetic_records_confirmed">{{ t('dash.matrix_confirm') }}</label>
                                                 </div>
-                                                <label class="form-label small" for="api_authorization_test_identities">هويات الاختبار والأدوار (JSON)</label>
+                                                <label class="form-label small" for="api_authorization_test_identities">{{ t('dash.matrix_identities') }}</label>
                                                 <textarea class="form-control form-control-sm bg-black border-secondary font-monospace mb-2" id="api_authorization_test_identities" name="api_authorization_test_identities" rows="4" autocomplete="off" spellcheck="false" placeholder='[{"identity_id":"owner-admin","role":"admin","cookies":[{"name":"sid","value":"ADMIN_TEST_COOKIE"}]},{"identity_id":"basic-user","role":"user","headers":{"Authorization":"Bearer USER_TEST_TOKEN"}},{"identity_id":"anonymous","role":"anonymous","anonymous":true}]'></textarea>
-                                                <label class="form-label small" for="api_authorization_matrix_fixtures">سياسة الوصول للموارد الاصطناعية (JSON)</label>
+                                                <label class="form-label small" for="api_authorization_matrix_fixtures">{{ t('dash.matrix_policy') }}</label>
                                                 <textarea class="form-control form-control-sm bg-black border-secondary font-monospace" id="api_authorization_matrix_fixtures" name="api_authorization_matrix_fixtures" rows="4" spellcheck="false" placeholder='[{"url":"https://target.example/api/catalog/test-001","operation_id":"getTestResource","resource_marker":"SYNTHETIC-RESOURCE-001","expected_access_by_role":{"admin":"allow","user":"deny"},"synthetic":true}]'></textarea>
-                                                <div class="form-text">من 2 إلى 8 هويات متميزة: Cookies أو Authorization / API-Key headers، ويمكن إضافة anonymous:true لهوية مجهولة. كل fixture يحدد allow/deny لكل دور. تُحفظ بيانات الاعتماد مشفرة في طابور العامل ولا تظهر في النتائج.</div>
+                                                <div class="form-text">{{ t('dash.matrix_note') }}</div>
                                             </div>
                                         </div>
                                         <div class="col-md-6">
@@ -405,17 +405,17 @@
                                                 <textarea class="form-control form-control-sm bg-black border-secondary font-monospace mb-2" id="grpc_descriptor_set_base64" name="grpc_descriptor_set_base64" rows="3" autocomplete="off" spellcheck="false" placeholder="Base64-encoded FileDescriptorSet from a trusted .proto build"></textarea>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="grpc_descriptor_set_trusted" name="grpc_descriptor_set_trusted" value="1">
-                                                    <label class="form-check-label small" for="grpc_descriptor_set_trusted">أؤكد أن Descriptor Set مصدره موثوق ومعروف</label>
+                                                    <label class="form-check-label small" for="grpc_descriptor_set_trusted">{{ t('dash.grpc_trusted') }}</label>
                                                 </div>
                                                 <div class="form-check form-switch mb-2">
                                                     <input class="form-check-input" type="checkbox" id="grpc_message_decode_authorized" name="grpc_message_decode_authorized" value="1">
-                                                    <label class="form-check-label small" for="grpc_message_decode_authorized">أفوّض فك metadata لرسائل gRPC المطابقة</label>
+                                                    <label class="form-check-label small" for="grpc_message_decode_authorized">{{ t('dash.grpc_auth') }}</label>
                                                 </div>
                                                 <div class="form-check form-switch">
                                                     <input class="form-check-input" type="checkbox" id="grpc_synthetic_messages_confirmed" name="grpc_synthetic_messages_confirmed" value="1">
-                                                    <label class="form-check-label small" for="grpc_synthetic_messages_confirmed">أؤكد أن رسائل الاختبار اصطناعية ولا تحتوي بيانات إنتاجية</label>
+                                                    <label class="form-check-label small" for="grpc_synthetic_messages_confirmed">{{ t('dash.grpc_confirm') }}</label>
                                                 </div>
-                                                <div class="form-text">يربط المسار /package.Service/Method بنوعي Request/Response من descriptor. يحفظ أسماء الحقول وأنواعها فقط؛ لا يحفظ القيم ولا يعيد تشغيل RPC.</div>
+                                                <div class="form-text">{{ t('dash.grpc_note') }}</div>
                                             </div>
                                         </div>
                                         <div class="col-12">
@@ -423,13 +423,13 @@
                                                 <div class="col-md-6">
                                                     <div class="form-check form-switch p-3 border border-secondary rounded-3">
                                                         <input class="form-check-input ms-0 me-2" type="checkbox" id="dynamic_analysis" name="dynamic_analysis">
-                                                        <label class="form-check-label fw-bold" for="dynamic_analysis">تحليل Selenium الديناميكي (عرض وقراءة فقط؛ دون نقر أو إرسال)</label>
+                                                        <label class="form-check-label fw-bold" for="dynamic_analysis">{{ t('dash.dynamic_analysis') }}</label>
                                                     </div>
                                                 </div>
                                                 <div class="col-md-6">
                                                     <div class="form-check form-switch p-3 border border-primary rounded-3 bg-primary bg-opacity-10">
                                                         <input class="form-check-input ms-0 me-2" type="checkbox" id="ai_enhanced_scan" name="ai_enhanced_scan">
-                                                        <label class="form-check-label fw-bold text-primary" for="ai_enhanced_scan"><i class="bi bi-stars"></i> تفعيل الفحص المُحسَّن بالذكاء الاصطناعي</label>
+                                                        <label class="form-check-label fw-bold text-primary" for="ai_enhanced_scan"><i class="bi bi-stars"></i> {{ t('dash.ai_enhanced') }}</label>
                                                     </div>
                                                 </div>
                                             </div>
@@ -439,32 +439,32 @@
                             </div>
 
                             <details class="chat-settings-disclosure">
-                                <summary><span><i class="bi bi-database-check"></i> ذاكرة الموقع والضوابط المتقدمة</span><small>حفظ المعرفة، إعادة التحقق، والنطاق</small></summary>
+                                <summary><span><i class="bi bi-database-check"></i> {{ t('dash.memory_disclosure') }}</span><small>{{ t('dash.memory_disclosure_sub') }}</small></summary>
                                 <div class="chat-settings-content">
                             <input type="hidden" name="site_intelligence_enabled" value="false">
                             <div class="row g-3 mt-3 mb-3">
                                 <div class="col-12">
                                     <div class="form-check form-switch p-3 border border-secondary rounded-3">
                                         <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_intelligence_enabled" id="site_intelligence_enabled" value="true" checked>
-                                        <label class="form-check-label fw-bold" for="site_intelligence_enabled">تفعيل ذاكرة الموقع وخريطة التطبيق</label>
-                                        <div class="form-text">يحفظ بنية التطبيق وتاريخ الاختبارات المنقحة داخل حسابك. عند إيقافه، لا يتم تحميل أو تحديث الذاكرة الدائمة لهذا الفحص.</div>
+                                        <label class="form-check-label fw-bold" for="site_intelligence_enabled">{{ t('dash.memory_enable') }}</label>
+                                        <div class="form-text">{{ t('dash.memory_note') }}</div>
                                     </div>
                                 </div>
                                 <div class="col-lg-7">
                                     <div class="form-check form-switch p-3 border border-secondary rounded-3 h-100">
                                         <input class="form-check-input ms-0 me-2" type="checkbox" role="switch" name="site_force_full_scan" id="site_force_full_scan" value="1">
-                                        <label class="form-check-label fw-bold" for="site_force_full_scan">تجاوز ذاكرة الموقع وتنفيذ فحص كامل</label>
-                                        <div class="form-text">عند تفعيله، لن يستخدم المحرك ذاكرة الوحدات لتخطي الاختبارات الحديثة.</div>
+                                        <label class="form-check-label fw-bold" for="site_force_full_scan">{{ t('dash.force_full_scan') }}</label>
+                                        <div class="form-text">{{ t('dash.force_note') }}</div>
                                     </div>
                                 </div>
                                 <div class="col-lg-5">
-                                    <label class="form-label small text-secondary" for="site_scan_cache_hours">فترة إعادة التحقق من الاختبارات المحفوظة</label>
+                                    <label class="form-label small text-secondary" for="site_scan_cache_hours">{{ t('dash.recheck_window') }}</label>
                                     <select class="form-select bg-dark border-secondary text-white" id="site_scan_cache_hours" name="site_scan_cache_hours">
-                                        <option value="6">كل 6 ساعات</option>
-                                        <option value="12">كل 12 ساعة</option>
-                                        <option value="24" selected>كل 24 ساعة (موصى به)</option>
-                                        <option value="48">كل 48 ساعة</option>
-                                        <option value="72">كل 3 أيام</option>
+                                        <option value="6">{{ t('dash.recheck.6') }}</option>
+                                        <option value="12">{{ t('dash.recheck.12') }}</option>
+                                        <option value="24" selected>{{ t('dash.recheck.24') }}</option>
+                                        <option value="48">{{ t('dash.recheck.48') }}</option>
+                                        <option value="72">{{ t('dash.recheck.72') }}</option>
                                     </select>
                                 </div>
                             </div>
@@ -472,9 +472,9 @@
                             </details>
 
                             <div class="chat-submit-row chat-submit-row-bottom">
-                                <span class="chat-submit-hint"><i class="bi bi-shield-check"></i> يتطلب تفويضًا ساريًا</span>
+                                <span class="chat-submit-hint"><i class="bi bi-shield-check"></i> {{ t('dash.requires_auth') }}</span>
                                 <button type="submit" class="btn btn-primary chat-submit-button">
-                                    <i class="bi bi-play-fill me-2"></i> بدء الفحص
+                                    <i class="bi bi-play-fill me-2"></i> {{ t('dash.start_scan') }}
                                 </button>
                             </div>
 
@@ -482,7 +482,7 @@
                     </div>
                 </div>
             </section>
-            <p class="chat-footnote"><i class="bi bi-lock me-1"></i> لا تبدأ أي عملية فحص قبل تأكيد التفويض. اختبارات المسارات الحرجة تتطلب موافقة منفصلة ونطاقًا دقيقًا.</p>
+            <p class="chat-footnote"><i class="bi bi-lock me-1"></i> {{ t('dash.footnote') }}</p>
         </div>
     </section>
 </div>
@@ -492,18 +492,19 @@
         <div class="text-center py-5">
             <div class="row justify-content-center">
                 <div class="col-lg-10">
-                    <div class="badge bg-primary bg-opacity-10 text-primary px-3 py-2 rounded-pill mb-3 fw-bold">الجيل الجديد من الفحص الأمني</div>
-                    <h1 class="display-3 fw-bold mb-4 gradient-text">أمن تطبيقاتك بذكاء واحترافية</h1>
+                    <div class="badge bg-primary bg-opacity-10 text-primary px-3 py-2 rounded-pill mb-3 fw-bold">{{ t('landing.badge') }}</div>
+                    <h1 class="display-3 fw-bold mb-4 gradient-text">{{ t('landing.title') }}</h1>
                     <p class="lead text-muted mb-5 mx-auto" style="max-width: 700px;">
-                        Ethical Scanner هي منصة فحص ثغرات ويب متكاملة، تجمع بين قوة الزحف الديناميكي وذكاء الذكاء الاصطناعي للكشف عن التهديدات قبل استغلالها.
+                        {{ t('landing.lead') }}
                     </p>
                     <div class="d-flex justify-content-center gap-3 mb-5">
-                        <a href="{{ url_for('main.register_route') }}" class="btn btn-primary btn-lg px-5 py-3 rounded-pill fw-bold shadow">ابدأ الآن مجاناً</a>
-                        <a href="#features" class="btn btn-outline-light btn-lg px-5 py-3 rounded-pill fw-bold">تعرف على المميزات</a>
+                        <a href="{{ url_for('main.register_route') }}" class="btn btn-primary btn-lg px-5 py-3 rounded-pill fw-bold shadow">{{ t('landing.cta_start') }}</a>
+                        <a href="#features" class="btn btn-outline-light btn-lg px-5 py-3 rounded-pill fw-bold">{{ t('landing.cta_features') }}</a>
                     </div>
-                    <div class="position-relative mt-5">
-                        <div class="bg-primary rounded-4 blur-shadow position-absolute top-50 start-50 translate-middle w-75 h-75 opacity-25"></div>
-                        <img src="{{ url_for('static', filename='images/dashboard.png') }}" class="img-fluid rounded-4 shadow-2xl position-relative border border-secondary border-opacity-25" alt="Ethical Scanner Dashboard">
+                    <div class="position-relative mt-5 landing-hero">
+                        <div class="landing-orb landing-orb-one"></div>
+                        <div class="landing-orb landing-orb-two"></div>
+                        <img src="{{ url_for('static', filename='images/hero-shield.svg') }}" class="img-fluid rounded-4 position-relative border border-primary border-opacity-25" alt="{{ t('landing.screenshot_alt') }}">
                     </div>
                 </div>
             </div>
@@ -514,6 +515,6 @@
 
 {% block page_scripts %}
     {% if current_user.is_authenticated %}
-        <script src="{{ url_for('static', filename='js/index.js') }}?v=20261212-csp1" nonce="{{ csp_nonce() }}"></script>
+        <script src="{{ url_for('static', filename='js/index.js') }}?v=20261218-i18n2" nonce="{{ csp_nonce() }}"></script>
     {% endif %}
 {% endblock %}

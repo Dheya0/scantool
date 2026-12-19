@@ -505,7 +505,7 @@ def test_progress_abort_and_critical_route_forms_use_their_matching_backend_fiel
 def test_2fa_controllers_do_not_call_shadowable_form_submit_method():
     for path in (
         "scanner/static/js/setup_2fa.js",
-        "scanner/static/js/verfiy_2fa.js",
+        "scanner/static/js/verify_2fa.js",
     ):
         source = read(path)
         assert "HTMLFormElement.prototype.requestSubmit.call(this.form)" in source

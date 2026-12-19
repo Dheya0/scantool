@@ -1,6 +1,13 @@
 (() => {
     "use strict";
 
+    const tr = (key, fallback, params) => {
+        const translator = window.AEGIS_I18N && window.AEGIS_I18N.t;
+        if (typeof translator !== "function") return fallback;
+        const value = translator(key, params);
+        return value === key ? fallback : value;
+    };
+
     const dataElement = document.getElementById("site-map-data");
     const svg = document.getElementById("site-map-svg");
     const viewport = document.getElementById("site-map-viewport");
@@ -11,7 +18,7 @@
     try {
         graph = JSON.parse(dataElement.textContent || "{}");
     } catch (error) {
-        document.getElementById("map-render-status").textContent = "تعذر قراءة بيانات الخريطة.";
+        document.getElementById("map-render-status").textContent = tr("sm.map_read_error", "Could not read the application map data.");
         return;
     }
 
@@ -131,10 +138,18 @@
         const hiddenToCluster = new Map();
         let hiddenCount = 0;
         const typeLabels = {
-            route: "مسارات", api_endpoint: "واجهات API", static_asset: "أصول ثابتة",
-            form: "نماذج", technology: "تقنيات", protocol: "بروتوكولات",
-            workflow: "مسارات عمل", api_operation: "عمليات API", api_field: "حقول API",
-            rpc_endpoint: "نقاط RPC", rpc_method: "طرق RPC", finding: "نتائج"
+            route: tr("sm.type.paths", "Routes"),
+            api_endpoint: tr("sm.type.api", "API endpoints"),
+            static_asset: tr("sm.type.static_assets", "Static assets"),
+            form: tr("sm.type.forms", "Forms"),
+            technology: tr("sm.type.technology", "Technologies"),
+            protocol: tr("sm.type.protocol", "Protocols"),
+            workflow: tr("sm.type.workflows", "Workflows"),
+            api_operation: tr("sm.type.api_operation", "API operations"),
+            api_field: tr("sm.type.api_fields", "API fields"),
+            rpc_endpoint: tr("sm.type.rpc_endpoint", "RPC endpoints"),
+            rpc_method: tr("sm.type.rpc_method", "RPC methods"),
+            finding: tr("sm.type.finding", "Findings")
         };
         layers.forEach((layer, index) => {
             if (layer.length <= maxNodesPerLayer) {
@@ -215,17 +230,17 @@
         if (node && node.type === "cluster") {
             details.replaceChildren();
             const heading = document.createElement("strong");
-            heading.textContent = node.label || "عناصر مجمّعة";
+            heading.textContent = node.label || tr("sm.cluster_count", "Clustered elements");
             const note = document.createElement("p");
             note.className = "small text-secondary mt-2";
-            note.textContent = "هذه العناصر جُمعت لتبسيط الرسم. اختر عنصرًا لعرضه داخل الخريطة وعلاقاته الفعلية.";
+            note.textContent = tr("sm.cluster_note", "These elements are grouped to simplify the graph. Select an item to view it and its real relationships.", { n: items.length });
             const list = document.createElement("div");
             list.className = "cluster-item-list";
             (node.attributes?.hidden_labels || []).forEach(item => {
                 const openItem = document.createElement("button");
                 openItem.type = "button";
                 openItem.className = "btn btn-sm btn-outline-secondary text-start w-100 mb-1";
-                openItem.textContent = (item.type || "عنصر") + " · " + (item.label || item.locator || "بدون اسم");
+                openItem.textContent = (item.type || tr("sm.generic.item", "Item")) + " · " + (item.label || item.locator || tr("sm.generic.no_name", "Unnamed"));
                 openItem.addEventListener("click", () => {
                     const original = nodeByKey.get(item.key);
                     if (!original) return;
@@ -241,7 +256,7 @@
             return;
         }
         if (!node) {
-            details.textContent = "اختر أي عقدة في الرسم لعرض خصائصها.";
+            details.textContent = tr("sm.select_hint_short", "Select a node to view its details.");
             return;
         }
         const relatedEdges = allEdges.filter(edge =>
@@ -276,22 +291,22 @@
             warning.className = "critical-route-warning" + (risk === "high" ? " high" : "");
             const heading = document.createElement("div");
             heading.className = "fw-bold mb-1";
-            heading.textContent = risk === "critical" ? "مسار حرج — يتطلب موافقة صريحة" : "مسار عالي الحساسية — يتطلب مراجعة";
+            heading.textContent = risk === "critical" ? tr("sm.route.critical_prompt", "Critical route — explicit authorization required") : tr("sm.route.sensitive_prompt", "High-sensitivity route — review required");
             const reason = document.createElement("div");
             reason.className = "small text-secondary mb-2";
-            reason.textContent = "المؤشرات: " + (signals.join("، ") || categories.join("، "));
+            reason.textContent = tr("sm.indicators", "Indicators") + ": " + (signals.join(", ") || categories.join(", "));
             warning.append(heading, reason);
 
             if (unsafeAction) {
                 const blocked = document.createElement("div");
                 blocked.className = "small text-warning";
-                blocked.textContent = "هذا المسار يبدو أنه ينفّذ إجراءً يغيّر الحالة. يُعرض في الخريطة ولا يُسمح بتشغيل مجسات نشطة تلقائية عليه.";
+                blocked.textContent = tr("sm.state_changing_blocked", "This route appears to perform a state-changing action. It is displayed on the map and automatic active probes are disabled.");
                 warning.appendChild(blocked);
             } else {
                 const activeButton = document.createElement("button");
                 activeButton.type = "button";
                 activeButton.className = "btn btn-sm btn-danger fw-bold";
-                activeButton.textContent = "طلب اختبار نشط محدود لهذا المسار";
+                activeButton.textContent = tr("sm.request_test", "Request a limited active test for this route");
                 activeButton.addEventListener("click", () => {
                     const dialog = document.getElementById("critical-route-authorization-dialog");
                     const routeKey = document.getElementById("critical-route-key");
@@ -309,7 +324,7 @@
                     routeKey.value = node.key;
                     targetInput.value = target;
                     locatorLabel.textContent = node.locator;
-                    reasonLabel.textContent = categories.join("، ") + " — " + signals.join("، ");
+                    reasonLabel.textContent = categories.join(", ") + " — " + signals.join(", ");
                     dialog.showModal();
                 });
                 warning.appendChild(activeButton);
@@ -368,8 +383,8 @@
         viewport.appendChild(defs);
 
         const labels = [
-            "النطاق", "المضيفون", "المنافذ والخدمات", "مجموعات المسارات",
-            "المسارات والخدمات", "العمليات والنماذج", "المخطط والتقنيات والهوية", "النتائج"
+            tr("sm.scope", "Scope"), tr("sm.hosts", "Hosts"), tr("sm.ports_services", "Ports & services"), tr("sm.path_groups", "Route groups"),
+            tr("sm.paths_services", "Paths & services"), tr("sm.operations_forms", "Operations & forms"), tr("sm.schemas", "Schemas, technologies & identity"), tr("sm.results", "Findings")
         ];
         labels.forEach((label, index) => {
             const x = columnX[index];
@@ -425,13 +440,13 @@
             }, label));
             group.appendChild(el("text", {
                 x: 0, y: 43, "text-anchor": "middle", class: "node-subtitle"
-            }, isCluster ? `${node.attributes.cluster_count} عنصر مجمّع` : node.type.replaceAll("_", " ")));
+            }, isCluster ? tr("sm.cluster_count", "clustered elements", { n: node.attributes.cluster_count }) : node.type.replaceAll("_", " ")));
             const risk = node.attributes?.route_risk;
             const riskText = risk
-                ? ` · مستوى المسار: ${risk} · فئات: ${(node.attributes.route_risk_categories || []).join(", ")} · سياسة الاختبار: ${node.attributes.active_test_policy || "review"}`
+                ? ` · ${tr("sm.route_level", "Route level")}: ${risk} · ${tr("sm.categories", "Categories")}: ${(node.attributes.route_risk_categories || []).join(", ")} · ${tr("sm.test_policy", "Test policy: ")}${node.attributes.active_test_policy || "review"}`
                 : "";
             group.appendChild(el("title", {}, isCluster
-                ? `تم تجميع ${node.attributes.cluster_count} عنصر؛ استخدم البحث أو التصفية لإظهارها`
+                ? tr("sm.cluster_note", "Grouped items; use search or filters to reveal them", { n: node.attributes.cluster_count })
                 : `${node.type} · ${node.locator || node.label}${riskText}`));
             group.addEventListener("click", () => {
                 selectedId = node.id;
@@ -451,12 +466,12 @@
 
         const shownCount = layoutNodes.filter(node => node.type !== "cluster").length;
         status.textContent =
-            `مطابقات البحث: ${nodes.length} · عناصر مرئية: ${shownCount} · عناصر مجمّعة: ${hiddenCount} · علاقات ظاهرة: ${edges.length}. استخدم البحث أو التصفية للوصول إلى العناصر المجمّعة.`;
+            tr("sm.search_matches", "Search matches: {n} · visible: {v} · clustered: {h} · relations: {r}", { n: nodes.length, v: shownCount, h: hiddenCount, r: edges.length });
         if (!nodes.length) {
             const message = el("text", {
                 x: width / 2, y: height / 2, "text-anchor": "middle",
                 fill: getComputedStyle(document.documentElement).getPropertyValue("--es-muted").trim() || "#9ba4bd", "font-size": 18
-            }, "لا توجد عناصر تطابق عوامل التصفية الحالية.");
+            }, tr("sm.no_match", "No elements match the current filters."));
             viewport.appendChild(message);
         }
         applyTransform();
@@ -489,7 +504,7 @@
             row.hidden = !matches;
             if (matches) visible += 1;
         });
-        if (adaptiveCount) adaptiveCount.textContent = `عرض ${visible} من ${adaptiveRows.length} مهمة`;
+        if (adaptiveCount) adaptiveCount.textContent = tr("sm.showing_tasks", "Showing {a} of {b} tasks", { a: visible, b: adaptiveRows.length });
         if (adaptiveEmpty) adaptiveEmpty.hidden = visible !== 0;
     }
 
@@ -505,7 +520,7 @@
         button.addEventListener("click", () => {
             const node = nodeByKey.get(button.dataset.openRiskReview);
             if (!node) {
-                status.textContent = "تعذر العثور على المسار المرتبط بهذه المهمة في الرسم.";
+                status.textContent = tr("sm.route_not_found", "Could not find the route linked to this task in the graph.");
                 return;
             }
             search.value = "";
@@ -516,7 +531,7 @@
             const panel = details.closest(".site-map-panel");
             if (panel) panel.scrollIntoView({ behavior: "smooth", block: "center" });
             const activeRequestButton = Array.from(details.querySelectorAll("button"))
-                .find(item => item.textContent.includes("طلب اختبار نشط محدود"));
+                .find(item => item.textContent.includes(tr("sm.active_test", "Request a limited active test")));
             if (activeRequestButton) {
                 activeRequestButton.focus();
                 activeRequestButton.click();
@@ -540,7 +555,7 @@
             return;
         }
         submit.disabled = true;
-        submit.textContent = "جارٍ تسجيل الموافقة وإرسال الفحص...";
+        submit.textContent = tr("sm.sending_approval", "Recording approval and dispatching the test...");
     });
 
     search.addEventListener("input", render);
@@ -576,6 +591,6 @@
     canvas.addEventListener("pointerup", () => { drag = null; });
     canvas.addEventListener("pointercancel", () => { drag = null; });
 
-    document.addEventListener("ethicalscanner:themechange", () => render());
+    document.addEventListener("aegis:themechange", () => render());
     render();
 })();

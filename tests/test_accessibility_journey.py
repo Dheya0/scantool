@@ -11,10 +11,10 @@ def test_main_navigation_has_skip_link_and_accessible_controls():
 
     assert 'href="#main-content"' in base
     assert '<main id="main-content"' in base
-    assert 'aria-label="التنقل الرئيسي"' in base
+    assert "aria-label=\"{{ t('common.primary_nav') }}\"" in base
     assert 'aria-controls="navbarMain"' in base
     assert 'aria-expanded="false"' in base
-    assert 'aria-label="إغلاق الإشعار"' in base
+    assert "aria-label=\"{{ t('common.close') }}\"" in base
     assert 'aria-live="polite"' in base
 
 

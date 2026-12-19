@@ -9,29 +9,29 @@
 {% block content %}
 <section class="auth-shell auth-shell-register" aria-labelledby="auth-title">
     <div class="auth-layout">
-        <aside class="auth-aside" aria-label="عن منصة Ethical Scanner">
+        <aside class="auth-aside" aria-label="{{ t('auth.about_label') }}">
             <a class="auth-aside-brand" href="{{ url_for('main.index_route') }}">
                 <span class="auth-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
-                <span><strong>Ethical Scanner</strong><small>SECURITY ASSESSMENT WORKSPACE</small></span>
+                <span><strong>AEGIS</strong><small>{{ t('auth.workspace_sub') }}</small></span>
             </a>
 
             <div class="auth-aside-copy">
-                <span class="auth-overline"><span class="auth-live-dot"></span> ابدأ مساحة عملك الأمنية</span>
-                <h1>من أول فحص<br><span>إلى تقرير موثوق.</span></h1>
-                <p>أنشئ حسابًا مستقلًا لتنظيم أهدافك المصرح بها، ومتابعة الفحوصات، والعودة إلى نتائجك دون خلط بيانات الحسابات.</p>
+                <span class="auth-overline"><span class="auth-live-dot"></span> {{ t('auth.reg_overline') }}</span>
+                <h1>{{ t('auth.reg_hero1') }}<br><span>{{ t('auth.reg_hero2') }}</span></h1>
+                <p>{{ t('auth.reg_body') }}</p>
 
                 <div class="auth-feature-list">
                     <div class="auth-feature">
                         <span class="auth-feature-icon"><i class="bi bi-person-lock" aria-hidden="true"></i></span>
-                        <span><strong>مساحة خاصة بحسابك</strong><small>سجل الفحوصات وخرائط المواقع مرتبطة بمالكها.</small></span>
+                        <span><strong>{{ t('auth.reg_f1_title') }}</strong><small>{{ t('auth.reg_f1_sub') }}</small></span>
                     </div>
                     <div class="auth-feature">
                         <span class="auth-feature-icon"><i class="bi bi-diagram-3" aria-hidden="true"></i></span>
-                        <span><strong>ذاكرة للمواقع</strong><small>مقارنة البنية والملاحظات بين جلسات التقييم.</small></span>
+                        <span><strong>{{ t('auth.reg_f2_title') }}</strong><small>{{ t('auth.reg_f2_sub') }}</small></span>
                     </div>
                     <div class="auth-feature">
                         <span class="auth-feature-icon"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i></span>
-                        <span><strong>تقارير منظمة</strong><small>ملخصات فنية وتصدير قابل للمراجعة.</small></span>
+                        <span><strong>{{ t('auth.reg_f3_title') }}</strong><small>{{ t('auth.reg_f3_sub') }}</small></span>
                     </div>
                 </div>
             </div>
@@ -46,7 +46,7 @@
             </div>
 
             <div class="auth-aside-foot">
-                <span>YOUR WORKSPACE. YOUR AUTHORIZED SCOPE.</span>
+                <span>{{ t('auth.reg_foot') }}</span>
                 <span>02 / 02</span>
             </div>
         </aside>
@@ -54,33 +54,33 @@
         <div class="auth-main">
             <a class="auth-mobile-brand" href="{{ url_for('main.index_route') }}">
                 <span class="auth-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
-                <strong>Ethical Scanner</strong>
+                <strong>AEGIS</strong>
             </a>
 
             <div class="auth-form-wrap auth-form-wrap-register">
 <div class="auth-form-topline">
-                    <span class="auth-topline-note">واجهة آمنة · جلسة خاصة</span>
-                    <button class="auth-theme-toggle" type="button" data-theme-toggle aria-label="تفعيل المظهر الفاتح" title="تفعيل المظهر الفاتح" aria-pressed="false">
+                    <span class="auth-topline-note">{{ t('auth.session_note') }}</span>
+                    <button class="auth-theme-toggle" type="button" data-theme-toggle aria-label="{{ t('theme.light') }}" title="{{ t('theme.light') }}" aria-pressed="false">
                         <i class="bi bi-sun-fill" data-theme-icon aria-hidden="true"></i>
                     </button>
                 </div>
 
                 <div class="auth-form-heading">
-                    <span class="auth-eyebrow">إنشاء مساحة عمل جديدة</span>
-                    <h2 id="auth-title">أنشئ حسابك</h2>
-                    <p>أدخل بياناتك الأساسية. سنستخدمها لإدارة جلساتك وتقاريرك بأمان.</p>
+                    <span class="auth-eyebrow">{{ t('auth.reg_eyebrow') }}</span>
+                    <h2 id="auth-title">{{ t('auth.reg_form_title') }}</h2>
+                    <p>{{ t('auth.reg_form_sub') }}</p>
                 </div>
 
                 <form method="POST" action="{{ url_for('main.register_route') }}" class="auth-form" data-auth-form>
                     {{ form.hidden_tag() }}
 
                     <div class="auth-field">
-                        <label class="auth-label" for="username">اسم المستخدم</label>
+                        <label class="auth-label" for="username">{{ t('auth.username_label') }}</label>
                         <div class="auth-input-wrap">
                             <i class="bi bi-person" aria-hidden="true"></i>
-                            {{ form.username(class_="form-control auth-control", id="username", autocomplete="username", placeholder="مثال: security_analyst", required=True, minlength="3", maxlength="30", dir="ltr") }}
+                            {{ form.username(class_="form-control auth-control", id="username", autocomplete="username", placeholder=t('auth.reg_username_placeholder'), required=True, minlength="3", maxlength="30", dir="ltr") }}
                         </div>
-                        <small class="auth-field-hint">من 3 إلى 30 حرفًا.</small>
+                        <small class="auth-field-hint">{{ t('auth.reg_username_hint') }}</small>
                         {% if form.username.errors %}
                         <div class="auth-field-errors" role="alert" aria-live="polite">
                             {% for error in form.username.errors %}<span>{{ error }}</span>{% endfor %}
@@ -89,7 +89,7 @@
                     </div>
 
                     <div class="auth-field">
-                        <label class="auth-label" for="email">البريد الإلكتروني</label>
+                        <label class="auth-label" for="email">{{ t('auth.email_label') }}</label>
                         <div class="auth-input-wrap">
                             <i class="bi bi-envelope" aria-hidden="true"></i>
                             {{ form.email(class_="form-control auth-control", id="email", autocomplete="email", placeholder="name@example.com", required=True, maxlength="120", dir="ltr") }}
@@ -102,26 +102,26 @@
                     </div>
 
                     <div class="auth-field">
-                        <label class="auth-label" for="password-input">كلمة المرور</label>
+                        <label class="auth-label" for="password-input">{{ t('auth.password_create_label') }}</label>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-key" aria-hidden="true"></i>
-                            {{ form.password(class_="form-control auth-control", id="password-input", autocomplete="new-password", placeholder="أنشئ كلمة مرور قوية", required=True, minlength="8", **{'aria-describedby': 'password-strength-label'}) }}
-                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="password-input" aria-label="إظهار كلمة المرور" aria-pressed="false">
+                            {{ form.password(class_="form-control auth-control", id="password-input", autocomplete="new-password", placeholder=t('auth.reg_pw_placeholder'), required=True, minlength="8", **{'aria-describedby': 'password-strength-label'}) }}
+                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="password-input" aria-label="{{ t('auth.show_password') }}" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
                         </div>
 
                         <div class="auth-strength">
-                            <div class="auth-strength-heading"><span>قوة كلمة المرور</span><strong id="password-strength-label">لم تُقيّم بعد</strong></div>
+                            <div class="auth-strength-heading"><span>{{ t('auth.reg_strength') }}</span><strong id="password-strength-label">{{ t('auth.reg_strength_idle') }}</strong></div>
                             <div class="progress auth-strength-track" id="password-strength-progress">
-                                <div class="progress-bar" role="progressbar" aria-label="قوة كلمة المرور" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
+                                <div class="progress-bar" role="progressbar" aria-label="{{ t('auth.reg_strength') }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width:0%"></div>
                             </div>
-                            <ul id="password-reqs" class="auth-requirements" aria-label="متطلبات كلمة المرور">
-                                <li id="req-length">8 أحرف على الأقل</li>
-                                <li id="req-upper">حرف إنجليزي كبير</li>
-                                <li id="req-lower">حرف إنجليزي صغير</li>
-                                <li id="req-number">رقم واحد على الأقل</li>
-                                <li id="req-special">رمز خاص واحد على الأقل</li>
+                            <ul id="password-reqs" class="auth-requirements" aria-label="{{ t('auth.reg_strength') }}">
+                                <li id="req-length">{{ t('auth.pw_rule.length') }}</li>
+                                <li id="req-upper">{{ t('auth.pw_rule.upper') }}</li>
+                                <li id="req-lower">{{ t('auth.pw_rule.lower') }}</li>
+                                <li id="req-number">{{ t('auth.pw_rule.digit') }}</li>
+                                <li id="req-special">{{ t('auth.pw_rule.symbol') }}</li>
                             </ul>
                         </div>
                         {% if form.password.errors %}
@@ -132,15 +132,15 @@
                     </div>
 
                     <div class="auth-field">
-                        <label class="auth-label" for="confirm-password-input">تأكيد كلمة المرور</label>
+                        <label class="auth-label" for="confirm-password-input">{{ t('auth.confirm_password_label') }}</label>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-shield-lock" aria-hidden="true"></i>
-                            {{ form.confirm_password(class_="form-control auth-control", id="confirm-password-input", autocomplete="new-password", placeholder="أعد كتابة كلمة المرور", required=True, **{'aria-describedby': 'password-match-status'}) }}
-                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="confirm-password-input" aria-label="إظهار تأكيد كلمة المرور" aria-pressed="false">
+                            {{ form.confirm_password(class_="form-control auth-control", id="confirm-password-input", autocomplete="new-password", placeholder=t('auth.reg_confirm_placeholder'), required=True, **{'aria-describedby': 'password-match-status'}) }}
+                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="confirm-password-input" aria-label="{{ t('auth.reg_show_confirm') }}" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
                         </div>
-                        <small id="password-match-status" class="auth-field-hint" aria-live="polite">يجب أن تتطابق كلمتا المرور.</small>
+                        <small id="password-match-status" class="auth-field-hint" aria-live="polite">{{ t('auth.pw_match_rule') }}</small>
                         {% if form.confirm_password.errors %}
                         <div class="auth-field-errors" role="alert" aria-live="polite">
                             {% for error in form.confirm_password.errors %}<span>{{ error }}</span>{% endfor %}
@@ -149,17 +149,17 @@
                     </div>
 
                     <button class="btn btn-primary auth-submit" type="submit" data-auth-submit>
-                        <span data-submit-label>إنشاء الحساب</span>
+                        <span data-submit-label>{{ t('auth.reg_submit_label') }}</span>
                         <i class="bi bi-arrow-left" aria-hidden="true"></i>
                     </button>
                 </form>
 
                 <div class="auth-switch">
-                    <span>لديك حساب بالفعل؟</span>
-                    <a href="{{ url_for('main.login_route') }}">سجّل الدخول <i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+                    <span>{{ t('auth.have_account') }}</span>
+                    <a href="{{ url_for('main.login_route') }}">{{ t('auth.have_account_link') }} <i class="bi bi-arrow-left" aria-hidden="true"></i></a>
                 </div>
 
-                <p class="auth-policy-note"><i class="bi bi-shield-check" aria-hidden="true"></i> بإنشاء الحساب، تلتزم باستخدام الأداة على الأنظمة التي تملكها أو لديك تصريح صريح لاختبارها.</p>
+                <p class="auth-policy-note"><i class="bi bi-shield-check" aria-hidden="true"></i> {{ t('auth.reg_policy') }}</p>
             </div>
         </div>
     </div>
@@ -168,5 +168,5 @@
 
 {% block page_scripts %}
 <script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ csp_nonce() }}"></script>
-<script src="{{ url_for('static', filename='js/register.js') }}?v=20261209-auth1" nonce="{{ csp_nonce() }}"></script>
+<script src="{{ url_for('static', filename='js/register.js') }}?v=20261218-i18n2" nonce="{{ csp_nonce() }}"></script>
 {% endblock page_scripts %}

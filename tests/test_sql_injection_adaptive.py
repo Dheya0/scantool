@@ -112,6 +112,68 @@ def test_boolean_pair_rejects_unstable_or_non_differential_responses():
     assert detected is False
     assert module.context.findings == []
 
+def test_error_detection_compares_each_new_signature_against_the_baseline():
+    module = _module()
+    module.error_patterns = [
+        re.compile(r"sqlite", re.IGNORECASE),
+        re.compile(r"you have an error in your sql syntax", re.IGNORECASE),
+    ]
+    point = {
+        "url": "https://app.example.test/search",
+        "method": "get",
+        "param": "q",
+    }
+    module._send_payload = lambda _point, _payload: (
+        FakeResponse("You have an error in your SQL syntax", status=500),
+        point["url"],
+    )
+
+    detected = module._test_error_based(
+        point,
+        {"value": "'"},
+        {"response": FakeResponse("Powered by SQLite documentation")},
+    )
+
+    assert detected is True
+    assert len(module.context.findings) == 1
+    evidence = module.context.findings[0]["evidence"]
+    assert evidence["differential_error_observed"] is True
+    assert evidence["baseline_had_other_error_signature"] is True
+    assert evidence["new_error_signatures"] == [
+        r"you have an error in your sql syntax"
+    ]
+
+
+def test_error_detection_does_not_report_a_signature_already_present_in_baseline():
+    module = _module()
+    module.error_patterns = [
+        re.compile(r"sqlite", re.IGNORECASE),
+        re.compile(r"you have an error in your sql syntax", re.IGNORECASE),
+    ]
+    point = {
+        "url": "https://app.example.test/search",
+        "method": "get",
+        "param": "q",
+    }
+    module._send_payload = lambda _point, _payload: (
+        FakeResponse("You have an error in your SQL syntax", status=500),
+        point["url"],
+    )
+
+    detected = module._test_error_based(
+        point,
+        {"value": "'"},
+        {
+            "response": FakeResponse(
+                "You have an error in your SQL syntax on the landing page"
+            )
+        },
+    )
+
+    assert detected is False
+    assert module.context.findings == []
+
+
 
 def test_boolean_pair_response_normalization_removes_reflected_payloads():
     payload = "alice' AND 'abc'='abc"

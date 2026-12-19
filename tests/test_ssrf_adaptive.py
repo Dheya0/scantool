@@ -1,6 +1,7 @@
 """Tests for schema-aware SSRF input discovery and safe OAST gating."""
 
 import logging
+import time
 
 from scanner.modules.SSRFModule import SSRFModule
 
@@ -17,8 +18,11 @@ class FakeOAST:
     def __init__(self):
         self.checked = []
 
-    def generate_payload_url(self, prefix, param):
-        return f"id-{param}", "oast.example.test"
+    def generate_payload_url(self, prefix, param, base_payload=None):
+        host = "oast.example.test"
+        if base_payload:
+            host = base_payload.replace("{{oob_domain}}", host)
+        return f"id-{param}", host
 
     def check_interaction(self, interaction_id):
         self.checked.append(interaction_id)
@@ -78,6 +82,69 @@ def test_ssrf_post_canary_requires_read_only_contract():
     assert "read-only" in update["skip_reason"]
     assert len(module.context.findings) == 1
     assert module.context.findings[0]["cwe"] == "CWE-918"
+
+
+def test_ssrf_oob_probe_is_not_sent_when_oast_client_is_disabled():
+    module = _module()
+
+    class DisabledOAST:
+        enabled = False
+
+        def generate_payload_url(self, prefix, param, base_payload=None):
+            return "oob-disabled", "oob-disabled.invalid"
+
+        def check_interaction(self, interaction_id):
+            raise AssertionError("Disabled OAST must never be polled.")
+
+    module.context.oob_manager = DisabledOAST()
+    sent_payloads = []
+
+    def record_request(point, payload):
+        sent_payloads.append(payload)
+        return FakeResponse(), point["url"]
+
+    module._send_payload = record_request
+    point = {
+        "url": "https://app.example.test/api/search-preview",
+        "method": "get",
+        "param": "source",
+        "input_location": "query",
+        "context": {"params": {"source": [""]}},
+    }
+
+    module._test_ssrf_on_point(
+        point,
+        [{"name": "OOB canary", "type": "oob", "value": "http://{{oob_domain}}"}],
+    )
+
+    # The single empty-string request is the baseline. No disabled OAST
+    # placeholder is ever sent to the target application.
+    assert sent_payloads == [""]
+    assert module.context.findings == []
+
+
+def test_confirmed_ssrf_oast_finding_uses_supported_severity_and_claim(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    module = _module()
+    module.context.oob_manager = FakeOAST()
+    point = {
+        "url": "https://app.example.test/api/search-preview",
+        "method": "get",
+        "param": "source",
+        "input_location": "query",
+        "context": {"params": {"source": [""]}},
+    }
+
+    module._test_ssrf_on_point(
+        point,
+        [{"name": "OOB canary", "type": "oob", "value": "http://{{oob_domain}}"}],
+    )
+
+    assert len(module.context.findings) == 1
+    finding = module.context.findings[0]
+    assert finding["severity"] == "High"
+    assert "controlled OAST host" in finding["description"]
+    assert "arbitrary external requests" not in finding["description"]
 
 
 def test_ssrf_read_only_route_classifier_rejects_state_changes():

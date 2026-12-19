@@ -59,6 +59,47 @@ def test_safe_finding_export_preserves_active_verification_state_and_provenance(
     assert "value_sha256" in serialized
 
 
+def test_safe_export_never_coerces_string_flags_into_verification_claims():
+    finding = {
+        "name": "SQL Injection candidate",
+        "source_modules": ["SQLInjectionModule", "APIContractSecurityModule"],
+        "verification": {
+            "verification_status": "verified",
+            "verification_mode": "offline_evidence_integrity",
+            "active_verification_performed": "false",
+            "verification_reused": "false",
+            "cross_engine_corroborated": "false",
+        },
+    }
+
+    exported = _safe_export_finding(finding)
+    verification = exported["verification"]
+
+    assert verification["active_verification_performed"] is False
+    assert verification["verification_reused"] is False
+    # Explicit malformed values must not fall back to inference from two sources.
+    assert verification["cross_engine_corroborated"] is False
+
+
+def test_pipeline_export_accepts_only_real_boolean_claims():
+    pipeline = {
+        "status": "completed",
+        "terminal_outcome": "completed",
+        "stages": {},
+        "claims": {
+            "active_verification_performed": "false",
+            "evidence_integrity_validation_performed": "true",
+        },
+    }
+
+    exported = _safe_export_pipeline(pipeline)
+
+    assert exported["claims"] == {
+        "active_verification_performed": False,
+        "evidence_integrity_validation_performed": False,
+    }
+
+
 def test_safe_pipeline_export_keeps_active_verification_summary_counts():
     pipeline = {
         "version": 1,

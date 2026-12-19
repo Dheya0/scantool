@@ -390,7 +390,7 @@
         </h2>
         <p class="workflow-note">
             {% if lang == 'ar' %}
-            هذه مؤشرات تقنية مرصودة من الرؤوس والكوكيز ومحتوى الصفحة ومسارات الأصول. لا تمثل أسماء اللغات والأطر دليلاً قطعياً على بيئة الخادم، وتُعرض درجة الثقة وعدد الإشارات لكل تقنية.
+            {% if lang == 'ar' %}هذه مؤشرات تقنية مرصودة من الرؤوس والكوكيز ومحتوى الصفحة ومسارات الأصول. لا تمثل أسماء اللغات والأطر دليلاً قطعياً على بيئة الخادم، وتُعرض درجة الثقة وعدد الإشارات لكل تقنية.{% else %}These technology signals were observed from headers, cookies, page content, and asset paths. Language and framework names are not conclusive proof of the server environment; confidence and supporting signal counts are provided for each technology.{% endif %}
             {% else %}
             These technologies are inferred from observed headers, cookie names, page markers, and asset paths. Runtime labels are evidence-based indicators rather than proof of the server implementation.
             {% endif %}
@@ -439,7 +439,7 @@
         </h2>
         <p class="workflow-note">
             {% if lang == 'ar' %}
-            هذا جرد للعقود والواجهات المرصودة. خطة التوجيه توصيات للوحدات؛ لا تُفعّل وحدات الاختبار النشطة تلقائياً.
+            {% if lang == 'ar' %}هذا جرد للعقود والواجهات المرصودة. خطة التوجيه توصيات للوحدات؛ لا تُفعّل وحدات الاختبار النشطة تلقائياً.{% else %}This section inventories the observed contracts and interfaces. Routing entries are module recommendations; active testing modules are not enabled automatically.{% endif %}
             {% else %}
             This is an inventory of observed contracts and interfaces. Routing entries are recommendations; active test modules are not automatically enabled.
             {% endif %}
@@ -530,7 +530,7 @@
         </h2>
         <p class="workflow-note">
             {% if lang == 'ar' %}
-            جُمعت هذه البيانات سلبياً من طلبات واستجابات HTTP التي مرّت أثناء الفحص. يعرض الجدول وصفاً بنيوياً فقط؛ لا تُحفظ قيم المعاملات أو معرّفات الطلبات أو محتويات النتائج والأخطاء، ولم تُرسل استدعاءات RPC إضافية.
+            {% if lang == 'ar' %}جُمعت هذه البيانات سلبياً من طلبات واستجابات HTTP التي مرّت أثناء الفحص. يعرض الجدول وصفاً بنيوياً فقط؛ لا تُحفظ قيم المعاملات أو معرّفات الطلبات أو محتويات النتائج والأخطاء، ولم تُرسل استدعاءات RPC إضافية.{% else %}This inventory was passively collected from HTTP requests and responses observed during the scan. The table shows structural metadata only; parameter values, request identifiers, response bodies, and error contents are not retained, and no additional RPC calls were sent.{% endif %}
             {% else %}
             These observations were collected passively from HTTP requests and responses seen during the scan. The table contains structural metadata only; parameter values, request identifiers, result/error contents, and raw messages are not retained. No additional RPC calls were sent.
             {% endif %}
@@ -652,7 +652,7 @@
                   {% if verification %}
                     <br><strong>{% if lang == 'ar' %}سلامة الدليل:{% else %}Evidence integrity:{% endif %}</strong>
                     {{ verification.get('verification_status','not_assessed') }} · {{ verification.get('evidence_strength','unknown') }}
-                    <br>{% if lang == 'ar' %}إعادة اختبار نشطة:{% else %}Active retest:{% endif %} {{ 'نعم' if verification.get('active_verification_performed') else 'لا' }} ({{ verification.get('verification_mode','offline_evidence_integrity') }})
+                    <br>{% if lang == 'ar' %}إعادة اختبار نشطة:{% else %}Active retest:{% endif %} {{ ('Yes' if verification.get('active_verification_performed') else 'No') if lang == 'en' else ('نعم' if verification.get('active_verification_performed') else 'لا') }} ({{ verification.get('verification_mode','offline_evidence_integrity') }})
                   {% endif %}
                 </div>
                 {% endif %}
@@ -697,7 +697,7 @@
         </h2>
         <p class="workflow-note">
             {% if lang == 'ar' %}
-            هذا تحليل سلبي لحركة المتصفح. ترتيب الأحداث المرصود لا يثبت السببية، ولا يعني وحده وجود ثغرة.
+            {% if lang == 'ar' %}هذا تحليل سلبي لحركة المتصفح. ترتيب الأحداث المرصود لا يثبت السببية، ولا يعني وحده وجود ثغرة.{% else %}This is a passive analysis of browser traffic. The observed event order does not establish causality and does not, by itself, indicate a vulnerability.{% endif %}
             {% else %}
             Passive browser-traffic analysis. Observed event order does not prove causality or establish a vulnerability by itself.
             {% endif %}
@@ -765,7 +765,7 @@
         <h3>{% if lang == 'ar' %}رحلات التنقل بين صفحات الجلسة{% else %}Cross-page Browser Session Journeys{% endif %}</h3>
         <p class="workflow-note">
             {% if lang == 'ar' %}
-            يربط هذا القسم تنقلات الصفحة بطلبات API عبر معرّف تحميل الوثيقة المرصود. العلاقة وصفية ولا تثبت السببية.
+            {% if lang == 'ar' %}يربط هذا القسم تنقلات الصفحة بطلبات API عبر معرّف تحميل الوثيقة المرصود. العلاقة وصفية ولا تثبت السببية.{% else %}This section links page navigations to API requests using the observed document-load identifier. The relationship is descriptive and does not establish causality.{% endif %}
             {% else %}
             This section associates page navigations with API requests through the observed document loader. The relationship is descriptive and does not prove causality.
             {% endif %}

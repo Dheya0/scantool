@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block head_extra %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=20261210-auth2">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/auth.css') }}?v=aegis1">
 {% endblock %}
 
 {% block body_attrs %}class="app-body auth-page" data-auth-page="login"{% endblock %}
@@ -9,29 +9,29 @@
 {% block content %}
 <section class="auth-shell" aria-labelledby="auth-title">
     <div class="auth-layout">
-        <aside class="auth-aside" aria-label="عن منصة Ethical Scanner">
+        <aside class="auth-aside" aria-label="{{ t('auth.about_label') }}">
             <a class="auth-aside-brand" href="{{ url_for('main.index_route') }}">
-                <span class="auth-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
-                <span><strong>Ethical Scanner</strong><small>SECURITY ASSESSMENT WORKSPACE</small></span>
+                <span class="auth-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#aegis-mark"/></svg></span>
+                <span><strong>AEGIS</strong><small>{{ t('auth.workspace_sub') }}</small></span>
             </a>
 
             <div class="auth-aside-copy">
-                <span class="auth-overline"><span class="auth-live-dot"></span> مساحة تقييم أمني منظمة</span>
-                <h1>افهم سطح الهجوم.<br><span>واتخذ قرارًا أدق.</span></h1>
-                <p>مساحة عمل تجمع الاستكشاف، والتحقق الأمني، وذاكرة المواقع، والتقارير في سير عمل واحد قابل للمراجعة.</p>
+                <span class="auth-overline"><span class="auth-live-dot"></span> {{ t('auth.overline') }}</span>
+                <h1>{{ t('auth.hero_line1') }}<br><span>{{ t('auth.hero_line2') }}</span></h1>
+                <p>{{ t('auth.hero_body') }}</p>
 
                 <div class="auth-feature-list">
                     <div class="auth-feature">
                         <span class="auth-feature-icon"><i class="bi bi-diagram-3" aria-hidden="true"></i></span>
-                        <span><strong>خريطة تطبيق مترابطة</strong><small>الأصول والمسارات والعلاقات المرصودة.</small></span>
+                        <span><strong>{{ t('auth.f1_title') }}</strong><small>{{ t('auth.f1_sub') }}</small></span>
                     </div>
                     <div class="auth-feature">
                         <span class="auth-feature-icon"><i class="bi bi-activity" aria-hidden="true"></i></span>
-                        <span><strong>تقييم يمكن تتبّعه</strong><small>تقدم حيّ، حدود موارد، وسجل تنفيذ.</small></span>
+                        <span><strong>{{ t('auth.f2_title') }}</strong><small>{{ t('auth.f2_sub') }}</small></span>
                     </div>
                     <div class="auth-feature">
                         <span class="auth-feature-icon"><i class="bi bi-file-earmark-check" aria-hidden="true"></i></span>
-                        <span><strong>نتائج قابلة للمراجعة</strong><small>تقارير فنية وأدلة وتوصيات واضحة.</small></span>
+                        <span><strong>{{ t('auth.f3_title') }}</strong><small>{{ t('auth.f3_sub') }}</small></span>
                     </div>
                 </div>
             </div>
@@ -39,83 +39,86 @@
             <div class="auth-visual" aria-hidden="true">
                 <div class="auth-orbit auth-orbit-one"></div>
                 <div class="auth-orbit auth-orbit-two"></div>
-                <div class="auth-visual-core"><i class="bi bi-shield-check"></i><span>ASSESS</span></div>
-                <span class="auth-visual-label auth-visual-label-one">AUTHORIZED</span>
-                <span class="auth-visual-label auth-visual-label-two">TRACEABLE</span>
-                <span class="auth-visual-label auth-visual-label-three">ADAPTIVE</span>
+                <div class="auth-visual-core"><svg viewBox="0 0 24 24"><use href="#aegis-mark"/></svg><span>{{ t('auth.visual_label_assess') }}</span></div>
+                <span class="auth-visual-label auth-visual-label-one">{{ t('auth.visual_label_1') }}</span>
+                <span class="auth-visual-label auth-visual-label-two">{{ t('auth.visual_label_2') }}</span>
+                <span class="auth-visual-label auth-visual-label-three">{{ t('auth.visual_label_3') }}</span>
             </div>
 
             <div class="auth-aside-foot">
-                <span>BUILT FOR AUTHORIZED SECURITY TESTING</span>
+                <span>{{ t('auth.foot_line') }}</span>
                 <span>01 / 02</span>
             </div>
         </aside>
 
         <div class="auth-main">
             <a class="auth-mobile-brand" href="{{ url_for('main.index_route') }}">
-                <span class="auth-brand-mark"><i class="bi bi-shield-lock-fill" aria-hidden="true"></i></span>
-                <strong>Ethical Scanner</strong>
+                <span class="auth-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#aegis-mark"/></svg></span>
+                <strong>AEGIS</strong>
             </a>
 
             <div class="auth-form-wrap">
 <div class="auth-form-topline">
-                    <span class="auth-topline-note">واجهة آمنة · جلسة خاصة</span>
-                    <button class="auth-theme-toggle" type="button" data-theme-toggle aria-label="تفعيل المظهر الفاتح" title="تفعيل المظهر الفاتح" aria-pressed="false">
+                    <a class="auth-lang-inline" href="{{ lang_toggle_url() }}" hreflang="{{ other_lang }}">
+                        <i class="bi bi-translate" aria-hidden="true"></i> {{ t('nav.language_toggle') }}
+                    </a>
+                    <span class="auth-topline-note">{{ t('auth.session_note') }}</span>
+                    <button class="auth-theme-toggle" type="button" data-theme-toggle aria-label="{{ t('nav.theme_toggle') }}" title="{{ t('nav.theme_toggle') }}" aria-pressed="false">
                         <i class="bi bi-sun-fill" data-theme-icon aria-hidden="true"></i>
                     </button>
                 </div>
 
                 <div class="auth-form-heading">
-                    <span class="auth-eyebrow">مساحة العمل الخاصة بك</span>
-                    <h2 id="auth-title">مرحبًا بعودتك</h2>
-                    <p>سجّل الدخول للوصول إلى فحوصاتك وتقاريرك وخرائط المواقع المحفوظة.</p>
+                    <span class="auth-eyebrow">{{ t('auth.eyebrow') }}</span>
+                    <h2 id="auth-title">{{ t('auth.login_title') }}</h2>
+                    <p>{{ t('auth.login_sub') }}</p>
                 </div>
 
                 <form method="POST" action="{{ url_for('main.login_route') }}" class="auth-form" data-auth-form>
                     {{ form.hidden_tag() }}
 
                     <div class="auth-field">
-                        <label class="auth-label" for="identifier">اسم المستخدم أو البريد الإلكتروني</label>
+                        <label class="auth-label" for="identifier">{{ t('auth.identifier_label') }}</label>
                         <div class="auth-input-wrap">
                             <i class="bi bi-person-vcard" aria-hidden="true"></i>
-                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder="name@example.com أو اسم المستخدم", required=True, dir="auto", **{'aria-describedby': 'identifier-hint'}) }}
+                            {{ form.identifier(class_="form-control auth-control", id="identifier", autocomplete="username", placeholder=t('auth.identifier_placeholder'), required=True, dir="auto", **{'aria-describedby': 'identifier-hint'}) }}
                         </div>
-                        <small class="auth-field-hint" id="identifier-hint">استخدم بيانات الحساب التي سجلت بها.</small>
+                        <small class="auth-field-hint" id="identifier-hint">{{ t('auth.identifier_hint') }}</small>
                         {% if form.identifier.errors %}
                         <div class="auth-field-errors" role="alert" aria-live="polite">
-                            {% for error in form.identifier.errors %}<span>{{ error }}</span>{% endfor %}
+                            {% for error in form.identifier.errors %}<span>{{ error|msg_tr }}</span>{% endfor %}
                         </div>
                         {% endif %}
                     </div>
 
                     <div class="auth-field">
                         <div class="auth-label-row">
-                            <label class="auth-label" for="login-password">كلمة المرور</label>
-                            <a href="{{ url_for('main.request_reset_route') }}" class="auth-inline-link">نسيت كلمة المرور؟</a>
+                            <label class="auth-label" for="login-password">{{ t('auth.password_label') }}</label>
+                            <a href="{{ url_for('main.request_reset_route') }}" class="auth-inline-link">{{ t('auth.forgot_password') }}</a>
                         </div>
                         <div class="auth-input-wrap auth-password-wrap">
                             <i class="bi bi-key" aria-hidden="true"></i>
-                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder="أدخل كلمة المرور", required=True, **{'aria-describedby': 'password-hint'}) }}
-                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="login-password" aria-label="إظهار كلمة المرور" aria-pressed="false">
+                            {{ form.password(class_="form-control auth-control", id="login-password", autocomplete="current-password", placeholder=t('auth.password_placeholder'), required=True, **{'aria-describedby': 'password-hint'}) }}
+                            <button class="auth-password-toggle" type="button" data-password-toggle data-target="login-password" aria-label="{{ t('auth.show_password') }}" aria-pressed="false">
                                 <i class="bi bi-eye" aria-hidden="true"></i>
                             </button>
                         </div>
-                        <small class="auth-field-hint" id="password-hint">لا تشارك كلمة المرور أو رموز المصادقة مع أي شخص.</small>
+                        <small class="auth-field-hint" id="password-hint">{{ t('auth.password_hint') }}</small>
                         {% if form.password.errors %}
                         <div class="auth-field-errors" role="alert" aria-live="polite">
-                            {% for error in form.password.errors %}<span>{{ error }}</span>{% endfor %}
+                            {% for error in form.password.errors %}<span>{{ error|msg_tr }}</span>{% endfor %}
                         </div>
                         {% endif %}
                     </div>
 
                     {% if show_captcha %}
                     <div class="auth-captcha">
-                        <label class="auth-label" for="captcha_answer">تحقق إضافي لحماية الحساب</label>
-                        <div class="auth-captcha-question"><i class="bi bi-calculator" aria-hidden="true"></i><span>{{ captcha_question }} = ؟</span></div>
-                        {{ form.captcha_answer(class_="form-control auth-control", id="captcha_answer", autocomplete="off", inputmode="numeric", placeholder="أدخل الناتج", required=True) }}
+                        <label class="auth-label" for="captcha_answer">{{ t('auth.captcha_label') }}</label>
+                        <div class="auth-captcha-question"><i class="bi bi-calculator" aria-hidden="true"></i><span>{{ captcha_question }} = {{ '؟' if is_rtl else '?' }}</span></div>
+                        {{ form.captcha_answer(class_="form-control auth-control", id="captcha_answer", autocomplete="off", inputmode="numeric", placeholder=t('auth.captcha_placeholder'), required=True) }}
                         {% if form.captcha_answer.errors %}
                         <div class="auth-field-errors" role="alert">
-                            {% for error in form.captcha_answer.errors %}<span>{{ error }}</span>{% endfor %}
+                            {% for error in form.captcha_answer.errors %}<span>{{ error|msg_tr }}</span>{% endfor %}
                         </div>
                         {% endif %}
                     </div>
@@ -124,19 +127,19 @@
                     <div class="auth-form-options">
                         <label class="auth-remember">
                             {{ form.remember_me(class_="form-check-input") }}
-                            <span>تذكرني على هذا الجهاز</span>
+                            <span>{{ t('auth.remember_me') }}</span>
                         </label>
-                        <span class="auth-secure-note"><i class="bi bi-lock-fill" aria-hidden="true"></i> اتصال محمي</span>
+                        <span class="auth-secure-note"><i class="bi bi-lock-fill" aria-hidden="true"></i> {{ t('auth.secure_note') }}</span>
                     </div>
 
                     <button class="btn btn-primary auth-submit" type="submit" data-auth-submit>
-                        <span data-submit-label>تسجيل الدخول</span>
-                        <i class="bi bi-arrow-left" aria-hidden="true"></i>
+                        <span data-submit-label>{{ t('auth.login_submit') }}</span>
+                        <i class="bi {{ 'bi-arrow-left' if is_rtl else 'bi-arrow-right' }}" aria-hidden="true"></i>
                     </button>
                 </form>
 
                 {% if oauth_providers.google or oauth_providers.github %}
-                <div class="auth-divider"><span>أو تابع باستخدام</span></div>
+                <div class="auth-divider"><span>{{ t('auth.or_continue') }}</span></div>
                 <div class="auth-social-grid">
                     {% if oauth_providers.google %}
                     <a href="{{ url_for('main.oauth_login', provider='google') }}" class="auth-social-link">
@@ -152,11 +155,11 @@
                 {% endif %}
 
                 <div class="auth-switch">
-                    <span>ليس لديك حساب بعد؟</span>
-                    <a href="{{ url_for('main.register_route') }}">أنشئ حسابًا جديدًا <i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+                    <span>{{ t('auth.no_account') }}</span>
+                    <a href="{{ url_for('main.register_route') }}">{{ t('auth.create_account_link') }} <i class="bi {{ 'bi-arrow-left' if is_rtl else 'bi-arrow-right' }}" aria-hidden="true"></i></a>
                 </div>
 
-                <p class="auth-policy-note"><i class="bi bi-shield-check" aria-hidden="true"></i> استخدم المنصة فقط لتقييم الأنظمة التي تملكها أو لديك تفويض صريح لاختبارها.</p>
+                <p class="auth-policy-note"><i class="bi bi-shield-check" aria-hidden="true"></i> {{ t('auth.policy_note') }}</p>
             </div>
         </div>
     </div>
@@ -164,5 +167,5 @@
 {% endblock content %}
 
 {% block page_scripts %}
-<script src="{{ url_for('static', filename='js/auth.js') }}?v=20261209-auth1" nonce="{{ csp_nonce() }}"></script>
+<script src="{{ url_for('static', filename='js/auth.js') }}?v=aegis1" nonce="{{ csp_nonce() }}"></script>
 {% endblock page_scripts %}

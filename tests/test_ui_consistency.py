@@ -30,7 +30,7 @@ def test_shared_shell_owns_theme_and_loads_one_global_controller():
     assert base.count('id="theme-toggler"') == 1
     assert "toggle.addEventListener" not in base
     assert "localStorage.setItem('scanner_theme', theme)" in controller
-    assert "ethicalscanner:themechange" in controller
+    assert "aegis:themechange" in controller
     assert "themeBound" in controller
 
 
@@ -158,7 +158,7 @@ def test_report_and_application_map_follow_shared_theme_tokens():
     assert "#report-container .bg-dark" in unified
     assert "#report-container .evidence-box" in unified
 
-    assert "ethicalscanner:themechange" in site_map
+    assert "aegis:themechange" in site_map
     assert "getComputedStyle(document.documentElement)" in site_map
     assert "var(--es-text" in map_template
     assert "var(--es-muted" in map_template
@@ -198,7 +198,7 @@ def test_custom_page_scripts_use_the_base_template_script_block():
         "contact.html": "js/contact.js",
         "profile.html": "js/profile.js",
         "setup_2fa.html": "js/setup_2fa.js",
-        "verify_2fa.html": "js/verfiy_2fa.js",
+        "verify_2fa.html": "js/verify_2fa.js",
     }
     for template_name, script_path in expected_scripts.items():
         source = read("scanner/templates/" + template_name)
@@ -218,7 +218,7 @@ def test_static_contact_counter_uses_the_real_server_maximum_without_jinja():
 
 
 def test_2fa_verification_script_checks_form_before_querying_its_controls():
-    script = read("scanner/static/js/verfiy_2fa.js")
+    script = read("scanner/static/js/verify_2fa.js")
     guard = script.index("if (!this.form)")
     query_controls = script.index("this.digitInputs = this.form.querySelectorAll")
     assert guard < query_controls
@@ -275,7 +275,9 @@ def test_contact_form_explains_and_disables_email_delivery_without_smtp():
     assert "mail_available = all(" in routes
     assert "mail_available=mail_available" in routes
     assert "disabled=not mail_available" in contact
-    assert "إعداد MAIL_SERVER" in contact
+    assert "{{ t('contact.mail_warning') }}" in contact
+    from scanner.i18n import TRANSLATIONS
+    assert "MAIL_SERVER" in TRANSLATIONS["contact.mail_warning"]["ar"]
 
 
 def test_every_executable_template_script_uses_flask_talisman_nonce():
@@ -327,5 +329,5 @@ def test_robots_and_retryable_503_contracts_are_registered():
 
 def test_dashboard_preview_uses_an_existing_static_asset():
     template = read("scanner/templates/index.html")
-    assert "images/dashboard.png" in template
-    assert (STATIC / "images" / "dashboard.png").is_file()
+    assert "images/hero-shield.svg" in template
+    assert (STATIC / "images" / "hero-shield.svg").is_file()

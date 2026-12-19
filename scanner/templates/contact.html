@@ -9,14 +9,14 @@
                 <!-- Header with Icon -->
                 <div class="text-center mb-4">
                     <h2 class="fw-bold"><i class="bi bi-headset text-primary"></i></h2>
-                    <h1 class="fw-bold mt-2">تواصل معنا</h1>
-                    <p class="text-muted fs-5">لديك سؤال أو تواجه مشكلة؟ فريق الدعم جاهز للمساعدة.</p>
+                    <h1 class="fw-bold mt-2">{{ t('contact.title') }}</h1>
+                    <p class="text-muted fs-5">{{ t('contact.sub') }}</p>
                 </div>
 
                 <!-- Contact Form -->
                 {% if not mail_available %}
                 <div class="alert alert-warning" role="status">
-                    نموذج الدعم ظاهر، لكن إرسال الرسائل غير مفعّل حاليًا. يلزم إعداد MAIL_SERVER وMAIL_USERNAME وMAIL_PASSWORD على Render.
+                    {{ t('contact.mail_warning') }}
                 </div>
                 {% endif %}
                 <form method="POST" action="" novalidate>
@@ -25,10 +25,10 @@
 
                         <!-- Name Field -->
                         <div class="col-md-6">
-                            {{ form.name.label(class="form-label") }}
+                            <label class="form-label" for="{{ form.name.id }}">{{ t('contact.name') }}</label>
                             <div class="input-group">
                                 <span class="input-group-text"><i class="bi bi-person-fill"></i></span>
-                                {{ form.name(class="form-control" + (" is-invalid" if form.name.errors else "")) }}
+                                {{ form.name(class="form-control" + (" is-invalid" if form.name.errors else ""), placeholder=t('contact.name_placeholder')) }}
                             </div>
                             {% for error in form.name.errors %}
                                 <div class="invalid-feedback d-block">{{ error }}</div>
@@ -37,10 +37,10 @@
 
                         <!-- Email Field -->
                         <div class="col-md-6">
-                             {{ form.email.label(class="form-label") }}
+                             <label class="form-label" for="{{ form.email.id }}">{{ t('auth.email_label') }}</label>
                              <div class="input-group">
                                 <span class="input-group-text"><i class="bi bi-envelope-fill"></i></span>
-                                {{ form.email(class="form-control" + (" is-invalid" if form.email.errors else "")) }}
+                                {{ form.email(class="form-control" + (" is-invalid" if form.email.errors else ""), placeholder=t('auth.email_placeholder')) }}
                             </div>
                             {% for error in form.email.errors %}
                                 <div class="invalid-feedback d-block">{{ error }}</div>
@@ -49,10 +49,10 @@
 
                         <!-- Subject Field -->
                         <div class="col-12">
-                             {{ form.subject.label(class="form-label") }}
+                             <label class="form-label" for="{{ form.subject.id }}">{{ t('contact.subject') }}</label>
                              <div class="input-group">
                                 <span class="input-group-text"><i class="bi bi-chat-left-dots-fill"></i></span>
-                                {{ form.subject(class="form-control" + (" is-invalid" if form.subject.errors else "")) }}
+                                {{ form.subject(class="form-control" + (" is-invalid" if form.subject.errors else ""), placeholder=t('contact.subject_placeholder')) }}
                             </div>
                             {% for error in form.subject.errors %}
                                 <div class="invalid-feedback d-block">{{ error }}</div>
@@ -62,10 +62,10 @@
                         <!-- Message Field -->
                         <div class="col-12">
                             <div class="d-flex justify-content-between">
-                                {{ form.message.label(class="form-label") }}
+                                <label class="form-label" for="{{ form.message.id }}">{{ t('contact.message') }}</label>
                                 <small id="char-counter" class="form-text text-muted">0 / 500</small>
                             </div>
-                            {{ form.message(class="form-control" + (" is-invalid" if form.message.errors else ""), id="message-textarea", maxlength=1000) }}
+                            {{ form.message(class="form-control" + (" is-invalid" if form.message.errors else ""), id="message-textarea", maxlength=1000, placeholder=t('contact.message_placeholder')) }}
                              {% for error in form.message.errors %}
                                 <div class="invalid-feedback d-block">{{ error }}</div>
                             {% endfor %}
@@ -74,7 +74,7 @@
 
                     <!-- Submit Button -->
                      <div class="d-grid mt-4">
-                        {{ form.submit(class="btn btn-primary btn-lg fw-bold", disabled=not mail_available) }}
+                        {{ form.submit(class="btn btn-primary btn-lg fw-bold", value=t('contact.submit'), disabled=not mail_available) }}
                     </div>
                 </form>
             </div>

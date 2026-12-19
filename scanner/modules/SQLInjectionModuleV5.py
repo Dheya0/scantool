@@ -459,11 +459,34 @@ class SQLInjectionModuleV5(ScannerModule):
             return False
 
         baseline_text = baseline['response'].text or ''
-        hit = any(p.search(response.text) for p in self.error_patterns)
-        in_baseline = any(p.search(baseline_text) for p in self.error_patterns)
+        baseline_signatures = {
+            pattern.pattern
+            for pattern in self.error_patterns
+            if pattern.search(baseline_text)
+        }
+        new_signatures = [
+            pattern.pattern
+            for pattern in self.error_patterns
+            if pattern.search(response.text)
+            and pattern.pattern not in baseline_signatures
+        ]
 
-        if hit and not in_baseline:
-            self._report("SQL Injection (Error-Based)", point, p_data, test_url)
+        # Compare signatures individually. A baseline page may naturally contain
+        # one database marker (for example, "SQLite") while the injected response
+        # introduces a different SQL parser error. A single baseline hit must not
+        # suppress every distinct signature observed after the probe.
+        if new_signatures:
+            self._report(
+                "SQL Injection (Error-Based)",
+                point,
+                p_data,
+                test_url,
+                {
+                    "new_error_signatures": new_signatures[:5],
+                    "baseline_had_other_error_signature": bool(baseline_signatures),
+                    "differential_error_observed": True,
+                },
+            )
             return True
         return False
 

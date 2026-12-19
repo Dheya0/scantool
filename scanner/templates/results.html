@@ -67,18 +67,18 @@
         </div>
         <div class="report-state-copy">
             <strong>
-                {% if report_status == 'completed' %}اكتمل التقييم الأمني
-                {% elif report_status == 'aborted' %}تم إيقاف التقييم قبل اكتماله
-                {% else %}تعذر إكمال التقييم الأمني{% endif %}
+                {% if report_status == 'completed' %}{{ t('res.banner.completed') }}
+                {% elif report_status == 'aborted' %}{{ t('res.banner.aborted') }}
+                {% else %}{{ t('res.banner.failed') }}{% endif %}
             </strong>
             <span>
-                {% if report_status == 'completed' %}يعرض التقرير ما رصده المحرك ضمن النطاق والاختبارات المنفذة لهذه الجلسة.
-                {% elif report_status == 'aborted' %}قد تكون النتائج جزئية؛ لا تعتبر غياب النتائج دليلاً على خلو التطبيق من الثغرات.
-                {% else %}قد تكون بعض الوحدات أو مراحل الفحص لم تنفذ؛ راجع الأخطاء وتغطية الوحدات قبل اتخاذ قرار أمني.{% endif %}
-                {% if report_warning %} {{ report_warning }}{% endif %}
+                {% if report_status == 'completed' %}{{ t('res.banner.completed_note') }}
+                {% elif report_status == 'aborted' %}{{ t('res.banner.aborted_note') }}
+                {% else %}{{ t('res.banner.failed_note') }}{% endif %}
+                {% if report_warning %} {{ report_warning|msg_tr }}{% endif %}
             </span>
         </div>
-        <span class="report-state-tag">{{ report_status|upper }}</span>
+        <span class="report-state-tag">{% if report_status == 'completed' %}{{ t('res.state.completed') }}{% elif report_status == 'partial' %}{{ t('res.state.partial') }}{% elif report_status == 'aborted' %}{{ t('res.aborted') }}{% else %}{{ t('res.state.failed') }}{% endif %}</span>
     </section>
 
     <!-- ======================= رأس التقرير والتحكم ======================= -->
@@ -86,25 +86,25 @@
         <div class="col-md-7 text-start">
             <nav aria-label="breadcrumb">
                 <ol class="breadcrumb">
-                    <li class="breadcrumb-item"><a href="{{ url_for('main.index_route') }}">لوحة التحكم</a></li>
-                    <li class="breadcrumb-item active">نتائج الفحص</li>
+                    <li class="breadcrumb-item"><a href="{{ url_for('main.index_route') }}">{{ t('res.breadcrumb_home') }}</a></li>
+                    <li class="breadcrumb-item active">{{ t('res.title') }}</li>
                 </ol>
             </nav>
-            <h1 class="fw-bold"><i class="bi bi-file-earmark-bar-graph text-primary me-2"></i>تقرير الفحص الأمني</h1>
-            <p class="text-muted">الهدف: <span class="text-white fw-bold">{{ results.target }}</span> | التاريخ: {{ results.scan_time|datetime }}</p>
+            <h1 class="fw-bold"><i class="bi bi-file-earmark-bar-graph text-primary me-2"></i>{{ t('res.report_title') }}</h1>
+            <p class="text-muted">{{ t('res.target_label') }} <span class="text-white fw-bold">{{ results.target }}</span> | {{ t('res.date_label') }} {{ results.scan_time|datetime }}</p>
         </div>
         <div class="col-md-5 text-md-end d-flex gap-2 justify-content-md-end">
-            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-plus-lg me-1"></i>فحص جديد</a>
+            <a href="{{ url_for('main.index_route') }}" class="btn btn-outline-light"><i class="bi bi-plus-lg me-1"></i>{{ t('sm.new_scan') }}</a>
             <div class="dropdown">
                 <button class="btn btn-primary dropdown-toggle" type="button" data-bs-toggle="dropdown">
-                    <i class="bi bi-download me-1"></i> تحميل التقرير
+                    <i class="bi bi-download me-1"></i> {{ t('res.download') }}
                 </button>
                 <ul class="dropdown-menu dropdown-menu-end shadow-lg">
-                    <li><a class="dropdown-item" href="{{ url_for('main.export_report_route', scan_id=results.scan_id, export_format='json') }}"><i class="bi bi-filetype-json me-2"></i>بيانات منظمة (JSON آمن)</a></li>
-                    <li><a class="dropdown-item" href="{{ url_for('main.export_report_route', scan_id=results.scan_id, export_format='csv') }}"><i class="bi bi-filetype-csv me-2"></i>جدول النتائج (CSV / Excel)</a></li>
+                    <li><a class="dropdown-item" href="{{ url_for('main.export_report_route', scan_id=results.scan_id, export_format='json') }}"><i class="bi bi-filetype-json me-2"></i>{{ t('res.export_json') }}</a></li>
+                    <li><a class="dropdown-item" href="{{ url_for('main.export_report_route', scan_id=results.scan_id, export_format='csv') }}"><i class="bi bi-filetype-csv me-2"></i>{{ t('res.export_csv') }}</a></li>
                     <li><hr class="dropdown-divider"></li>
-                    <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='ar') }}">نسخة العربية (PDF)</a></li>
-                    <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='en') }}">English Version (PDF)</a></li>
+                    <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='ar') }}">{{ t('res.pdf_ar') }}</a></li>
+                    <li><a class="dropdown-item" href="{{ url_for('main.download_report_route', scan_id=results.scan_id, lang='en') }}">{{ t('res.pdf_en') }}</a></li>
                 </ul>
             </div>
         </div>
@@ -115,7 +115,7 @@
         <!-- مستوى المخاطرة العام -->
         <div class="col-lg-4">
             <div class="stat-card h-100 text-center d-flex flex-column justify-content-center" style="border-top: 5px solid {{ risk_level.color }};">
-                <div class="stat-label">مستوى المخاطرة العام</div>
+                <div class="stat-label">{{ t('res.overall_risk') }}</div>
                 <div class="stat-value my-2" style="color: {{ risk_level.color }}; font-size: 2.5rem;">
                     {{ risk_level.text_ar if lang == 'ar' else risk_level.text_en }}
                 </div>
@@ -134,98 +134,98 @@
             <div class="row g-3 text-start">
                 <div class="col-sm-6 col-md-3">
                     <div class="stat-card text-center border-bottom border-danger border-4">
-                        <div class="stat-label text-danger">Critical</div>
+                        <div class="stat-label text-danger">{{ t('sev.critical') }}</div>
                         <div class="stat-value text-white">{{ chart_data.critical }}</div>
                     </div>
                 </div>
                 <div class="col-sm-6 col-md-3">
                     <div class="stat-card text-center border-bottom border-warning border-4">
-                        <div class="stat-label text-warning">High</div>
+                        <div class="stat-label text-warning">{{ t('sev.high') }}</div>
                         <div class="stat-value text-white">{{ chart_data.high }}</div>
                     </div>
                 </div>
                 <div class="col-sm-6 col-md-3">
                     <div class="stat-card text-center border-bottom border-info border-4">
-                        <div class="stat-label text-info">Medium</div>
+                        <div class="stat-label text-info">{{ t('sev.medium') }}</div>
                         <div class="stat-value text-white">{{ chart_data.medium }}</div>
                     </div>
                 </div>
                 <div class="col-sm-6 col-md-3">
                     <div class="stat-card text-center border-bottom border-secondary border-4">
-                        <div class="stat-label text-secondary">Low/Info</div>
+                        <div class="stat-label text-secondary">{{ t('sev.low') }} / {{ t('sev.info') }}</div>
                         <div class="stat-value text-white">{{ chart_data.low + chart_data.info }}</div>
                     </div>
                 </div>
             </div>
 
             {% set severity_total = chart_data.critical + chart_data.high + chart_data.medium + chart_data.low + chart_data.info %}
-            <div class="stat-card mt-3 py-3 severity-breakdown" aria-label="توزيع النتائج حسب الخطورة">
-                <div class="d-flex align-items-center justify-content-between mb-3"><strong>توزيع النتائج</strong><span class="small text-secondary">{{ severity_total }} نتيجة</span></div>
+            <div class="stat-card mt-3 py-3 severity-breakdown" aria-label="{{ t('res.distribution_aria') }}">
+                <div class="d-flex align-items-center justify-content-between mb-3"><strong>{{ t('res.distribution') }}</strong><span class="small text-secondary">{{ severity_total }} {{ t('res.findings_count') }}</span></div>
                 {% for severity_label, severity_count, severity_color in [
-                    ('حرجة', chart_data.critical, '#ed777d'), ('عالية', chart_data.high, '#e8b65b'),
-                    ('متوسطة', chart_data.medium, '#7188ff'), ('منخفضة', chart_data.low, '#4dc9b0'),
-                    ('معلوماتية', chart_data.info, '#8492a6')
+                    (t('sev.critical'), chart_data.critical, '#ed777d'), (t('sev.high'), chart_data.high, '#e8b65b'),
+                    (t('sev.medium'), chart_data.medium, '#7188ff'), (t('sev.low'), chart_data.low, '#4dc9b0'),
+                    (t('sev.info'), chart_data.info, '#8492a6')
                 ] %}
                 <div class="severity-breakdown-row"><span>{{ severity_label }}</span><span class="severity-breakdown-track"><span style="width: {{ ((severity_count / severity_total * 100)|round(1)) if severity_total else 0 }}%; background: {{ severity_color }}"></span></span><strong>{{ severity_count }}</strong></div>
                 {% endfor %}
-                {% if not severity_total %}<p class="small text-secondary mb-0 mt-2">لا توجد نتائج مصنفة في هذه الجلسة.</p>{% endif %}
+                {% if not severity_total %}<p class="small text-secondary mb-0 mt-2">{{ t('res.no_classified') }}</p>{% endif %}
             </div>
         </div>
     </div>
 
     <section class="card recon-card mb-4 text-start" aria-labelledby="report-coverage-heading">
         <div class="card-header d-flex align-items-center justify-content-between gap-2">
-            <strong id="report-coverage-heading"><i class="bi bi-radar me-2 text-primary"></i>نطاق الاكتشاف الفعلي</strong>
-            <span class="small text-secondary">بيانات الجلسة المحفوظة</span>
+            <strong id="report-coverage-heading"><i class="bi bi-radar me-2 text-primary"></i>{{ t('res.discovery_scope') }}</strong>
+            <span class="small text-secondary">{{ t('res.session_data') }}</span>
         </div>
         <div class="card-body">
             <div class="report-coverage-grid">
-                <div class="report-coverage-item"><small>صفحات وروابط مكتشفة</small><strong>{{ report_coverage.pages }}</strong></div>
-                <div class="report-coverage-item"><small>نماذج إدخال</small><strong>{{ report_coverage.forms }}</strong></div>
-                <div class="report-coverage-item"><small>مسارات مرشحة</small><strong>{{ report_coverage.interesting_paths }}</strong></div>
-                <div class="report-coverage-item"><small>ملفات ثابتة</small><strong>{{ report_coverage.static_assets }}</strong></div>
-                <div class="report-coverage-item"><small>واجهات API مكتشفة</small><strong>{{ report_coverage.api_endpoints + report_coverage.javascript_endpoints }}</strong></div>
-                <div class="report-coverage-item"><small>تقنيات محددة</small><strong>{{ report_coverage.technologies }}</strong></div>
-                <div class="report-coverage-item"><small>رصد شبكي من المتصفح</small><strong>{{ report_coverage.network_observations }}</strong></div>
-                <div class="report-coverage-item"><small>عقود API / مخططات GraphQL</small><strong>{{ report_coverage.api_contracts + report_coverage.graphql_schemas }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.pages') }}</small><strong>{{ report_coverage.pages }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.forms') }}</small><strong>{{ report_coverage.forms }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.paths') }}</small><strong>{{ report_coverage.interesting_paths }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.static') }}</small><strong>{{ report_coverage.static_assets }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.api') }}</small><strong>{{ report_coverage.api_endpoints + report_coverage.javascript_endpoints }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.tech') }}</small><strong>{{ report_coverage.technologies }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.network') }}</small><strong>{{ report_coverage.network_observations }}</strong></div>
+                <div class="report-coverage-item"><small>{{ t('res.cov.contracts') }}</small><strong>{{ report_coverage.api_contracts + report_coverage.graphql_schemas }}</strong></div>
             </div>
             <details class="report-coverage-details mt-3">
-                <summary>تفاصيل التنفيذ والتغطية</summary>
+                <summary>{{ t('res.execution_details') }}</summary>
                 <div class="report-coverage-detail-body">
-                    <p>الطلبات المرسلة: <strong>{{ report_metrics.requests_made if report_metrics.requests_made is not none else 'غير متاح' }}</strong></p>
-                    <p>مدة التنفيذ: <strong>{{ report_metrics.duration or 'غير متاحة' }}</strong></p>
-                    <p>الوحدات المكتملة: <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else 'غير متاح' }}</strong> من <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else 'غير متاح' }}</strong></p>
-                    <p>الوحدات المتعثرة: <strong>{{ report_metrics.modules_failed if report_metrics.modules_failed is not none else 'غير متاح' }}</strong></p>
-                    <p>الوحدات المتجاوزة بالسياسة: <strong>{{ report_metrics.modules_skipped if report_metrics.modules_skipped is not none else 'غير متاح' }}</strong></p>
-                    <p>الوحدات التي لم تبدأ: <strong>{{ report_metrics.modules_unstarted if report_metrics.modules_unstarted is not none else 'غير متاح' }}</strong></p>
-                    <p>ملفات Source Map: <strong>{{ report_coverage.source_maps }}</strong> · تدفقات المتصفح: <strong>{{ report_coverage.browser_flows }}</strong></p>
-                    <p>هذه الأعداد تصف عناصر جُمعت أثناء الفحص، ولا تعني أن كل عنصر خضع لاختبار أمني نشط.</p>
-                    {% for title, key in [('الصفحات المكتشفة', 'pages'), ('المسارات المثيرة للاهتمام', 'interesting_paths'), ('واجهات API', 'api_endpoints'), ('الأصول الثابتة CSS / JS', 'static_assets')] %}
+                    <p>{{ t('res.m.requests') }} <strong>{{ report_metrics.requests_made if report_metrics.requests_made is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.duration') }} <strong>{{ report_metrics.duration or t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.completed') }} <strong>{{ report_metrics.modules_completed if report_metrics.modules_completed is not none else t('common.not_available') }}</strong> {{ t('res.m.of') }} <strong>{{ report_metrics.modules_total if report_metrics.modules_total is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.failed') }} <strong>{{ report_metrics.modules_failed if report_metrics.modules_failed is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.skipped') }} <strong>{{ report_metrics.modules_skipped if report_metrics.modules_skipped is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.unstarted') }} <strong>{{ report_metrics.modules_unstarted if report_metrics.modules_unstarted is not none else t('common.not_available') }}</strong></p>
+                    <p>{{ t('res.m.sourcemaps') }} <strong>{{ report_coverage.source_maps }}</strong> {{ t('res.m.flows') }}  <strong>{{ report_coverage.browser_flows }}</strong></p>
+                    <p>{{ t('res.collected_note') }}</p>
+                    {% for title, key in [(t('res.cat.pages'), 'pages'), (t('res.cat.paths'), 'interesting_paths'), (t('res.cat.api'), 'api_endpoints'), (t('res.cat.static'), 'static_assets')] %}
                     <details class="report-coverage-details mt-2">
                         <summary>{{ title }} · {{ report_surface[key]|length }}</summary>
                         <div class="report-coverage-detail-body">
                             {% if report_surface[key] %}
                                 <ul class="mb-0">{% for item in report_surface[key] %}<li><code dir="ltr">{{ item }}</code></li>{% endfor %}</ul>
                             {% else %}
-                                <p>لم تُجمع عناصر من هذا النوع في هذه الجلسة.</p>
+                                <p>{{ t('res.none_collected') }}</p>
                             {% endif %}
                         </div>
                     </details>
                     {% endfor %}
                     <details class="report-coverage-details mt-2">
-                        <summary>نماذج الإدخال · {{ report_surface.forms|length }}</summary>
+                        <summary>{{ t('res.forms') }} · {{ report_surface.forms|length }}</summary>
                         <div class="report-coverage-detail-body">
                             {% if report_surface.forms %}
-                                <ul class="mb-0">{% for form in report_surface.forms %}<li><code dir="ltr">{{ form.method }} {{ form.path }}</code> · {{ form.field_count }} حقل</li>{% endfor %}</ul>
-                            {% else %}<p>لم تُكتشف نماذج إدخال في الصفحات التي زارها الزاحف.</p>{% endif %}
+                                <ul class="mb-0">{% for form in report_surface.forms %}<li><code dir="ltr">{{ form.method }} {{ form.path }}</code> · {{ form.field_count }} {{ t('res.field') }}</li>{% endfor %}</ul>
+                            {% else %}<p>{{ t('res.no_forms') }}</p>{% endif %}
                         </div>
                     </details>
                     <details class="report-coverage-details mt-2">
-                        <summary>التقنيات المكتشفة · {{ report_surface.technologies|length }}</summary>
+                        <summary>{{ t('res.tech_fingerprint') }} · {{ report_surface.technologies|length }}</summary>
                         <div class="report-coverage-detail-body">
                             {% if report_surface.technologies %}
                                 <p>{{ report_surface.technologies|join(' · ') }}</p>
-                            {% else %}<p>لم تُسجل تقنيات محددة في هذه الجلسة.</p>{% endif %}
+                            {% else %}<p>{{ t('res.no_tech_recorded') }}</p>{% endif %}
                         </div>
                     </details>
                 </div>
@@ -244,30 +244,30 @@
     {% if api_security or protocol_security or grpc_messages %}
     <section class="card recon-card mb-4 text-start" aria-labelledby="authorization-protocol-heading">
       <div class="card-header">
-        <strong id="authorization-protocol-heading"><i class="bi bi-shield-lock me-2 text-primary"></i>مصفوفة الصلاحيات وتحليل gRPC</strong>
+        <strong id="authorization-protocol-heading"><i class="bi bi-shield-lock me-2 text-primary"></i>{{ t('res.matrix_title') }}</strong>
       </div>
       <div class="card-body">
         {% if api_security %}
-        <h5 class="finding-section-title">هوية المستخدم وصلاحيات API</h5>
+        <h5 class="finding-section-title">{{ t('res.matrix_identity') }}</h5>
         <div class="report-coverage-grid mb-3">
-          <div class="report-coverage-item"><small>هويات الاختبار</small><strong>{{ api_security.get('authorization_matrix_identities_configured',0) }}</strong></div>
-          <div class="report-coverage-item"><small>الأدوار</small><strong>{{ api_security.get('authorization_matrix_roles_configured',0) }}</strong></div>
-          <div class="report-coverage-item"><small>الخلايا المختبرة</small><strong>{{ api_security.get('authorization_matrix_cells_tested',0) }}</strong></div>
-          <div class="report-coverage-item"><small>انتهاكات سياسة الوصول</small><strong>{{ api_security.get('authorization_matrix_violations',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.mx.identities') }}</small><strong>{{ api_security.get('authorization_matrix_identities_configured',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.mx.roles') }}</small><strong>{{ api_security.get('authorization_matrix_roles_configured',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.mx.cells') }}</small><strong>{{ api_security.get('authorization_matrix_cells_tested',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.mx.violations') }}</small><strong>{{ api_security.get('authorization_matrix_violations',0) }}</strong></div>
         </div>
         <p class="small text-secondary">
-          تم فحص {{ api_security.get('authorization_matrix_cells_passed',0) }} حالة مطابقة للسياسة،
-          و{{ api_security.get('authorization_matrix_unexpected_denials',0) }} رفض غير متوقع،
-          و{{ api_security.get('authorization_matrix_cells_inconclusive',0) }} حالة غير محسومة،
-          و{{ api_security.get('authorization_matrix_not_tested',0) }} حالة لم تُختبر.
-          الاختبارات مقيدة بموارد اصطناعية وطلبات GET.
+          {{ t('res.mx.summary',
+            a=api_security.get('authorization_matrix_cells_passed',0),
+            b=api_security.get('authorization_matrix_unexpected_denials',0),
+            c=api_security.get('authorization_matrix_cells_inconclusive',0),
+            d=api_security.get('authorization_matrix_not_tested',0)) }}
         </p>
         {% if authorization_cells %}
         <details class="report-coverage-details mt-2">
-          <summary>تفاصيل المصفوفة · {{ authorization_cells|length }} خلية</summary>
+          <summary>{{ t('res.mx.details') }} · {{ authorization_cells|length }} {{ t('res.mx.cell') }}</summary>
           <div class="report-coverage-detail-body table-responsive">
             <table class="table table-sm align-middle">
-              <thead><tr><th>الهوية</th><th>الدور</th><th>المورد</th><th>العملية</th><th>الوصول المتوقع</th><th>HTTP</th><th>النتيجة</th></tr></thead>
+              <thead><tr><th>{{ t('res.th.identity') }}</th><th>{{ t('res.th.role') }}</th><th>{{ t('res.th.resource') }}</th><th>{{ t('res.th.operation') }}</th><th>{{ t('res.th.expected') }}</th><th>HTTP</th><th>{{ t('res.th.result') }}</th></tr></thead>
               <tbody>
               {% for cell in authorization_cells %}
                 <tr>
@@ -278,10 +278,10 @@
                   <td>{{ cell.get('expected_access','—') }}</td>
                   <td>{{ cell.get('http_status','—') }}</td>
                   <td>
-                    {% if cell.get('outcome') == 'verified_violation' %}<span class="badge bg-danger">انتهاك مؤكد</span>
-                    {% elif cell.get('outcome') == 'passed' %}<span class="badge bg-success">مطابق</span>
-                    {% elif cell.get('outcome') == 'unexpected_denial' %}<span class="badge bg-warning text-dark">رفض غير متوقع</span>
-                    {% else %}<span class="badge bg-secondary">{{ cell.get('outcome','غير محسوم') }}</span>{% endif %}
+                    {% if cell.get('outcome') == 'verified_violation' %}<span class="badge bg-danger">{{ t('res.violation_confirmed') }}</span>
+                    {% elif cell.get('outcome') == 'passed' %}<span class="badge bg-success">{{ t('res.match') }}</span>
+                    {% elif cell.get('outcome') == 'unexpected_denial' %}<span class="badge bg-warning text-dark">{{ t('res.unexpected_deny') }}</span>
+                    {% else %}<span class="badge bg-secondary">{{ cell.get('outcome', t('res.inconclusive')) }}</span>{% endif %}
                   </td>
                 </tr>
               {% endfor %}
@@ -293,23 +293,23 @@
         {% endif %}
 
         {% if protocol_security or grpc_messages %}
-        <h5 class="finding-section-title mt-4">تحليل gRPC / Protobuf المعتمد على Descriptor</h5>
+        <h5 class="finding-section-title mt-4">{{ t('res.grpc_title') }}</h5>
         <div class="report-coverage-grid mb-3">
-          <div class="report-coverage-item"><small>طرق gRPC المطابقة</small><strong>{{ protocol_security.get('grpc_descriptor_matched_endpoints',0) }}</strong></div>
-          <div class="report-coverage-item"><small>رسائل حُلّ مخططها</small><strong>{{ protocol_security.get('grpc_messages_schema_resolved',0) }}</strong></div>
-          <div class="report-coverage-item"><small>استجابات قُرئت</small><strong>{{ protocol_security.get('grpc_response_bodies_read',0) }}</strong></div>
-          <div class="report-coverage-item"><small>استدعاءات RPC نشطة</small><strong>{{ protocol_security.get('grpc_active_methods_tested',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.grpc.methods') }}</small><strong>{{ protocol_security.get('grpc_descriptor_matched_endpoints',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.grpc.decoded') }}</small><strong>{{ protocol_security.get('grpc_messages_schema_resolved',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.grpc.read') }}</small><strong>{{ protocol_security.get('grpc_response_bodies_read',0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ t('res.grpc.active') }}</small><strong>{{ protocol_security.get('grpc_active_methods_tested',0) }}</strong></div>
         </div>
         <p class="small text-secondary">
-          حالة ملف Descriptor: <strong>{{ grpc_capture.get('descriptor_status','not_configured') }}</strong>.
-          تم حفظ metadata فقط؛ لم تُحفظ قيم Protobuf أو الأجسام الخام، ولم تُرسل استدعاءات gRPC نشطة.
+          {{ t('res.grpc.descriptor_status') }} <strong>{{ grpc_capture.get('descriptor_status','not_configured') }}</strong>.
+          {{ t('res.grpc_note') }}
         </p>
         {% if grpc_messages %}
         <details class="report-coverage-details mt-2">
-          <summary>الرسائل والحقول المكتشفة · {{ grpc_messages|length }}</summary>
+          <summary>{{ t('res.grpc.messages_summary') }} · {{ grpc_messages|length }}</summary>
           <div class="report-coverage-detail-body table-responsive">
             <table class="table table-sm align-middle">
-              <thead><tr><th>Endpoint</th><th>Service / Method</th><th>الاتجاه</th><th>الحقول والأنواع</th></tr></thead>
+              <thead><tr><th>Endpoint</th><th>Service / Method</th><th>{{ t('res.grpc.direction') }}</th><th>{{ t('res.grpc.fields') }}</th></tr></thead>
               <tbody>
               {% for observation in grpc_messages %}
                 {% for message in observation.get('protobuf_messages', []) %}
@@ -344,12 +344,12 @@
     {% set counts = coverage.get('counts', {}) if coverage.get('counts', {}) is mapping else {} %}
     <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="execution-audit-heading">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <strong id="execution-audit-heading"><i class="bi bi-cpu me-2 text-primary"></i>سجل تشغيل المحركات وتغطية الفحص</strong>
-        <span class="badge {{ 'bg-success' if pipe.get('status') == 'completed' else 'bg-warning text-dark' if pipe.get('status') == 'partial' else 'bg-danger' if pipe.get('status') == 'failed' else 'bg-secondary' }}">{{ pipe.get('status', 'غير مسجل')|upper }}</span>
+        <strong id="execution-audit-heading"><i class="bi bi-cpu me-2 text-primary"></i>{{ t('res.engines_log') }}</strong>
+        <span class="badge {{ 'bg-success' if pipe.get('status') == 'completed' else 'bg-warning text-dark' if pipe.get('status') == 'partial' else 'bg-danger' if pipe.get('status') == 'failed' else 'bg-secondary' }}">{{ {'completed':t('res.state.completed'),'partial':t('res.state.partial'),'failed':t('res.state.failed'),'running':t('res.state.running'),'skipped':t('res.state.skipped')}.get(pipe.get('status'), t('res.not_recorded')) }}</span>
       </div>
       <div class="card-body">
-        <p class="small text-secondary">البيانات التالية من سجل التنفيذ المحفوظ لهذه الجلسة، وتفصل بين المحركات المجدولة والمستبعدة أو التي لم تبدأ. اكتمال الجلسة لا يعني تشغيل كل وحدة مسجلة أو اختبار كل عنصر مكتشف.</p>
-        {% set stage_defs = [('discovery','الاكتشاف'),('application_graph','خريطة التطبيق'),('detection','الكشف'),('correlation','ربط النتائج'),('verification','مراجعة الأدلة')] %}
+        <p class="small text-secondary">{{ t('res.engines_log_note') }}</p>
+        {% set stage_defs = [('discovery', t('res.stage.discovery')),('application_graph', t('res.stage.graph')),('detection', t('res.stage.detection')),('correlation', t('res.stage.correlation')),('verification', t('res.stage.verification'))] %}
         <div class="execution-stage-grid mb-4">
         {% for key,label in stage_defs %}
           {% set stage = stages.get(key, {}) %}
@@ -357,34 +357,34 @@
           {% set summary = stage.get('summary',{}) %}
           <article class="execution-stage-card">
             <strong>{{ label }}</strong>
-            <span class="badge mt-2 {{ 'bg-success' if state == 'completed' else 'bg-warning text-dark' if state in ('partial','skipped') else 'bg-danger' if state == 'failed' else 'bg-info text-dark' if state == 'running' else 'bg-secondary' }}">{{ {'completed':'مكتمل','partial':'جزئي','failed':'فشل','skipped':'متجاوز','running':'قيد التنفيذ','pending':'بانتظار التنفيذ'}.get(state,'غير مسجل') }}</span>
+            <span class="badge mt-2 {{ 'bg-success' if state == 'completed' else 'bg-warning text-dark' if state in ('partial','skipped') else 'bg-danger' if state == 'failed' else 'bg-info text-dark' if state == 'running' else 'bg-secondary' }}">{{ {'completed':t('res.state.completed'),'partial':t('res.state.partial'),'failed':t('res.state.failed'),'skipped':t('res.state.skipped'),'running':t('res.state.running'),'pending':t('res.state.pending')}.get(state, t('res.not_recorded')) }}</span>
             <small>
-              {% if key == 'detection' %}مجدول {{ summary.get('scheduled',counts.get('scheduled',0)) }} · مكتمل {{ summary.get('completed',counts.get('completed',0)) }} · فشل {{ summary.get('failed',counts.get('failed',0)) }}
-              {% elif key == 'application_graph' %}{{ summary.get('nodes','—') }} عقدة · {{ summary.get('edges','—') }} علاقة
-              {% elif key == 'correlation' %}{{ summary.get('linked_to_application_assets','—') }} نتيجة مرتبطة
-              {% elif key == 'verification' %}{{ summary.get('evidence_supported','—') }} دليل مدعوم · {{ summary.get('manual_review_required','—') }} يحتاج مراجعة
-              {% else %}{{ stage.get('started_at','لا يوجد وقت بدء مسجل')|truncate(19,True,'') }}{% endif %}
+              {% if key == 'detection' %}{{ t('res.engine_row', a=summary.get('scheduled',counts.get('scheduled',0)), b=summary.get('completed',counts.get('completed',0)), c=summary.get('failed',counts.get('failed',0))) }}
+              {% elif key == 'application_graph' %}{{ summary.get('nodes','—') }} {{ t('res.node') }} · {{ summary.get('edges','—') }} {{ t('res.edge') }}
+              {% elif key == 'correlation' %}{{ summary.get('linked_to_application_assets','—') }} {{ t('res.linked_finding') }}
+              {% elif key == 'verification' %}{{ summary.get('evidence_supported','—') }} {{ t('res.supported_evidence') }} · {{ summary.get('manual_review_required','—') }} {{ t('res.needs_review') }}
+              {% else %}{{ stage.get('started_at',t('res.no_start_time'))|truncate(19,True,'') }}{% endif %}
             </small>
           </article>
         {% endfor %}
         </div>
         <div class="row g-3 mb-3">
-          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>محركات مجدولة</small><strong>{{ counts.get('scheduled',coverage.get('scheduled_modules',[])|length) }}</strong></div></div>
-          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>مكتملة</small><strong>{{ counts.get('completed',0) }}</strong></div></div>
-          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>فاشلة / انتهت مهلتها</small><strong>{{ counts.get('failed',0) + counts.get('timed_out',0) }}</strong></div></div>
-          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>لم تبدأ</small><strong>{{ counts.get('unstarted',coverage.get('unstarted_modules',[])|length) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>{{ t('res.eng.scheduled') }}</small><strong>{{ counts.get('scheduled',coverage.get('scheduled_modules',[])|length) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>{{ t('res.eng.completed') }}</small><strong>{{ counts.get('completed',0) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>{{ t('res.eng.failed') }}</small><strong>{{ counts.get('failed',0) + counts.get('timed_out',0) }}</strong></div></div>
+          <div class="col-6 col-lg-3"><div class="report-coverage-item"><small>{{ t('res.eng.not_started') }}</small><strong>{{ counts.get('unstarted',coverage.get('unstarted_modules',[])|length) }}</strong></div></div>
         </div>
         <div class="row g-2 small mb-3">
-          <div class="col-md-4">تنفيذ المحركات: <strong>{{ coverage.get('module_execution_completeness','غير متاح') }}</strong></div>
-          <div class="col-md-4">تغطية السطح: <strong>{{ coverage.get('surface_coverage_completeness','غير متاح') }}</strong></div>
-          <div class="col-md-4">التغطية الإجمالية: <strong>{{ coverage.get('overall_coverage_completeness','غير متاح') }}</strong></div>
+          <div class="col-md-4">{{ t('res.eng.execution') }} <strong>{{ coverage.get('module_execution_completeness',t('common.not_available')) }}</strong></div>
+          <div class="col-md-4">{{ t('res.eng.surface') }} <strong>{{ coverage.get('surface_coverage_completeness',t('common.not_available')) }}</strong></div>
+          <div class="col-md-4">{{ t('res.eng.total') }} <strong>{{ coverage.get('overall_coverage_completeness',t('common.not_available')) }}</strong></div>
         </div>
         {% if coverage.get('module_states') %}
-        <details class="report-coverage-details mb-3"><summary>حالة كل محرك مجدول · {{ coverage.get('module_states',{})|length }}</summary>
+        <details class="report-coverage-details mb-3"><summary>{{ t('res.per_engine_status') }} · {{ coverage.get('module_states',{})|length }}</summary>
           <div class="report-coverage-detail-body table-responsive">
-            <table class="table table-sm engine-state-table mb-0"><thead><tr><th>المحرك</th><th>الحالة</th><th>التفاصيل</th></tr></thead><tbody>
+            <table class="table table-sm engine-state-table mb-0"><thead><tr><th>{{ t('res.th.engine') }}</th><th>{{ t('res.th.status') }}</th><th>{{ t('res.th.details') }}</th></tr></thead><tbody>
             {% for name,state in coverage.get('module_states',{})|dictsort %}
-              <tr><td><code dir="ltr">{{ name }}</code></td><td><span class="badge {{ 'bg-success' if state == 'completed' else 'bg-warning text-dark' if state in ('partial','skipped','cached') else 'bg-danger' if state in ('failed','timed_out') else 'bg-secondary' }}">{{ state }}</span></td><td class="small text-secondary">{{ coverage.get('module_state_details',{}).get(name,'—')|truncate(130,True,'…') }}</td></tr>
+              <tr><td><code dir="ltr">{{ name }}</code></td><td><span class="badge {{ 'bg-success' if state == 'completed' else 'bg-warning text-dark' if state in ('partial','skipped','cached') else 'bg-danger' if state in ('failed','timed_out') else 'bg-secondary' }}">{{ {'completed':t('res.state.completed'),'partial':t('res.state.partial'),'failed':t('res.state.failed'),'skipped':t('res.state.skipped'),'running':t('res.state.running'),'pending':t('res.state.pending'),'timed_out':t('res.state.failed'),'cached':t('res.state.completed')}.get(state, state) }}</span></td><td class="small text-secondary">{{ coverage.get('module_state_details',{}).get(name,'—')|truncate(130,True,'…') }}</td></tr>
             {% endfor %}
             </tbody></table>
           </div>
@@ -411,19 +411,19 @@
       {% endfor %}
         {% if registered or registry.get('import_failures') %}
         <details class="report-coverage-details mb-3">
-          <summary>فهرس المحركات في هذه النسخة · {{ registry.get('registered_count', registered|length) }} مسجل · {{ scheduled_names|length }} مجدول</summary>
+          <summary>{{ t('res.engine_index_v') }} · {{ registry.get('registered_count', registered|length) }} {{ t('res.registered_short') }} · {{ scheduled_names|length }} {{ t('res.scheduled_short') }}</summary>
           <div class="report-coverage-detail-body table-responsive">
             <table class="table table-sm engine-state-table mb-0">
-              <thead><tr><th>المحرك المسجل</th><th>وضعه في الجلسة</th></tr></thead>
+              <thead><tr><th>{{ t('res.th.registered_engine') }}</th><th>{{ t('res.th.session_state') }}</th></tr></thead>
               <tbody>
               {% for name in registered|sort %}
                 <tr>
                   <td><code dir="ltr">{{ name }}</code></td>
                   <td>
-                    {% if name in scheduled_names %}<span class="badge bg-primary">مجدول للتنفيذ</span>
-                    {% elif name in passive_names.values %}<span class="badge bg-info text-dark">مراقب سلبي</span>
-                    {% elif name in selected_names %}<span class="badge bg-warning text-dark">محدد ولم يُجدول</span>
-                    {% else %}<span class="badge bg-secondary">متاح · غير محدد</span>{% endif %}
+                    {% if name in scheduled_names %}<span class="badge bg-primary">{{ t('res.st.scheduled') }}</span>
+                    {% elif name in passive_names.values %}<span class="badge bg-info text-dark">{{ t('res.st.passive') }}</span>
+                    {% elif name in selected_names %}<span class="badge bg-warning text-dark">{{ t('res.st.selected') }}</span>
+                    {% else %}<span class="badge bg-secondary">{{ t('res.st.available') }}</span>{% endif %}
                   </td>
                 </tr>
               {% endfor %}
@@ -431,37 +431,37 @@
             </table>
             {% if registry.get('import_failures') %}
               <div class="alert alert-warning small mt-3 mb-0">
-                <strong>تعذر استيراد بعض ملفات المحركات:</strong>
+                <strong>{{ t('res.import_errors') }}</strong>
                 <ul class="mb-0 mt-2">{% for failure in registry.get('import_failures', [])[:100] %}
                   <li><code dir="ltr">{{ failure.get('module', 'unknown') }}</code> — {{ failure.get('reason', 'import_failed') }}{% if failure.get('error_type') %} ({{ failure.get('error_type') }}){% endif %}</li>
                 {% endfor %}</ul>
               </div>
             {% else %}
-              <p class="small text-success mt-3 mb-0">لم يسجل فهرس المحركات أخطاء استيراد.</p>
+              <p class="small text-success mt-3 mb-0">{{ t('res.no_import_errors') }}</p>
             {% endif %}
           </div>
         </details>
         {% endif %}
 
         {% if coverage.get('coverage_gaps') %}
-        <details class="report-coverage-details coverage-gap-list mb-3"><summary>فجوات التغطية · {{ coverage.get('coverage_gaps',[])|length }}</summary><div class="report-coverage-detail-body"><ul class="mb-0">
+        <details class="report-coverage-details coverage-gap-list mb-3"><summary>{{ t('res.coverage_gaps') }} · {{ coverage.get('coverage_gaps',[])|length }}</summary><div class="report-coverage-detail-body"><ul class="mb-0">
           {% for gap in coverage.get('coverage_gaps',[])[:100] %}
-            <li><strong>{{ gap.get('category','coverage') }}</strong> — {{ gap.get('reason','unspecified') }} {% if gap.get('name') %}<code dir="ltr">{{ gap.get('name') }}</code>{% endif %}{% if gap.get('missing_modules') %} · غير مجدول: {{ gap.get('missing_modules')|join(', ') }}{% endif %}</li>
+            <li><strong>{{ gap.get('category','coverage') }}</strong> — {{ gap.get('reason','unspecified') }} {% if gap.get('name') %}<code dir="ltr">{{ gap.get('name') }}</code>{% endif %}{% if gap.get('missing_modules') %} · {{ t('res.not_scheduled_short') }}: {{ gap.get('missing_modules')|join(', ') }}{% endif %}</li>
           {% endfor %}
         </ul></div></details>
         {% endif %}
-        <p class="small text-secondary mb-0">الوحدات غير المحددة لا تُحتسب فاشلة ولا تدخل مقام اكتمال التنفيذ؛ أما الوحدات الموصى بها وغير المجدولة أو التي لم تبدأ فتظهر كفجوات.</p>
+        <p class="small text-secondary mb-0">{{ t('res.gap_note') }}</p>
         {% if pipe.get('claims',{}).get('active_verification_performed') == false %}
-        <div class="alert alert-info small mt-3 mb-0">حد التحقق: هذه المرحلة تراجع بنية الدليل وقوته محلياً؛ لم تنفذ إعادة اختبار نشطة للثغرات على الهدف.</div>
+        <div class="alert alert-info small mt-3 mb-0">{{ t('res.verify_note') }}</div>
         {% endif %}
       </div>
     </section>
     <section class="remediation-guidance mb-5">
-      <h4><i class="bi bi-tools me-2"></i>مسار معالجة النتائج وإغلاقها</h4>
+      <h4><i class="bi bi-tools me-2"></i>{{ t('res.remediation_title') }}</h4>
       <ol class="small mb-0 ps-3">
-        <li>عالج السبب الجذري وفق توصية كل نتيجة وحدد المكوّن المسؤول قبل النشر.</li>
-        <li>اختبر التغيير في بيئة مناسبة وأضف اختباراً وظيفياً أو أمنياً يمنع عودة السبب نفسه.</li>
-        <li>أعد التقييم على النطاق المصرّح به ولا تغلق النتيجة قبل توفر دليل لاحق على نجاح المعالجة.</li>
+        <li>{{ t('res.remediation.1') }}</li>
+        <li>{{ t('res.remediation.2') }}</li>
+        <li>{{ t('res.remediation.3') }}</li>
       </ol>
     </section>
 
@@ -469,7 +469,7 @@
     <div class="row g-4 mb-5 text-start">
         <div class="col-lg-6">
             <div class="card recon-card h-100 shadow-sm">
-                <div class="card-header text-primary"><i class="bi bi-cpu me-2"></i>بصمة التقنيات</div>
+                <div class="card-header text-primary"><i class="bi bi-cpu me-2"></i>{{ t('res.tech_fingerprint') }}</div>
                 <div class="card-body">
                     {# الوصول الآمن باستخدام get #}
                     {% set techs = results.get('context', {}).get('technologies', {}) %}
@@ -482,27 +482,27 @@
                         {% endfor %}
                         </div>
                     {% else %}
-                        <p class="text-muted text-center py-4">لا توجد بيانات تقنية متوفرة.</p>
+                        <p class="text-muted text-center py-4">{{ t('res.no_tech') }}</p>
                     {% endif %}
                 </div>
             </div>
         </div>
         <div class="col-lg-6">
             <div class="card recon-card h-100 shadow-sm">
-                <div class="card-header text-success"><i class="bi bi-folder-check me-2"></i>ملخص النطاق</div>
+                <div class="card-header text-success"><i class="bi bi-folder-check me-2"></i>{{ t('res.scope_summary') }}</div>
                 <div class="card-body">
                     {% set ctx = results.get('context', {}) %}
                     <div class="row text-center">
                         <div class="col-4 border-end border-secondary">
-                            <div class="small text-muted uppercase">روابط</div>
+                            <div class="small text-muted uppercase">{{ t('res.links') }}</div>
                             <div class="h4 fw-bold mb-0 text-white">{{ ctx.get('urls_found', [])|length }}</div>
                         </div>
                         <div class="col-4 border-end border-secondary">
-                            <div class="small text-muted uppercase">نماذج</div>
+                            <div class="small text-muted uppercase">{{ t('res.forms') }}</div>
                             <div class="h4 fw-bold mb-0 text-white">{{ ctx.get('forms_found', [])|length }}</div>
                         </div>
                         <div class="col-4">
-                            <div class="small text-muted uppercase">مسارات</div>
+                            <div class="small text-muted uppercase">{{ t('res.paths') }}</div>
                             <div class="h4 fw-bold mb-0 text-white">{{ ctx.get('interesting_paths', [])|length }}</div>
                         </div>
                     </div>
@@ -517,56 +517,56 @@
     {% set delta_plan = site_intel.get('delta_plan', {}) %}
     <div class="card recon-card shadow-sm mb-5 text-start">
         <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
-            <span class="text-primary fw-bold"><i class="bi bi-diagram-3 me-2"></i>خريطة التطبيق وذاكرة الفحص</span>
-            <span class="badge bg-success bg-opacity-25 text-success">تم حفظ ذاكرة الموقع</span>
+            <span class="text-primary fw-bold"><i class="bi bi-diagram-3 me-2"></i>{{ t('res.app_map_title') }}</span>
+            <span class="badge bg-success bg-opacity-25 text-success">{{ t('res.memory_saved') }}</span>
         </div>
         <div class="card-body">
             <div class="row g-3 mb-3">
-                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عدد الفحوصات المحفوظة</div><div class="stat-value">{{ site_intel.get('scan_count', 0) }}</div></div></div>
-                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر جديدة</div><div class="stat-value text-info">{{ site_delta.get('new_assets', 0) }}</div></div></div>
-                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر تغيرت</div><div class="stat-value text-warning">{{ site_delta.get('changed_assets', 0) }}</div></div></div>
-                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">عناصر ثابتة</div><div class="stat-value">{{ site_delta.get('unchanged_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">{{ t('res.mem.scans') }}</div><div class="stat-value">{{ site_intel.get('scan_count', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">{{ t('res.mem.new') }}</div><div class="stat-value text-info">{{ site_delta.get('new_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">{{ t('res.mem.changed') }}</div><div class="stat-value text-warning">{{ site_delta.get('changed_assets', 0) }}</div></div></div>
+                <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">{{ t('res.mem.unchanged') }}</div><div class="stat-value">{{ site_delta.get('unchanged_assets', 0) }}</div></div></div>
             </div>
             <p class="text-secondary small mb-3">
                 {% if delta_plan.get('mode') == 'unchanged_surface_incremental' %}
-                    لم يتغير السطح البنيوي؛ أعاد المحرك استخدام ذاكرة الوحدات التي لم تنتهِ صلاحية إعادة التحقق منها، وأبقى الوحدات المستثناة أو المستحقة مجدولة.
+                    {{ t('res.mem.reused') }}
                 {% elif delta_plan.get('mode') == 'surface_changed_full_assessment' %}
-                    اكتُشفت تغييرات في بنية التطبيق؛ لذلك نفذ المحرك تقييم الوحدات المحددة بدلاً من الاعتماد على نتائج قديمة.
+                    {{ t('res.mem.structural_change') }}
                 {% elif delta_plan.get('mode') == 'forced_full_scan' %}
-                    تم تنفيذ فحص كامل بناءً على طلب المشغّل.
+                    {{ t('res.mem.full_scan') }}
                 {% else %}
-                    هذه أول خريطة محفوظة لهذا النطاق أو أن إعادة التحقق الكامل كانت مستحقة.
+                    {{ t('res.mem.first_map') }}
                 {% endif %}
             </p>
             <div class="d-flex flex-wrap gap-2">
-                <a class="btn btn-primary" href="{{ url_for('main.site_map_route', profile_id=site_intel.get('profile_id')) }}"><i class="bi bi-diagram-3 me-2"></i>استعراض خريطة التطبيق</a>
-                <a class="btn btn-outline-light" href="{{ url_for('main.site_profiles_route') }}"><i class="bi bi-collection me-2"></i>مكتبة المواقع المحفوظة</a>
+                <a class="btn btn-primary" href="{{ url_for('main.site_map_route', profile_id=site_intel.get('profile_id')) }}"><i class="bi bi-diagram-3 me-2"></i>{{ t('res.mem.browse') }}</a>
+                <a class="btn btn-outline-light" href="{{ url_for('main.site_profiles_route') }}"><i class="bi bi-collection me-2"></i>{{ t('res.mem.library') }}</a>
             </div>
-            <div class="small text-muted mt-3">الذاكرة تحفظ البنية والنتائج ومواعيد إعادة التحقق فقط؛ لا تحفظ حمولات الاختبار أو أجسام الطلبات أو قيم بيانات الاعتماد.</div>
+            <div class="small text-muted mt-3">{{ t('res.mem_note') }}</div>
         </div>
     </div>
     {% endif %}
 
     <!-- Native disclosure controls remain operable without Bootstrap's collapse script. -->
-    <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>النتائج الفنية التفصيلية <span class="small text-secondary">({{ results.vulnerabilities|length }})</span></h3>
+    <h3 class="fw-bold mb-4 mt-5 text-start"><i class="bi bi-shield-slash-fill text-danger me-2"></i>{{ t('res.findings_title') }} <span class="small text-secondary">({{ results.vulnerabilities|length }})</span></h3>
     <div class="finding-list" id="findings-list">
         {% if results.vulnerabilities %}
             {% for vuln in results.vulnerabilities %}
             {% set sev_class = (severity_map or {}).get(vuln.severity|lower, 'secondary') %}
             <details class="finding-detail severity-{{ vuln.severity|lower }}" id="finding-{{ loop.index }}">
                 <summary class="finding-summary">
-                    <span class="badge bg-{{ sev_class }} finding-severity">{{ vuln.severity }}</span>
+                    <span class="badge bg-{{ sev_class }} finding-severity">{{ {'critical':t('sev.critical'),'high':t('sev.high'),'medium':t('sev.medium'),'low':t('sev.low'),'info':t('sev.info')}.get(vuln.severity|lower, vuln.severity) }}</span>
                     <span class="finding-name">{{ vuln.name }}</span>
                     <span class="finding-toggle" aria-hidden="true"><i class="bi bi-chevron-down"></i></span>
                 </summary>
                 <div class="finding-content">
                     <div class="finding-info-grid">
-                        <section class="finding-info-block"><h4>الوصف والأثر</h4><p>{{ vuln.description_translated or vuln.description }}</p></section>
-                        <section class="finding-info-block finding-remediation"><h4>خطوات الإصلاح</h4><p>{{ vuln.remediation_translated or vuln.remediation }}</p></section>
+                        <section class="finding-info-block"><h4>{{ t('res.fnd.impact') }}</h4><p>{{ vuln.description_translated or vuln.description }}</p></section>
+                        <section class="finding-info-block finding-remediation"><h4>{{ t('res.fnd.fix') }}</h4><p>{{ vuln.remediation_translated or vuln.remediation }}</p></section>
                     </div>
                     {% if vuln.threat_intelligence %}
                     <section class="finding-info-block mt-3">
-                        <h4>معلومات استخبارات التهديدات</h4>
+                        <h4>{{ t('res.threat_intel') }}</h4>
                         {% for intel in vuln.threat_intelligence %}
                         <div class="p-2 mb-2 rounded bg-opacity-10 {{ 'bg-danger border border-danger' if intel.is_active else 'bg-info border border-info' }}">
                             <div class="fw-bold small">{{ intel.provider }}</div><div class="small">{{ intel.summary }}</div>
@@ -575,41 +575,41 @@
                     </section>
                     {% endif %}
                     <section class="mt-3">
-                        <h4 class="finding-section-title"><i class="bi bi-terminal me-2"></i>الأدلة التقنية</h4>
+                        <h4 class="finding-section-title"><i class="bi bi-terminal me-2"></i>{{ t('res.evidence') }}</h4>
                         <div class="evidence-box">
                             {% if vuln.evidence %}
                                 {% for key, value in vuln.evidence.items() %}<div><span class="text-info opacity-75">{{ key }}:</span> <span class="text-white ms-2">{{ value|string|truncate(240) }}</span></div>{% endfor %}
-                            {% else %}<span class="text-secondary">لم تُرفق أدلة تقنية لهذه النتيجة.</span>{% endif %}
+                            {% else %}<span class="text-secondary">{{ t('res.no_evidence') }}</span>{% endif %}
                         </div>
                     </section>
                     <div class="finding-meta mt-3">
-                        {% if vuln.detected_at %}<span>تاريخ الاكتشاف: {{ vuln.detected_at|datetime }}</span>{% endif %}
+                        {% if vuln.detected_at %}<span>{{ t('res.detected_at') }} {{ vuln.detected_at|datetime }}</span>{% endif %}
                         {% if vuln.cwe %}<span class="badge bg-secondary">{{ vuln.cwe }}</span>{% endif %}
-                        {% if vuln.confidence is defined and vuln.confidence is not none %}<span>الثقة: {{ vuln.confidence }}</span>{% endif %}
+                        {% if vuln.confidence is defined and vuln.confidence is not none %}<span>{{ t('res.confidence') }} {{ vuln.confidence }}</span>{% endif %}
                     </div>
                     {% set sources = vuln.get('source_modules', []) %}
                     {% set relation = vuln.get('correlation', {}) %}
                     {% set verification = vuln.get('verification', {}) %}
                     {% if sources or vuln.get('source_module') or relation or verification %}
                     <div class="finding-lineage">
-                      <section class="lineage-block"><h5>محركات الكشف</h5>
-                        <p>{{ sources|join(' · ') if sources else vuln.get('source_module','لم يسجل المصدر') }}</p>
-                        {% if verification.get('cross_engine_corroborated') %}<span class="badge bg-success">دعم متعدد المحركات</span>{% endif %}
+                      <section class="lineage-block"><h5>{{ t('res.detection_engines') }}</h5>
+                        <p>{{ sources|join(' · ') if sources else vuln.get('source_module',t('res.no_source')) }}</p>
+                        {% if verification.get('cross_engine_corroborated') %}<span class="badge bg-success">{{ t('res.multi_engine') }}</span>{% endif %}
                       </section>
-                      <section class="lineage-block"><h5>العلاقة بخريطة التطبيق</h5>
+                      <section class="lineage-block"><h5>{{ t('res.map_relation') }}</h5>
                         {% if relation.get('status') == 'linked' %}
                           <p>{{ relation.get('endpoint_type','endpoint') }} · <code dir="ltr">{{ relation.get('endpoint_locator','') }}</code></p>
-                          {% if relation.get('relationship_types') %}<p>العلاقات: {{ relation.get('relationship_types')|join(' · ') }}</p>{% endif %}
-                          {% if relation.get('related_input_field_keys') %}<p>حقول الإدخال: {{ relation.get('related_input_field_keys')|join(' · ') }}</p>{% endif %}
-                        {% elif relation %}<p>غير مرتبطة بعنصر في الخريطة؛ لا يعني ذلك أن النتيجة غير صحيحة.</p>
-                        {% else %}<p>لا توجد بيانات ربط لهذه النتيجة.</p>{% endif %}
+                          {% if relation.get('relationship_types') %}<p>{{ t('res.relations') }} {{ relation.get('relationship_types')|join(' · ') }}</p>{% endif %}
+                          {% if relation.get('related_input_field_keys') %}<p>{{ t('res.input_fields') }} {{ relation.get('related_input_field_keys')|join(' · ') }}</p>{% endif %}
+                        {% elif relation %}<p>{{ t('res.no_map_link') }}</p>
+                        {% else %}<p>{{ t('res.no_link_data') }}</p>{% endif %}
                       </section>
-                      <section class="lineage-block"><h5>مراجعة سلامة الدليل</h5>
+                      <section class="lineage-block"><h5>{{ t('res.evidence_review') }}</h5>
                         {% if verification %}
-                          <p>الحالة: <strong>{{ verification.get('verification_status','غير متاح') }}</strong> · القوة: {{ verification.get('evidence_strength','غير محددة') }}</p>
-                          <p>النمط: {{ verification.get('verification_mode','غير مسجل') }} · إعادة اختبار نشطة: {{ 'نعم' if verification.get('active_verification_performed') else 'لا' }}</p>
-                          {% if verification.get('missing_signals') %}<p>إشارات ناقصة: {{ verification.get('missing_signals')|join(', ') }}</p>{% endif %}
-                        {% else %}<p>لم تُسجل مراجعة للدليل.</p>{% endif %}
+                          <p>{{ t('res.status') }} <strong>{{ verification.get('verification_status',t('res.not_recorded')) }}</strong> · {{ t('res.strength') }} {{ verification.get('evidence_strength',t('res.not_recorded')) }}</p>
+                          <p>{{ t('res.mode') }} {{ verification.get('verification_mode',t('res.not_recorded')) }} · {{ t('res.active_retest') }} {{ t('common.yes') if verification.get('active_verification_performed') else t('common.no') }}</p>
+                          {% if verification.get('missing_signals') %}<p>{{ t('res.missing_signals') }} {{ verification.get('missing_signals')|join(', ') }}</p>{% endif %}
+                        {% else %}<p>{{ t('res.no_review') }}</p>{% endif %}
                       </section>
                     </div>
                     {% endif %}
@@ -620,16 +620,16 @@
             <div class="card p-5 text-center bg-dark border-secondary report-empty-state">
                 {% if report_status == 'completed' %}
                     <i class="bi bi-shield-check"></i>
-                    <h2 class="fw-bold">لم تُرصد ثغرات ضمن الاختبارات المنفذة</h2>
-                    <p>هذه النتيجة تخص النطاق والمدخلات والوحدات التي نُفذت فقط؛ هذا لا يثبت خلو التطبيق بالكامل. قد توجد ثغرات لم تغطها هذه الجلسة، لذلك راجع تغطية الفحص وفجواته قبل اعتبار التطبيق آمنًا.</p>
+                    <h2 class="fw-bold">{{ t('res.no_vulns') }}</h2>
+                    <p>{{ t('res.no_vulns_note') }}</p>
                 {% elif report_status == 'aborted' %}
                     <i class="bi bi-pause-circle"></i>
-                    <h2 class="fw-bold">أُوقف الفحص قبل اكتماله</h2>
-                    <p>لا توجد نتائج مؤكدة محفوظة حتى الآن. أعد الفحص لاستكمال التقييم بعد مراجعة سبب الإيقاف.</p>
+                    <h2 class="fw-bold">{{ t('res.aborted') }}</h2>
+                    <p>{{ t('res.aborted_note') }}</p>
                 {% else %}
                     <i class="bi bi-exclamation-triangle"></i>
-                    <h2 class="fw-bold">لا تتوفر نتائج مكتملة</h2>
-                    <p>انتهت المهمة بخطأ أو تعذر تحميل تقريرها بالكامل. لا يمكن استنتاج سلامة التطبيق من هذه الجلسة.</p>
+                    <h2 class="fw-bold">{{ t('res.unavailable') }}</h2>
+                    <p>{{ t('res.unavailable_note') }}</p>
                 {% endif %}
             </div>
         {% endif %}
