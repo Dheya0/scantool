@@ -558,6 +558,11 @@
             <div class="small text-muted mt-3">{{ t('res.mem_note') }}</div>
         </div>
     </div>
+    {% elif site_intel %}
+    <div class="alert alert-warning border border-warning border-opacity-25 mb-5" role="status">
+        <strong>{{ 'لم تُنشأ خريطة لهذه الجلسة لعدم توفر عدد كافٍ من الأصول والعلاقات المكتشفة.' if is_rtl else 'No map was generated for this scan because there were not enough discovered assets and relationships.' }}</strong>
+        <div class="small mt-1">{{ 'حالة الحفظ' if is_rtl else 'Map persistence reason' }}: <code>{{ site_intel.get('reason', 'unknown')|e }}</code></div>
+    </div>
     {% endif %}
 
     <!-- Native disclosure controls remain operable without Bootstrap's collapse script. -->

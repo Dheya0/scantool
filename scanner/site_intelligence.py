@@ -2225,15 +2225,6 @@ def _persist_partial_site_graph(scan, identity, graph, final_status):
         item for item in graph.get("edges", [])
         if isinstance(item, dict) and item.get("key")
     ]
-    if len(nodes) < 2 or not edges:
-        return {
-            "persisted": False,
-            "partial": True,
-            "reason": "no_usable_graph",
-            "graph_summary": graph.get("summary", {}),
-            "graph_completeness": graph.get("completeness", {}),
-        }
-
     profile_query = select(SiteProfile).where(
         SiteProfile.owner_id == int(scan.user_id),
         SiteProfile.profile_key == identity["profile_key"],
@@ -2268,7 +2259,27 @@ def _persist_partial_site_graph(scan, identity, graph, final_status):
                 "graph_summary": previous_graph.get("summary", {}),
                 "graph_completeness": graph.get("completeness", {}),
             }
+        if len(nodes) < 2 or not edges:
+            return {
+                "persisted": False,
+                "partial": True,
+                "retained_previous_graph": True,
+                "reason": "no_usable_graph",
+                "profile_id": profile.id,
+                "profile_key": profile.profile_key,
+                "scan_count": int(profile.scan_count or 0),
+                "graph_summary": previous_graph.get("summary", {}),
+                "graph_completeness": graph.get("completeness", {}),
+            }
     else:
+        if len(nodes) < 2 or not edges:
+            return {
+                "persisted": False,
+                "partial": True,
+                "reason": "no_usable_graph",
+                "graph_summary": graph.get("summary", {}),
+                "graph_completeness": graph.get("completeness", {}),
+            }
         previous_graph = {}
         now = _now()
         profile = SiteProfile(
