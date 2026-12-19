@@ -884,27 +884,37 @@ def run_scan_job(scan_id: str):
 
         scanner_instance = EthicalSecurityScannerV7(app, target_url, scan_id, options)
         batch_authorized = options.get("critical_route_batch_authorized") is True
-        scanner_instance.results["critical_route_batch"] = {
-            "version": 1,
-            "requested": batch_authorized,
-            "authorized": batch_authorized,
-            "authorized_at": (
-                str(options.get("critical_route_batch_authorized_at") or "")[:48]
-                if batch_authorized else None
-            ),
-            "acknowledgement_version": (
-                str(options.get("critical_route_batch_acknowledgement_version") or "critical-route-batch-v1")[:48]
-                if batch_authorized else None
-            ),
-            "status": "awaiting_discovery" if batch_authorized else "not_authorized",
-            "reason_code": "" if batch_authorized else "explicit_opt_in_not_selected",
-            "reason": (
-                "" if batch_authorized
-                else "The separate critical-route active-test consent was not selected for this scan."
-            ),
-            "allowed_http_methods": ["GET", "HEAD", "OPTIONS"],
-            "max_routes": 5,
-        }
+        if options.get("critical_route_test") is True:
+            # Child reports carry their parent/path audit metadata, not a second
+            # batch-consent panel that could imply another authorization is needed.
+            scanner_instance.results["critical_route_test"] = {
+                "parent_scan_id": str(options.get("critical_route_parent_scan_id") or ""),
+                "route_asset_key": str(options.get("critical_route_asset_key") or ""),
+                "batch_id": str(options.get("critical_route_batch_id") or ""),
+                "execution_profile": "bounded_read_only_exact_route_tests",
+            }
+        else:
+            scanner_instance.results["critical_route_batch"] = {
+                "version": 1,
+                "requested": batch_authorized,
+                "authorized": batch_authorized,
+                "authorized_at": (
+                    str(options.get("critical_route_batch_authorized_at") or "")[:48]
+                    if batch_authorized else None
+                ),
+                "acknowledgement_version": (
+                    str(options.get("critical_route_batch_acknowledgement_version") or "critical-route-batch-v1")[:48]
+                    if batch_authorized else None
+                ),
+                "status": "awaiting_discovery" if batch_authorized else "not_authorized",
+                "reason_code": "" if batch_authorized else "explicit_opt_in_not_selected",
+                "reason": (
+                    "" if batch_authorized
+                    else "The separate critical-route active-test consent was not selected for this scan."
+                ),
+                "allowed_http_methods": ["GET", "HEAD", "OPTIONS"],
+                "max_routes": 5,
+            }
         resource_monitor = ScanResourceMonitor.from_options(scanner_instance, options)
         scanner_instance._resource_monitor = resource_monitor
         resource_monitor.start()
