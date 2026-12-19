@@ -464,9 +464,10 @@
     <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="critical-route-batch-heading">
       <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
         <strong id="critical-route-batch-heading"><i class="bi bi-shield-lock me-2 text-primary"></i>{{ 'اختبارات المسارات الحساسة' if is_rtl else 'Sensitive-route active tests' }}</strong>
-        <span class="badge {{ 'bg-success' if critical_batch.get('status') == 'completed' else 'bg-warning text-dark' if critical_batch.get('status') in ('running','partial','skipped','awaiting_discovery') else 'bg-secondary' }}">
+        <span class="badge {{ 'bg-success' if critical_batch.get('status') == 'completed' else 'bg-warning text-dark' if critical_batch.get('status') in ('queued','running','partial','skipped','awaiting_discovery') else 'bg-secondary' }}">
           {% if critical_batch.get('status') == 'not_authorized' %}{{ 'لم تُمنح الموافقة' if is_rtl else 'Not authorized' }}
           {% elif critical_batch.get('status') == 'awaiting_discovery' %}{{ 'بانتظار اكتمال الاكتشاف' if is_rtl else 'Awaiting discovery' }}
+          {% elif critical_batch.get('status') == 'queued' %}{{ 'في الطابور' if is_rtl else 'Queued' }}
           {% elif critical_batch.get('status') == 'running' %}{{ 'قيد التنفيذ' if is_rtl else 'Running' }}
           {% elif critical_batch.get('status') == 'completed' %}{{ 'مكتمل' if is_rtl else 'Completed' }}
           {% elif critical_batch.get('status') == 'partial' %}{{ 'مكتمل جزئياً' if is_rtl else 'Partially completed' }}
