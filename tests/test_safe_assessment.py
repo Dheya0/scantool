@@ -575,3 +575,14 @@ def test_sensitive_route_discovery_rejects_non_get_body_and_missing_authorizatio
     assert not is_critical_route_discovery_allowed(
         url, {}, method="GET"
     )
+
+
+@pytest.mark.parametrize(
+    "query_name",
+    ["api_key", "apiKey", "private_key", "privateKey", "access_key", "sessionId"],
+)
+def test_sensitive_route_discovery_rejects_compound_credential_query_names(query_name):
+    url = f"https://app.example.test/admin/users?{query_name}=not-exported"
+    assert not is_critical_route_discovery_allowed(
+        url, {"authorization": True}, method="GET"
+    )
