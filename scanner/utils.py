@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 # --- 2. Third-Party Imports ---
@@ -233,6 +233,14 @@ def validate_scan_options(form_data: Dict) -> Dict[str, Any]:
             "Authorization confirmation is required: you must confirm you own this target "
             "or hold a valid written permission. (يجب تأكيد تفويض فحص الهدف قبل البدء)")
     options['authorization'] = True
+
+    # Sensitive-route batch testing is a separate, explicit per-scan opt-in.
+    # It never inherits the general target-authorization checkbox.
+    batch_opt_in = str(form_data.get("critical_route_batch_authorized") or "").strip().casefold()
+    options["critical_route_batch_authorized"] = batch_opt_in in {"1", "true", "yes", "on"}
+    if options["critical_route_batch_authorized"]:
+        options["critical_route_batch_authorized_at"] = datetime.now(timezone.utc).isoformat()
+        options["critical_route_batch_acknowledgement_version"] = "critical-route-batch-v1"
 
     # [فحص 2026-12 — نتيجة H2] منع الأهداف الداخلية/السحابية افتراضياً
     if os.getenv('SCANNER_ALLOW_INTERNAL_TARGETS') != '1' and is_forbidden_target(target_url):
