@@ -362,7 +362,7 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
         CriticalRouteTestError,
         build_critical_route_batch_plan,
     )
-    from .queueing import enqueue_scan, ScanQueueError
+    from .queueing import enqueue_scan
     from .utils import validate_scan_options
 
     with app.app_context():
@@ -578,11 +578,16 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                 "site_intelligence_enabled": False,
                 "adaptive_discovery": True,
                 "critical_route_test": True,
-                "require_explicit_read_only_post": True,
+                # Batch mode is strictly read-only: only GET-like forms are
+                # passed through, and the shared request gate must reject all POSTs.
+                "require_explicit_read_only_post": False,
                 "critical_route_parent_scan_id": str(parent.id),
                 "critical_route_asset_key": route_key,
                 "critical_route_batch_id": batch_id,
-                "critical_route_inputs": selected.get("observed_forms", []),
+                "critical_route_inputs": [
+                    form for form in selected.get("observed_forms", [])
+                    if isinstance(form, dict) and str(form.get("method") or "").casefold() == "get"
+                ],
             })
             child_scan = Scan(
                 id=child_scan_id,
