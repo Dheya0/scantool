@@ -2357,6 +2357,7 @@ class EthicalSecurityScannerV7:
         assessment_probe_kind: str | None = None,
         assessment_oast_host: str | None = None,
         assessment_read_only_explicit: bool = False,
+        passive_discovery: bool = False,
     ):
         """Follow redirects manually so redirect bodies are never drained unboundedly."""
         follow_redirects = bool(kwargs.pop("allow_redirects", True))
@@ -2424,6 +2425,7 @@ class EthicalSecurityScannerV7:
                 assessment_probe_kind=assessment_probe_kind,
                 assessment_oast_host=assessment_oast_host,
                 assessment_read_only_explicit=assessment_read_only_explicit,
+                passive_discovery=passive_discovery,
             ):
                 return self._discard_redirect_response(response, history, safe_candidate)
 
@@ -2554,6 +2556,7 @@ class EthicalSecurityScannerV7:
             assessment_probe_kind=assessment_probe_kind,
             assessment_oast_host=assessment_oast_host,
             assessment_read_only_explicit=assessment_read_only_explicit,
+            passive_discovery=passive_discovery,
         ):
             return None
         if self._check_if_aborted() or not self.consume_network_operation("http"):
@@ -2576,6 +2579,7 @@ class EthicalSecurityScannerV7:
                 assessment_probe_kind=assessment_probe_kind,
                 assessment_oast_host=assessment_oast_host,
                 assessment_read_only_explicit=assessment_read_only_explicit,
+                passive_discovery=passive_discovery,
             )
             if observe_passive and response is not None:
                 self._observe_response(response)
