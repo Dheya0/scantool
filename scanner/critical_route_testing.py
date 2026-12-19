@@ -44,7 +44,69 @@ def _candidate_ports(graph: dict, selected_node: dict) -> set[int]:
     return ports
 
 
-_BATCH_SAFE_ROUTE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_BATCH_SAFE_ROUTE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST"})
+_READ_ONLY_OPERATION_TYPES = frozenset({"query", "read", "read_only", "readonly"})
+
+
+def _is_explicit_read_only_operation(attributes: dict) -> bool:
+    if not isinstance(attributes, dict):
+        return False
+    operation_type = str(attributes.get("operation_type") or "").strip().casefold()
+    return attributes.get("read_only") is True or operation_type in _READ_ONLY_OPERATION_TYPES
+
+
+def _post_method_contract(graph: dict, node: dict) -> dict:
+    """Return POST evidence derived from this endpoint's API contract and forms."""
+    route_key = str(node.get("key") or "")
+    route_locator = str(node.get("locator") or "")
+    operation_keys = set()
+    for edge in graph.get("edges", []) if isinstance(graph.get("edges"), list) else []:
+        if (
+            isinstance(edge, dict)
+            and edge.get("type") == "supports_operation"
+            and str(edge.get("source_key") or "") == route_key
+        ):
+            operation_keys.add(str(edge.get("target_key") or ""))
+
+    operations = []
+    for operation in graph.get("nodes", []):
+        if (
+            not isinstance(operation, dict)
+            or operation.get("type") != "api_operation"
+            or str(operation.get("key") or "") not in operation_keys
+        ):
+            continue
+        attributes = operation.get("attributes", {})
+        if isinstance(attributes, dict) and str(attributes.get("method") or "").upper() == "POST":
+            operations.append({
+                "read_only": _is_explicit_read_only_operation(attributes),
+                "operation_id": str(attributes.get("operation_id") or "")[:120],
+                "source": str(attributes.get("source") or "")[:32],
+            })
+
+    forms = []
+    for form_node in graph.get("nodes", []):
+        if (
+            not isinstance(form_node, dict)
+            or form_node.get("type") != "form"
+            or not str(form_node.get("locator") or "").startswith(route_locator + "|")
+        ):
+            continue
+        attributes = form_node.get("attributes", {})
+        if isinstance(attributes, dict) and str(attributes.get("method") or "GET").upper() == "POST":
+            forms.append({
+                "read_only": _is_explicit_read_only_operation(attributes),
+                "operation_id": str(attributes.get("operation_id") or "")[:120],
+                "source": str(attributes.get("source") or "")[:32],
+            })
+
+    evidence = operations + forms
+    return {
+        "present": bool(evidence),
+        "allowed": bool(evidence) and all(item["read_only"] for item in evidence),
+        "operations": operations,
+        "forms": forms,
+    }
 
 
 def build_critical_route_batch_plan(
@@ -55,9 +117,9 @@ def build_critical_route_batch_plan(
 ) -> dict:
     """Build a bounded plan from the current, complete graph without sending requests.
 
-    Batch mode deliberately permits only inventoried GET/HEAD/OPTIONS routes.
-    Explicitly read-only POST forms remain handled by the existing child-scan
-    policy after route validation; POST-only API operations are not batch eligible.
+    GET/HEAD/OPTIONS are eligible by method. POST is eligible only when the
+    current graph explicitly marks every observed POST API operation or form
+    for this exact endpoint as read-only.
     """
     if not isinstance(graph, dict):
         raise CriticalRouteTestError("The application graph is unavailable.")
@@ -126,8 +188,24 @@ def build_critical_route_batch_plan(
         if node.get("type") == "api_endpoint" and not methods:
             skip(node, "http_method_not_observed", "The API route has no observed HTTP method; automatic testing requires method evidence.")
             continue
-        if methods and not methods.issubset(_BATCH_SAFE_ROUTE_METHODS):
-            skip(node, "http_method_not_safe_for_batch", "Automatic batch tests are limited to GET, HEAD, and OPTIONS routes.")
+        post_contract = _post_method_contract(graph, node) if "POST" in methods else {
+            "present": False, "allowed": False, "operations": [], "forms": [],
+        }
+        unsupported_methods = methods - _BATCH_SAFE_ROUTE_METHODS
+        if unsupported_methods:
+            skip(
+                node,
+                "http_method_not_safe_for_batch",
+                "Automatic testing excludes unsupported or state-changing HTTP methods: "
+                + ", ".join(sorted(unsupported_methods)),
+            )
+            continue
+        if "POST" in methods and not post_contract["allowed"]:
+            skip(
+                node,
+                "post_missing_read_only_contract",
+                "POST was discovered, but its API operation or form is not explicitly declared read-only.",
+            )
             continue
 
         try:
@@ -139,6 +217,26 @@ def build_critical_route_batch_plan(
             continue
 
         selected_locator = str(selected.get("locator") or locator)
+        selected["observed_forms"] = [
+            form for form in selected.get("observed_forms", [])
+            if isinstance(form, dict)
+            and (
+                str(form.get("method") or "GET").upper() in {"GET", "HEAD", "OPTIONS"}
+                or (
+                    str(form.get("method") or "").upper() == "POST"
+                    and form.get("read_only") is True
+                    and post_contract.get("allowed") is True
+                )
+            )
+        ]
+        selected["post_contract"] = {
+            "eligible": bool(post_contract.get("allowed")),
+            "read_only_operations": [
+                item for item in post_contract.get("operations", [])
+                if item.get("read_only")
+            ],
+        }
+        selected["allowed_methods"] = sorted(methods if methods else {"GET"})
         if selected_locator in seen_locators:
             skip(node, "duplicate_route_inventory_entry", "An equivalent inventoried route was already included.")
             continue
