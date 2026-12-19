@@ -2466,7 +2466,7 @@ def _safe_export_critical_route_batch(batch, entries):
         if locator:
             item["route_locator"] = locator
         risk = entry.get("route_risk")
-        if risk in {"critical", "high"}:
+        if isinstance(risk, str) and risk in {"critical", "high"}:
             item["route_risk"] = risk
         categories = entry.get("route_risk_categories")
         if isinstance(categories, list):
@@ -2579,7 +2579,10 @@ def _safe_export_waf_assessment(value):
             "Cloudflare", "Sucuri", "Imperva", "Reblaze", "AWS WAF",
             "ModSecurity", "Akamai", "AWS CloudFront",
         }
-        safe["provider_candidates"] = [item for item in candidates[:8] if item in allowed]
+        safe["provider_candidates"] = [
+            item for item in candidates[:8]
+            if isinstance(item, str) and item in allowed
+        ]
     signals = value.get("signals")
     if isinstance(signals, list):
         safe["signals"] = [
