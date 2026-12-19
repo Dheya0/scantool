@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 # --- 2. Third-Party Imports ---
 import pyotp
@@ -1763,6 +1763,8 @@ _EXPORT_STATS_FIELDS = (
     "modules_selected", "modules_started", "modules_completed",
     "modules_failed", "modules_skipped", "coverage_percent",
     "resource_budget_exhausted", "terminal_outcome", "module_failure_count",
+    "critical_route_policy_blocks", "stateful_route_policy_blocks",
+    "stateful_operation_parameter_blocks", "safe_policy_blocks",
 )
 
 
@@ -2344,6 +2346,256 @@ _BROWSER_WORKFLOW_EXPORT_FIELDS = (
 )
 
 
+def _safe_export_route_locator(value):
+    """Keep an inventoried route shape while redacting identifiers and secret segments."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return None
+        origin = _safe_export_origin(f"{parsed.scheme}://{parsed.netloc}")
+        if not origin:
+            return None
+        raw_segments = (parsed.path or "/").split("/")
+        safe_segments = []
+        redact_next = False
+        for raw_segment in raw_segments:
+            segment = unquote(raw_segment or "")
+            lowered = segment.casefold()
+            if redact_next:
+                safe_segments.append("{redacted}")
+                redact_next = False
+            elif re.search(
+                r"(?i)(password|passwd|secret|token|session|cookie|authorization|credential|api[_-]?key|private[_-]?key|signature|csrf|xsrf|otp|totp|email|phone|address|ssn|dob)",
+                lowered,
+            ):
+                safe_segments.append("{sensitive}")
+                redact_next = True
+            elif re.fullmatch(
+                r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                segment,
+            ):
+                safe_segments.append("{uuid}")
+            elif re.fullmatch(r"(?i)[0-9a-f]{32,}", segment) or len(segment) > 80:
+                safe_segments.append("{redacted}")
+            elif re.fullmatch(r"\d{7,}", segment):
+                safe_segments.append("{id}")
+            else:
+                safe_segments.append(segment[:120])
+        safe_path = "/".join(safe_segments) or "/"
+        return f"{origin}{safe_path}"[:1200]
+    except (TypeError, ValueError, UnicodeError):
+        return None
+
+
+def _safe_export_critical_route_batch(batch, entries):
+    """Export an auditable batch ledger without account IDs, secrets, or raw inputs."""
+    if not isinstance(batch, dict):
+        return None
+
+    allowed_statuses = {
+        "not_authorized", "awaiting_discovery", "discovering", "queued",
+        "running", "completed", "partial", "failed", "skipped",
+        "no_eligible_routes",
+    }
+    safe = {}
+    for field in (
+        "version", "requested", "authorized", "authorized_at",
+        "acknowledgement_version", "execution_profile", "status",
+        "reason_code", "reason", "routes_discovered", "routes_eligible",
+        "routes_selected", "max_routes", "max_network_operations_per_route",
+        "created_at", "updated_at",
+    ):
+        value = batch.get(field)
+        if isinstance(value, bool):
+            safe[field] = value
+        elif isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100000:
+            safe[field] = value
+        elif isinstance(value, str):
+            if field == "status":
+                safe[field] = value if value in allowed_statuses else "unknown"
+            elif field == "reason_code":
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", value):
+                    safe[field] = value
+            elif field == "execution_profile":
+                if re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", value):
+                    safe[field] = value
+            elif field in {"authorized_at", "created_at", "updated_at"}:
+                safe[field] = value[:48]
+            elif field == "acknowledgement_version":
+                safe[field] = value[:48]
+            elif field == "reason":
+                safe[field] = _safe_export_scalar(value, max_length=240)
+
+    allowed_methods = batch.get("allowed_http_methods", [])
+    if isinstance(allowed_methods, list):
+        safe["allowed_http_methods"] = [
+            item[:100] for item in allowed_methods[:8]
+            if isinstance(item, str)
+            and (
+                item in {"GET", "HEAD", "OPTIONS", "POST"}
+                or item == "POST only with explicit read-only API/form contract evidence"
+            )
+        ]
+
+    counts = batch.get("counts")
+    if isinstance(counts, dict):
+        safe_counts = {}
+        for key in (
+            "routes_discovered", "routes_eligible", "routes_enqueued",
+            "routes_completed", "routes_failed", "routes_skipped", "routes_pending",
+        ):
+            value = counts.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100000:
+                safe_counts[key] = value
+        safe["counts"] = safe_counts
+
+    safe_entries = []
+    valid_entry_statuses = {
+        "queued", "running", "started", "scanning", "completed",
+        "partial", "error", "aborted", "skipped", "queue_failed",
+    }
+    for entry in entries[:200] if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        item = {}
+        for field in ("scan_id", "batch_id", "source_scan_id", "route_asset_key"):
+            value = entry.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,180}", value):
+                item[field] = value
+        locator = _safe_export_route_locator(entry.get("route_locator"))
+        if locator:
+            item["route_locator"] = locator
+        risk = entry.get("route_risk")
+        if risk in {"critical", "high"}:
+            item["route_risk"] = risk
+        categories = entry.get("route_risk_categories")
+        if isinstance(categories, list):
+            allowed_categories = {
+                "identity_and_access", "financial_and_payment",
+                "sensitive_data", "state_changing_action",
+            }
+            item["route_risk_categories"] = [
+                value for value in categories[:8]
+                if isinstance(value, str) and value in allowed_categories
+            ]
+        entry_status = entry.get("status")
+        if isinstance(entry_status, str):
+            item["status"] = entry_status if entry_status in valid_entry_statuses else "unknown"
+        reason_code = entry.get("reason_code")
+        if isinstance(reason_code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", reason_code):
+            item["reason_code"] = reason_code
+        reason = entry.get("reason")
+        if isinstance(reason, str):
+            item["reason"] = _safe_export_scalar(reason, max_length=240)
+
+        scope = entry.get("scope")
+        if isinstance(scope, dict):
+            safe_scope = {}
+            host = scope.get("host")
+            if isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9.:-]{1,255}", host):
+                safe_scope["host"] = host
+            exact_path = scope.get("exact_path")
+            if isinstance(exact_path, str):
+                safe_path_locator = _safe_export_route_locator(
+                    f"https://export.invalid{exact_path}"
+                )
+                if safe_path_locator:
+                    safe_scope["exact_path"] = urlsplit(safe_path_locator).path
+            methods = scope.get("allowed_methods")
+            if isinstance(methods, list):
+                safe_scope["allowed_methods"] = [
+                    method for method in methods[:8]
+                    if isinstance(method, str) and method in {"GET", "HEAD", "OPTIONS", "POST"}
+                ]
+            if scope.get("post_requires_read_only_contract") is True:
+                safe_scope["post_requires_read_only_contract"] = True
+            for field in ("max_network_operations", "max_duration_seconds"):
+                value = scope.get(field)
+                if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 100000:
+                    safe_scope[field] = value
+            if safe_scope:
+                item["scope"] = safe_scope
+
+        summary = entry.get("result_summary")
+        if isinstance(summary, dict):
+            safe_summary = {}
+            for field in (
+                "scan_status", "finding_count", "requests_made", "requests_blocked",
+                "duration", "module_execution_completeness", "overall_coverage_completeness",
+            ):
+                value = summary.get(field)
+                if field == "scan_status" and isinstance(value, str) and value in {"completed", "partial", "error", "aborted"}:
+                    safe_summary[field] = value
+                elif field in {"finding_count", "requests_made", "requests_blocked"} and isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 10000000:
+                    safe_summary[field] = value
+                elif field in {"duration", "module_execution_completeness", "overall_coverage_completeness"} and isinstance(value, str):
+                    safe_summary[field] = value[:80]
+            if safe_summary:
+                item["result_summary"] = safe_summary
+
+        if item:
+            safe_entries.append(item)
+
+    safe["routes"] = safe_entries
+    return safe
+
+
+def _safe_export_waf_assessment(value):
+    """Export passive edge evidence only; never export response bodies or request headers wholesale."""
+    if not isinstance(value, dict):
+        return None
+    safe = {}
+    string_fields = (
+        "status", "reason_code", "edge_provider", "waf_provider",
+        "confidence", "response_classification", "origin_visibility",
+        "interpretation",
+    )
+    for field in string_fields:
+        item = value.get(field)
+        if isinstance(item, str):
+            safe[field] = _safe_export_scalar(item, max_length=400)
+    for field in (
+        "http_status", "requests_used_for_fingerprint",
+    ):
+        item = value.get(field)
+        if isinstance(item, int) and not isinstance(item, bool) and 0 <= item <= 100000:
+            safe[field] = item
+    for field in (
+        "challenge_observed", "cloudflare_challenge_observed",
+        "edge_block_observed", "active_bypass_attempted", "attack_payloads_sent",
+    ):
+        item = value.get(field)
+        if isinstance(item, bool):
+            safe[field] = item
+    for field in ("edge_provider", "waf_provider"):
+        if safe.get(field) and safe[field] not in {
+            "Cloudflare", "Sucuri", "Imperva", "Reblaze", "AWS WAF",
+            "ModSecurity", "Akamai", "AWS CloudFront", "Unidentified protection layer",
+        }:
+            safe[field] = "Unidentified protection layer"
+    candidates = value.get("provider_candidates")
+    if isinstance(candidates, list):
+        allowed = {
+            "Cloudflare", "Sucuri", "Imperva", "Reblaze", "AWS WAF",
+            "ModSecurity", "Akamai", "AWS CloudFront",
+        }
+        safe["provider_candidates"] = [item for item in candidates[:8] if item in allowed]
+    signals = value.get("signals")
+    if isinstance(signals, list):
+        safe["signals"] = [
+            _safe_export_scalar(item, max_length=80)
+            for item in signals[:24] if isinstance(item, str)
+        ]
+    origin_hints = value.get("origin_hints")
+    if isinstance(origin_hints, dict):
+        safe["origin_hints"] = {
+            key: _safe_export_scalar(origin_hints.get(key), max_length=160)
+            for key in ("server", "x-powered-by", "x-aspnet-version", "x-generator", "via")
+            if isinstance(origin_hints.get(key), str)
+        }
+    return safe
+
+
 def _build_safe_export_bundle(scan, results, status, warning=None):
     results = results if isinstance(results, dict) else {}
     raw_findings = results.get("vulnerabilities")
@@ -2360,6 +2612,15 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
             if value is not None:
                 safe_stats[key] = value
     safe_stats["status"] = status
+    block_reasons = raw_stats.get("safe_policy_block_reasons", {})
+    if isinstance(block_reasons, dict):
+        safe_stats["safe_policy_block_reasons"] = {
+            key: max(0, min(int(value), 10000000))
+            for key, value in block_reasons.items()
+            if isinstance(key, str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.:-]{0,95}", key)
+            and isinstance(value, int) and not isinstance(value, bool)
+        }
     termination = raw_stats.get("termination", {})
     if isinstance(termination, dict):
         safe_termination = {}
@@ -2421,6 +2682,19 @@ def _build_safe_export_bundle(scan, results, status, warning=None):
             "note": "Sensitive request/response content, cookies, tokens, probe values, URL paths, and query strings are intentionally excluded.",
         },
     }
+    critical_batch = _safe_export_critical_route_batch(
+        results.get("critical_route_batch"),
+        results.get("critical_route_active_tests", []),
+    )
+    if critical_batch is not None:
+        bundle["critical_route_batch"] = critical_batch
+
+    result_context = results.get("context", {})
+    if isinstance(result_context, dict):
+        waf_summary = _safe_export_waf_assessment(result_context.get("waf_assessment"))
+        if waf_summary is not None:
+            bundle["waf_assessment"] = waf_summary
+
     if warning:
         bundle["report_warning"] = _safe_export_scalar(warning, max_length=1000)
     return bundle
