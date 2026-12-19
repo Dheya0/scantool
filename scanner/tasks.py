@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -270,6 +271,8 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
                 worker_error = str(stats.get("worker_error") or "")
                 entry["error_type"] = worker_error.split(":", 1)[0][:80] if worker_error else "WorkerError"
             parent.results = json.dumps(parent_results, ensure_ascii=False)
+            _refresh_critical_route_batch_summary(parent_results, entry.get("batch_id"))
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
             scanner.db.session.commit()
             return True
     except Exception:
@@ -283,6 +286,384 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
             child_scan_id,
         )
         return False
+
+
+def _refresh_critical_route_batch_summary(parent_results: dict, batch_id=None) -> dict:
+    """Recompute the visible batch status from durable per-route audit entries."""
+    batch = parent_results.get("critical_route_batch")
+    if not isinstance(batch, dict):
+        return {}
+    if batch_id and str(batch.get("batch_id") or "") != str(batch_id):
+        return batch
+
+    entries = parent_results.get("critical_route_active_tests", [])
+    if not isinstance(entries, list):
+        entries = []
+    batch_entries = [
+        item for item in entries
+        if isinstance(item, dict)
+        and str(item.get("batch_id") or "") == str(batch.get("batch_id") or "")
+    ]
+    statuses = [str(item.get("status") or "unknown").casefold() for item in batch_entries]
+    pending = sum(status in {"queued", "running", "started", "scanning"} for status in statuses)
+    completed = sum(status in {"completed", "partial"} for status in statuses)
+    failed = sum(status in {"error", "aborted", "queue_failed"} for status in statuses)
+    skipped = sum(status == "skipped" for status in statuses)
+    enqueued = sum(
+        status in {"queued", "running", "started", "scanning", "completed", "partial"}
+        for status in statuses
+    )
+    batch["counts"] = {
+        "routes_discovered": max(0, int(batch.get("routes_discovered") or 0)),
+        "routes_eligible": max(0, int(batch.get("routes_eligible") or 0)),
+        "routes_enqueued": enqueued,
+        "routes_completed": completed,
+        "routes_failed": failed,
+        "routes_skipped": skipped,
+        "routes_pending": pending,
+    }
+    if pending:
+        batch["status"] = "running"
+    elif failed:
+        batch["status"] = "partial" if completed or skipped else "failed"
+    elif completed and skipped:
+        batch["status"] = "partial"
+    elif completed:
+        batch["status"] = "completed"
+    elif skipped:
+        batch["status"] = "skipped"
+    elif batch.get("reason_code"):
+        batch["status"] = "skipped"
+    else:
+        batch["status"] = "no_eligible_routes"
+    batch["updated_at"] = datetime.now(timezone.utc).isoformat()
+    return batch
+
+
+def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) -> dict | None:
+    """Queue bounded child scans for eligible routes after a separately authorized scan.
+
+    The parent scan is never held open for operator input. Each child remains
+    restricted to one graph-inventoried route and uses the central network and
+    non-destructive request policies.
+    """
+    options = options if isinstance(options, dict) else {}
+    if options.get("critical_route_batch_authorized") is not True:
+        return None
+
+    import scanner
+    from . import db
+    from .models import Scan, SiteProfile
+    from .critical_route_testing import (
+        CriticalRouteTestError,
+        build_critical_route_batch_plan,
+    )
+    from .queueing import enqueue_scan, ScanQueueError
+    from .utils import validate_scan_options
+
+    with app.app_context():
+        parent = db.session.get(Scan, str(parent_scan_id))
+        if parent is None:
+            return None
+        try:
+            parent_results = json.loads(parent.results or "{}")
+        except (json.JSONDecodeError, TypeError):
+            parent_results = {}
+        if not isinstance(parent_results, dict):
+            parent_results = {}
+
+        existing = parent_results.get("critical_route_batch")
+        if (
+            isinstance(existing, dict)
+            and existing.get("batch_id")
+            and existing.get("status") not in {"awaiting_discovery", "not_authorized"}
+        ):
+            return existing
+
+        batch_id = str((existing or {}).get("batch_id") or uuid.uuid4())
+        now = datetime.now(timezone.utc).isoformat()
+        batch = {
+            "version": 1,
+            "batch_id": batch_id,
+            "requested": True,
+            "authorized": True,
+            "authorized_by_user_id": int(parent.user_id),
+            "authorized_at": str(
+                options.get("critical_route_batch_authorized_at") or now
+            )[:48],
+            "acknowledgement_version": str(
+                options.get("critical_route_batch_acknowledgement_version")
+                or "critical-route-batch-v1"
+            )[:48],
+            "execution_profile": "bounded_read_only_exact_route_tests",
+            "allowed_http_methods": ["GET", "HEAD", "OPTIONS"],
+            "max_routes": 5,
+            "max_network_operations_per_route": 100,
+            "status": "discovering",
+            "reason_code": "",
+            "routes_discovered": 0,
+            "routes_eligible": 0,
+            "created_at": now,
+            "updated_at": now,
+        }
+        parent_results["critical_route_batch"] = batch
+
+        if str(parent.status or "").casefold() not in {"completed", "partial"}:
+            batch.update({
+                "status": "skipped",
+                "reason_code": "parent_scan_not_terminal_success",
+                "reason": "The source scan did not reach a completed or partial terminal state.",
+            })
+            _refresh_critical_route_batch_summary(parent_results, batch_id)
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
+            db.session.commit()
+            return batch
+
+        profile = SiteProfile.query.filter_by(
+            owner_id=int(parent.user_id),
+            last_scan_id=str(parent.id),
+        ).first()
+        if profile is None:
+            batch.update({
+                "status": "skipped",
+                "reason_code": "current_scan_map_not_persisted",
+                "reason": "No application map persisted for this scan; automatic route tests were not started.",
+            })
+            _refresh_critical_route_batch_summary(parent_results, batch_id)
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
+            db.session.commit()
+            return batch
+
+        try:
+            graph = json.loads(profile.graph_json or "{}")
+        except (json.JSONDecodeError, TypeError):
+            graph = {}
+        if not isinstance(graph, dict):
+            graph = {}
+        graph_nodes = graph.get("nodes", [])
+        if not isinstance(graph_nodes, list):
+            graph_nodes = []
+        route_candidates = [
+            node for node in graph_nodes
+            if isinstance(node, dict)
+            and node.get("type") in {"route", "api_endpoint"}
+            and isinstance(node.get("attributes"), dict)
+            and node["attributes"].get("route_risk") in {"critical", "high"}
+        ]
+        batch["routes_discovered"] = len(route_candidates)
+
+        completeness = graph.get("completeness", {})
+        if not isinstance(completeness, dict) or completeness.get("complete") is not True:
+            batch.update({
+                "status": "skipped",
+                "reason_code": "application_graph_incomplete",
+                "reason": "The current scan produced a partial or unvalidated application map. Active route tests remain disabled.",
+            })
+            active_entries = parent_results.setdefault("critical_route_active_tests", [])
+            if not isinstance(active_entries, list):
+                active_entries = []
+                parent_results["critical_route_active_tests"] = active_entries
+            for node in route_candidates[:100]:
+                attributes = node.get("attributes", {})
+                active_entries.append({
+                    "batch_id": batch_id,
+                    "source_scan_id": str(parent.id),
+                    "route_asset_key": str(node.get("key") or "")[:180],
+                    "route_locator": str(node.get("locator") or "")[:2048],
+                    "route_risk": str(attributes.get("route_risk") or "")[:24],
+                    "status": "skipped",
+                    "reason_code": "application_graph_incomplete",
+                    "reason": "A complete validated map is required before active testing.",
+                })
+            _refresh_critical_route_batch_summary(parent_results, batch_id)
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
+            db.session.commit()
+            return batch
+
+        try:
+            plan = build_critical_route_batch_plan(
+                graph,
+                profile.canonical_origin,
+                max_routes=5,
+            )
+        except CriticalRouteTestError as exc:
+            batch.update({
+                "status": "skipped",
+                "reason_code": "route_plan_rejected",
+                "reason": str(exc)[:180],
+            })
+            _refresh_critical_route_batch_summary(parent_results, batch_id)
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
+            db.session.commit()
+            return batch
+
+        batch["routes_discovered"] = int(plan.get("routes_discovered") or 0)
+        batch["routes_eligible"] = int(plan.get("routes_eligible_before_limit") or 0)
+        batch["routes_selected"] = int(plan.get("routes_selected") or 0)
+        batch["reason_code"] = "no_eligible_routes" if not plan.get("eligible") else ""
+        batch["reason"] = (
+            "No inventoried critical/high route passed the read-only route policy."
+            if not plan.get("eligible") else ""
+        )
+        active_entries = parent_results.setdefault("critical_route_active_tests", [])
+        if not isinstance(active_entries, list):
+            active_entries = []
+            parent_results["critical_route_active_tests"] = active_entries
+
+        for skipped in plan.get("skipped", []):
+            active_entries.append({
+                "batch_id": batch_id,
+                "source_scan_id": str(parent.id),
+                "route_asset_key": str(skipped.get("route_key") or "")[:180],
+                "route_locator": str(skipped.get("route_locator") or "")[:2048],
+                "route_risk": str(skipped.get("route_risk") or "")[:24],
+                "status": "skipped",
+                "reason_code": str(skipped.get("reason_code") or "route_not_eligible")[:80],
+                "reason": str(skipped.get("reason") or "")[:180],
+            })
+
+        queued_children = []
+        for item in plan.get("eligible", []):
+            selected = item.get("selected", {})
+            route_key = str(item.get("route_key") or "")
+            target_url = str(selected.get("locator") or item.get("route_locator") or "")
+            try:
+                child_options = validate_scan_options({
+                    "target_url": target_url,
+                    "authorization": True,
+                    "thread_count": 5,
+                    "max_depth": 1,
+                    "timeout": 10,
+                    "max_network_operations": 100,
+                    "max_duration_seconds": 180,
+                    "max_cpu_seconds": 120,
+                    "max_memory_mb": 256,
+                    "scope_domains": str(selected.get("host") or ""),
+                    "scope_paths": [str(selected.get("request_path") or "/")],
+                    "site_intelligence_enabled": False,
+                    "modules": [
+                        "UniversalCrawlerModule",
+                        "UniversalApplicationSurfaceModule",
+                        "SQLInjectionModuleV5",
+                        "XSSModuleV5",
+                        "AdaptiveBehaviorModule",
+                        "SecurityHeadersModule",
+                        "InformationDisclosureModule",
+                    ],
+                })
+            except Exception as exc:
+                active_entries.append({
+                    "batch_id": batch_id,
+                    "source_scan_id": str(parent.id),
+                    "route_asset_key": route_key[:180],
+                    "route_locator": str(item.get("route_locator") or "")[:2048],
+                    "route_risk": str(item.get("route_risk") or "")[:24],
+                    "status": "skipped",
+                    "reason_code": "child_scan_options_rejected",
+                    "reason": f"Child scan options were rejected ({type(exc).__name__}).",
+                })
+                continue
+
+            child_scan_id = str(uuid.uuid4())
+            child_options.update({
+                "assessment_mode": "adaptive",
+                "scope_paths": [str(selected.get("request_path") or "/")],
+                "scope_hosts_exact": True,
+                "async_crawl": False,
+                "dynamic_analysis": "off",
+                "site_intelligence_enabled": False,
+                "adaptive_discovery": True,
+                "critical_route_test": True,
+                "require_explicit_read_only_post": True,
+                "critical_route_parent_scan_id": str(parent.id),
+                "critical_route_asset_key": route_key,
+                "critical_route_batch_id": batch_id,
+                "critical_route_inputs": selected.get("observed_forms", []),
+            })
+            child_scan = Scan(
+                id=child_scan_id,
+                target_url=target_url,
+                user_id=parent.user_id,
+                status="queued",
+                results=json.dumps({
+                    "scan_id": child_scan_id,
+                    "target": target_url,
+                    "critical_route_test": {
+                        "parent_scan_id": str(parent.id),
+                        "route_asset_key": route_key,
+                        "batch_id": batch_id,
+                    },
+                }, ensure_ascii=False),
+            )
+            audit_entry = {
+                "scan_id": child_scan_id,
+                "batch_id": batch_id,
+                "source_scan_id": str(parent.id),
+                "route_asset_key": route_key,
+                "route_locator": str(item.get("route_locator") or "")[:2048],
+                "route_risk": str(item.get("route_risk") or "")[:24],
+                "route_risk_categories": list(item.get("route_risk_categories") or [])[:12],
+                "authorized_by_user_id": int(parent.user_id),
+                "authorized_at": batch["authorized_at"],
+                "authorization_basis": "user_explicit_critical_route_batch_opt_in",
+                "acknowledgement_version": batch["acknowledgement_version"],
+                "execution_profile": "bounded_read_only_exact_route_tests",
+                "scope": {
+                    "host": str(selected.get("host") or "")[:255],
+                    "exact_path": str(selected.get("request_path") or "/")[:2048],
+                    "allowed_methods": ["GET", "HEAD", "OPTIONS"],
+                    "max_network_operations": 100,
+                    "max_duration_seconds": 180,
+                },
+                "status": "queued",
+            }
+            active_entries.append(audit_entry)
+            db.session.add(child_scan)
+            queued_children.append((child_scan, audit_entry, child_options))
+
+        batch["status"] = "queued" if queued_children else "skipped"
+        if not queued_children and not batch.get("reason_code"):
+            batch["reason_code"] = "no_eligible_routes"
+            batch["reason"] = "No inventoried route passed the safe batch-test policy."
+        batch["updated_at"] = datetime.now(timezone.utc).isoformat()
+        parent.results = json.dumps(parent_results, ensure_ascii=False)
+        db.session.commit()
+
+        for child_scan, audit_entry, child_options in queued_children:
+            try:
+                enqueue_scan(
+                    child_scan.id,
+                    child_scan.target_url,
+                    str(parent.user_id),
+                    child_options,
+                )
+            except Exception as exc:
+                child_scan.status = "error"
+                audit_entry["status"] = "queue_failed"
+                audit_entry["reason_code"] = "child_queue_failed"
+                audit_entry["error_type"] = type(exc).__name__[:80]
+                logger.exception(
+                    "Unable to queue authorized critical-route child scan %s",
+                    child_scan.id,
+                )
+                db.session.commit()
+            else:
+                audit_entry["status"] = "queued"
+                db.session.commit()
+
+        _refresh_critical_route_batch_summary(parent_results, batch_id)
+        parent.results = json.dumps(parent_results, ensure_ascii=False)
+        db.session.commit()
+        logger.info(
+            "Critical-route batch summary %s",
+            json.dumps({
+                "parent_scan_id": str(parent.id),
+                "batch_id": batch_id,
+                "status": batch.get("status"),
+                "counts": batch.get("counts", {}),
+            }, ensure_ascii=False, sort_keys=True),
+        )
+        return batch
 
 
 def _set_scan_error(app, scan_id: str, message: str):
@@ -457,6 +838,28 @@ def run_scan_job(scan_id: str):
         from .resource_monitor import ScanResourceMonitor
 
         scanner_instance = EthicalSecurityScannerV7(app, target_url, scan_id, options)
+        batch_authorized = options.get("critical_route_batch_authorized") is True
+        scanner_instance.results["critical_route_batch"] = {
+            "version": 1,
+            "requested": batch_authorized,
+            "authorized": batch_authorized,
+            "authorized_at": (
+                str(options.get("critical_route_batch_authorized_at") or "")[:48]
+                if batch_authorized else None
+            ),
+            "acknowledgement_version": (
+                str(options.get("critical_route_batch_acknowledgement_version") or "critical-route-batch-v1")[:48]
+                if batch_authorized else None
+            ),
+            "status": "awaiting_discovery" if batch_authorized else "not_authorized",
+            "reason_code": "" if batch_authorized else "explicit_opt_in_not_selected",
+            "reason": (
+                "" if batch_authorized
+                else "The separate critical-route active-test consent was not selected for this scan."
+            ),
+            "allowed_http_methods": ["GET", "HEAD", "OPTIONS"],
+            "max_routes": 5,
+        }
         resource_monitor = ScanResourceMonitor.from_options(scanner_instance, options)
         scanner_instance._resource_monitor = resource_monitor
         resource_monitor.start()
@@ -523,6 +926,13 @@ def run_scan_job(scan_id: str):
                     },
                 }, ensure_ascii=False, sort_keys=True),
             )
+
+        if options.get("critical_route_batch_authorized") is True:
+            try:
+                _queue_critical_route_batch(app, scan_id, options)
+            except Exception:
+                # A child-route scheduling issue must never invalidate the parent report.
+                logger.exception("Authorized critical-route batch scheduling failed for scan %s", scan_id)
 
         _update_critical_route_audit(app, scan_id, options, final_status)
 
