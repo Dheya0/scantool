@@ -211,7 +211,11 @@ def _update_critical_route_audit(app, child_scan_id: str, options: dict | None, 
             route_asset_key = route_asset_key or str(consent_metadata.get("route_asset_key") or "")
             if not parent_scan_id or not route_asset_key:
                 return False
-            parent = scanner.db.session.get(Scan, parent_scan_id)
+            parent = scanner.db.session.execute(
+                scanner.db.select(Scan)
+                .where(Scan.id == parent_scan_id)
+                .with_for_update()
+            ).scalar_one_or_none()
             if parent is None or int(child.user_id) != int(parent.user_id):
                 return False
 
@@ -638,22 +642,58 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                     child_options,
                 )
             except Exception as exc:
-                child_scan.status = "error"
-                audit_entry["status"] = "queue_failed"
-                audit_entry["reason_code"] = "child_queue_failed"
-                audit_entry["error_type"] = type(exc).__name__[:80]
                 logger.exception(
                     "Unable to queue authorized critical-route child scan %s",
                     child_scan.id,
                 )
-                db.session.commit()
-            else:
-                audit_entry["status"] = "queued"
-                db.session.commit()
+                db.session.rollback()
+                child_scan.status = "error"
+                parent = db.session.execute(
+                    db.select(Scan)
+                    .where(Scan.id == str(parent_scan_id))
+                    .with_for_update()
+                ).scalar_one_or_none()
+                if parent is not None:
+                    try:
+                        latest_results = json.loads(parent.results or "{}")
+                    except (json.JSONDecodeError, TypeError):
+                        latest_results = {}
+                    if not isinstance(latest_results, dict):
+                        latest_results = {}
+                    latest_entries = latest_results.get("critical_route_active_tests", [])
+                    for latest_entry in latest_entries if isinstance(latest_entries, list) else []:
+                        if (
+                            isinstance(latest_entry, dict)
+                            and str(latest_entry.get("scan_id") or "") == str(child_scan.id)
+                        ):
+                            latest_entry["status"] = "queue_failed"
+                            latest_entry["reason_code"] = "child_queue_failed"
+                            latest_entry["error_type"] = type(exc).__name__[:80]
+                            break
+                    _refresh_critical_route_batch_summary(latest_results, batch_id)
+                    parent.results = json.dumps(latest_results, ensure_ascii=False)
+                    db.session.commit()
 
-        _refresh_critical_route_batch_summary(parent_results, batch_id)
-        parent.results = json.dumps(parent_results, ensure_ascii=False)
-        db.session.commit()
+        # Read the latest parent JSON under a row lock: a child worker may have
+        # already completed while the remaining children were being enqueued.
+        parent = db.session.execute(
+            db.select(Scan)
+            .where(Scan.id == str(parent_scan_id))
+            .with_for_update()
+        ).scalar_one_or_none()
+        if parent is not None:
+            try:
+                latest_results = json.loads(parent.results or "{}")
+            except (json.JSONDecodeError, TypeError):
+                latest_results = {}
+            if not isinstance(latest_results, dict):
+                latest_results = {}
+            _refresh_critical_route_batch_summary(latest_results, batch_id)
+            parent.results = json.dumps(latest_results, ensure_ascii=False)
+            db.session.commit()
+            parent_results = latest_results
+            batch = parent_results.get("critical_route_batch", batch)
+
         logger.info(
             "Critical-route batch summary %s",
             json.dumps({
