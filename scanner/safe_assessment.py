@@ -400,12 +400,15 @@ def is_critical_route_discovery_allowed(
         return False
     sensitive_query_tokens = {
         "password", "passwd", "secret", "token", "session", "cookie",
-        "authorization", "credential", "api_key", "apikey", "private_key",
-        "signature", "csrf", "xsrf", "otp", "totp", "access_key",
+        "authorization", "credential", "signature", "csrf", "xsrf",
+        "otp", "totp",
     }
     for name, _value in query_pairs:
         tokens = set(_policy_tokens(name))
-        if tokens.intersection(sensitive_query_tokens):
+        compact_name = "".join(tokens)
+        if tokens.intersection(sensitive_query_tokens) or compact_name in {
+            "apikey", "privatekey", "accesskey", "sessionid",
+        }:
             return False
     return True
 
