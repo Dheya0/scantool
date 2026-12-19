@@ -235,21 +235,25 @@ def build_critical_route_batch_plan(
             "operations": [], "forms": [],
         }
         eligible_methods = methods.intersection(_BATCH_SAFE_ROUTE_METHODS)
+        method_exclusion_recorded = False
         if "POST" in eligible_methods and not post_contract["allowed"]:
             eligible_methods.discard("POST")
+            all_post_metadata_read_only = bool(post_contract.get("present")) and all(
+                item.get("read_only")
+                for item in post_contract.get("operations", []) + post_contract.get("forms", [])
+            )
             post_reason = (
                 "Read-only POST contract has no observed non-sensitive input fields."
-                if post_contract.get("present") and all(item.get("read_only") for item in post_contract.get("operations", []) + post_contract.get("forms", []))
+                if all_post_metadata_read_only
                 else "POST was discovered, but its API operation or form is not explicitly declared read-only."
             )
             skip(
                 node,
-                "post_missing_read_only_contract" if not post_contract.get("present") or not all(
-                    item.get("read_only") for item in post_contract.get("operations", []) + post_contract.get("forms", [])
-                ) else "post_no_testable_inputs",
+                "post_no_testable_inputs" if all_post_metadata_read_only else "post_missing_read_only_contract",
                 post_reason,
                 method="POST",
             )
+            method_exclusion_recorded = True
         unsupported_methods = methods - _BATCH_SAFE_ROUTE_METHODS
         for unsupported_method in sorted(unsupported_methods):
             skip(
@@ -258,12 +262,14 @@ def build_critical_route_batch_plan(
                 "Automatic batch testing does not send state-changing or unsupported HTTP methods.",
                 method=unsupported_method,
             )
+            method_exclusion_recorded = True
         if not eligible_methods:
-            skip(
-                node,
-                "no_safe_http_method",
-                "No GET/HEAD/OPTIONS or contract-verified read-only POST method is eligible for this route.",
-            )
+            if not method_exclusion_recorded:
+                skip(
+                    node,
+                    "no_safe_http_method",
+                    "No GET/HEAD/OPTIONS or contract-verified read-only POST method is eligible for this route.",
+                )
             continue
 
         try:
