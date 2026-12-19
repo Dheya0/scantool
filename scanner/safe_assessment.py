@@ -361,14 +361,6 @@ def is_critical_route_test_authorized(url: str, options: dict | None = None) -> 
 
 
 
-def is_critical_route_batch_method_allowed(method: str, options: dict | None = None) -> bool:
-    """Batch-authorized route scans are strictly GET/HEAD/OPTIONS only."""
-    options = options if isinstance(options, dict) else {}
-    if not options.get("critical_route_batch_id"):
-        return True
-    return str(method or "GET").strip().upper() in {"GET", "HEAD", "OPTIONS"}
-
-
 def is_critical_route_active_test_allowed(url: str, options: dict | None = None) -> bool:
     """Non-critical routes remain governed by the ordinary safe-assessment policy."""
     return not is_critical_route(url) or is_critical_route_test_authorized(url, options)
