@@ -131,3 +131,5 @@ def test_edge_provider_and_waf_provider_are_distinguished_when_both_are_observed
     assert summary["edge_provider"] == "Cloudflare"
     assert summary["waf_provider"] == "AWS WAF"
     assert summary["response_classification"] == "edge_or_waf_block"
+    assert summary["edge_block_observed"] is True
+    assert summary["challenge_observed"] is False
