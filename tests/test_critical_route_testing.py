@@ -349,6 +349,22 @@ def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
             },
         },
         {
+            "type": "form",
+            "key": "search-users-form",
+            "locator": "https://app.example.test/api/users|POST|searchUsersForm",
+            "attributes": {
+                "method": "POST",
+                "operation_id": "searchUsers",
+                "operation_type": "query",
+                "read_only": True,
+                "content_type": "json",
+                "body_content_type": "application/json",
+                "fields": [
+                    {"name": "search", "type": "string", "location": "body"},
+                ],
+            },
+        },
+        {
             "type": "api_endpoint",
             "key": "post-unproven-api-route",
             "locator": "https://app.example.test/api/admin",
@@ -378,6 +394,12 @@ def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
     post_route = next(item for item in plan["eligible"] if item["route_key"] == "post-readonly-api-route")
     assert post_route["selected"]["post_contract"]["eligible"] is True
     assert post_route["selected"]["allowed_methods"] == ["POST"]
+    post_forms = post_route["selected"]["observed_forms"]
+    assert len(post_forms) == 1
+    assert post_forms[0]["method"] == "post"
+    assert post_forms[0]["read_only"] is True
+    assert post_forms[0]["inputs"][0]["name"] == "search"
+    assert post_forms[0]["body_template"] == {"search": "ESSCAN_TEST"}
 
 
 def test_batch_plan_enforces_route_limit_and_records_overflow():
