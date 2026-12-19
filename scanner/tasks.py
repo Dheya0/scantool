@@ -327,7 +327,8 @@ def _refresh_critical_route_batch_summary(parent_results: dict, batch_id=None) -
         "routes_pending": pending,
     }
     if pending:
-        batch["status"] = "running"
+        active = any(status in {"running", "started", "scanning"} for status in statuses)
+        batch["status"] = "running" if active else "queued"
     elif failed:
         batch["status"] = "partial" if completed or skipped else "failed"
     elif completed and skipped:
