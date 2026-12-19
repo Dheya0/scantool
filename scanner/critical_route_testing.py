@@ -218,6 +218,10 @@ def build_critical_route_batch_plan(
             and isinstance(item.get("attributes"), dict)
         }
         methods.update(method for method in related_operation_methods if method)
+        if node.get("type") == "route" and not methods:
+            # Discovered page routes originate from normal GET crawling unless
+            # an explicit method inventory says otherwise.
+            methods = {"GET"}
         if node.get("type") == "api_endpoint" and not methods:
             skip(node, "http_method_not_observed", "The API route has no observed HTTP method; automatic testing requires method evidence.")
             continue
