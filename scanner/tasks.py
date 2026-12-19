@@ -357,7 +357,8 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
 
     import scanner
     from . import db
-    from .models import Scan, SiteProfile
+    from .models import Scan
+    from .site_intelligence import build_application_graph
     from .critical_route_testing import (
         CriticalRouteTestError,
         build_critical_route_batch_plan,
@@ -426,27 +427,45 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
             db.session.commit()
             return batch
 
-        profile = SiteProfile.query.filter_by(
-            owner_id=int(parent.user_id),
-            last_scan_id=str(parent.id),
-        ).first()
-        if profile is None:
+        # Build the route-test graph from THIS scan's own persisted discovery
+        # context. Do not require SiteProfile.last_scan_id == parent.id: partial
+        # scans intentionally preserve the previous trusted profile and therefore
+        # may not advance that pointer. A complete structural graph is sufficient
+        # for bounded route checks even when unrelated scanner modules ended partial.
+        try:
+            graph = build_application_graph(
+                parent.target_url,
+                options,
+                parent_results,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Unable to build current-scan route-test graph for %s",
+                parent_scan_id,
+            )
             batch.update({
                 "status": "skipped",
-                "reason_code": "current_scan_map_not_persisted",
-                "reason": "No application map persisted for this scan; automatic route tests were not started.",
+                "reason_code": "current_scan_graph_build_failed",
+                "reason": f"Current scan discovery data could not be mapped ({type(exc).__name__}).",
             })
             _refresh_critical_route_batch_summary(parent_results, batch_id)
             parent.results = json.dumps(parent_results, ensure_ascii=False)
             db.session.commit()
             return batch
 
-        try:
-            graph = json.loads(profile.graph_json or "{}")
-        except (json.JSONDecodeError, TypeError):
-            graph = {}
         if not isinstance(graph, dict):
             graph = {}
+        canonical_origin = str(graph.get("origin") or "").strip()
+        if not canonical_origin:
+            batch.update({
+                "status": "skipped",
+                "reason_code": "current_scan_graph_origin_missing",
+                "reason": "The current scan graph did not contain a validated HTTP origin.",
+            })
+            _refresh_critical_route_batch_summary(parent_results, batch_id)
+            parent.results = json.dumps(parent_results, ensure_ascii=False)
+            db.session.commit()
+            return batch
         graph_nodes = graph.get("nodes", [])
         if not isinstance(graph_nodes, list):
             graph_nodes = []
@@ -490,7 +509,7 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
         try:
             plan = build_critical_route_batch_plan(
                 graph,
-                profile.canonical_origin,
+                canonical_origin,
                 max_routes=5,
             )
         except CriticalRouteTestError as exc:
