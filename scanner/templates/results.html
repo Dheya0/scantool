@@ -535,7 +535,7 @@
         </div>
         {% endif %}
         <p class="small text-muted mt-3 mb-0">
-          {{ 'سياسة الاختبار: GET / HEAD / OPTIONS فقط للمسار الدقيق؛ لا تُرسل عمليات تغيير الحالة، وتبقى سياسة نطاق الشبكة والحماية المركزية فعالة.' if is_rtl else 'Policy: exact-path GET / HEAD / OPTIONS only; state-changing actions remain blocked, and central network-scope and safe-request controls remain active.' }}
+          {{ 'سياسة الاختبار: GET / HEAD / OPTIONS، وPOST عند وجود دليل صريح من عقد API أو النموذج على أن العملية للقراءة فقط. كل اختبار مقيد بالمضيف والمسار الدقيق، وتبقى عمليات تغيير الحالة والحقول الحساسة محجوبة.' if is_rtl else 'Policy: GET / HEAD / OPTIONS, plus POST where explicit API-contract or form evidence marks the operation read-only. Every test remains restricted to the exact host/path; state-changing actions and sensitive fields stay blocked.' }}
         </p>
       </div>
     </section>
