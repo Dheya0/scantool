@@ -296,3 +296,87 @@ def test_critical_route_rejects_control_characters_before_queueing():
             "critical-route-key",
             "https://app.example.test/admin/users\n?search=ESSCAN_TEST",
         )
+
+
+
+def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
+    from scanner.critical_route_testing import build_critical_route_batch_plan
+
+    graph = graph_fixture()
+    graph["nodes"].extend([
+        {
+            "type": "route",
+            "key": "safe-high-route",
+            "locator": "https://app.example.test/reports",
+            "attributes": {
+                "route_risk": "high",
+                "route_risk_categories": ["sensitive_data"],
+                "observed_method": "GET",
+            },
+        },
+        {
+            "type": "api_endpoint",
+            "key": "mutating-api-route",
+            "locator": "https://app.example.test/admin/users/delete",
+            "attributes": {
+                "route_risk": "critical",
+                "route_risk_categories": ["identity_and_access", "state_changing_action"],
+                "method": "DELETE",
+            },
+        },
+        {
+            "type": "api_endpoint",
+            "key": "post-only-api-route",
+            "locator": "https://app.example.test/api/users",
+            "attributes": {
+                "route_risk": "critical",
+                "route_risk_categories": ["sensitive_data"],
+                "method": "POST",
+            },
+        },
+    ])
+
+    plan = build_critical_route_batch_plan(graph, "https://app.example.test/", max_routes=5)
+
+    assert plan["routes_discovered"] == 4
+    assert {item["route_key"] for item in plan["eligible"]} == {
+        "critical-route-key", "safe-high-route"
+    }
+    assert {item["reason_code"] for item in plan["skipped"]} >= {
+        "state_changing_route", "http_method_not_safe_for_batch"
+    }
+
+
+def test_batch_plan_enforces_route_limit_and_records_overflow():
+    from scanner.critical_route_testing import build_critical_route_batch_plan
+
+    graph = graph_fixture()
+    graph["nodes"].extend([
+        {
+            "type": "route",
+            "key": f"route-{index}",
+            "locator": f"https://app.example.test/reports/{index}",
+            "attributes": {
+                "route_risk": "high",
+                "route_risk_categories": ["sensitive_data"],
+                "observed_method": "GET",
+            },
+        }
+        for index in range(3)
+    ])
+
+    plan = build_critical_route_batch_plan(graph, "https://app.example.test/", max_routes=2)
+
+    assert plan["routes_selected"] == 2
+    assert plan["routes_eligible_before_limit"] == 4
+    assert sum(item["reason_code"] == "batch_route_limit_reached" for item in plan["skipped"]) == 2
+
+
+def test_batch_plan_refuses_incomplete_graph():
+    from scanner.critical_route_testing import build_critical_route_batch_plan
+
+    graph = graph_fixture()
+    graph["completeness"]["complete"] = False
+
+    with pytest.raises(CriticalRouteTestError, match="complete, validated"):
+        build_critical_route_batch_plan(graph, "https://app.example.test/")
