@@ -94,16 +94,34 @@ def _post_method_contract(graph: dict, node: dict) -> dict:
             continue
         attributes = form_node.get("attributes", {})
         if isinstance(attributes, dict) and str(attributes.get("method") or "GET").upper() == "POST":
-            forms.append({
-                "read_only": _is_explicit_read_only_operation(attributes),
-                "operation_id": str(attributes.get("operation_id") or "")[:120],
-                "source": str(attributes.get("source") or "")[:32],
-            })
+            fields = attributes.get("fields", [])
+        fields = fields if isinstance(fields, list) else []
+        has_testable_input = any(
+            isinstance(field, dict)
+            and str(field.get("name") or "").strip()
+            and not _SENSITIVE_FIELD_NAME.search(str(field.get("name") or ""))
+            and str(field.get("location") or "body").casefold() in {"query", "body"}
+            for field in fields
+        )
+        forms.append({
+            "read_only": _is_explicit_read_only_operation(attributes),
+            "has_testable_input": has_testable_input,
+            "operation_id": str(attributes.get("operation_id") or "")[:120],
+            "source": str(attributes.get("source") or "")[:32],
+        })
 
     evidence = operations + forms
+    testable_read_only_form = any(
+        item["read_only"] and item.get("has_testable_input") for item in forms
+    )
     return {
         "present": bool(evidence),
-        "allowed": bool(evidence) and all(item["read_only"] for item in evidence),
+        "has_testable_form": testable_read_only_form,
+        "allowed": (
+            bool(evidence)
+            and all(item["read_only"] for item in evidence)
+            and testable_read_only_form
+        ),
         "operations": operations,
         "forms": forms,
     }
@@ -149,15 +167,18 @@ def build_critical_route_batch_plan(
     skipped = []
     seen_locators = set()
 
-    def skip(node, reason_code, reason):
-        skipped.append({
+    def skip(node, reason_code, reason, method=None):
+        record = {
             "route_key": str(node.get("key") or "")[:180],
             "route_locator": str(node.get("locator") or "")[:2048],
             "route_risk": str((node.get("attributes") or {}).get("route_risk") or "")[:24],
             "status": "skipped",
             "reason_code": reason_code,
             "reason": reason[:180],
-        })
+        }
+        if method:
+            record["method"] = str(method).upper()[:12]
+        skipped.append(record)
 
     for node in candidates:
         attributes = node.get("attributes", {})
@@ -185,26 +206,55 @@ def build_critical_route_batch_plan(
         else:
             methods = set()
 
+        related_operation_methods = {
+            str(item.get("attributes", {}).get("method") or "").strip().upper()
+            for edge in graph.get("edges", []) if isinstance(graph.get("edges"), list)
+            if isinstance(edge, dict)
+            and edge.get("type") == "supports_operation"
+            and str(edge.get("source_key") or "") == route_key
+            for item in graph.get("nodes", []) if isinstance(item, dict)
+            and item.get("type") == "api_operation"
+            and str(item.get("key") or "") == str(edge.get("target_key") or "")
+            and isinstance(item.get("attributes"), dict)
+        }
+        methods.update(method for method in related_operation_methods if method)
         if node.get("type") == "api_endpoint" and not methods:
             skip(node, "http_method_not_observed", "The API route has no observed HTTP method; automatic testing requires method evidence.")
             continue
+
         post_contract = _post_method_contract(graph, node) if "POST" in methods else {
-            "present": False, "allowed": False, "operations": [], "forms": [],
+            "present": False, "allowed": False, "has_testable_form": False,
+            "operations": [], "forms": [],
         }
+        eligible_methods = methods.intersection(_BATCH_SAFE_ROUTE_METHODS)
+        if "POST" in eligible_methods and not post_contract["allowed"]:
+            eligible_methods.discard("POST")
+            post_reason = (
+                "Read-only POST contract has no observed non-sensitive input fields."
+                if post_contract.get("present") and all(item.get("read_only") for item in post_contract.get("operations", []) + post_contract.get("forms", []))
+                else "POST was discovered, but its API operation or form is not explicitly declared read-only."
+            )
+            skip(
+                node,
+                "post_missing_read_only_contract" if not post_contract.get("present") or not all(
+                    item.get("read_only") for item in post_contract.get("operations", []) + post_contract.get("forms", [])
+                ) else "post_no_testable_inputs",
+                post_reason,
+                method="POST",
+            )
         unsupported_methods = methods - _BATCH_SAFE_ROUTE_METHODS
-        if unsupported_methods:
+        for unsupported_method in sorted(unsupported_methods):
             skip(
                 node,
                 "http_method_not_safe_for_batch",
-                "Automatic testing excludes unsupported or state-changing HTTP methods: "
-                + ", ".join(sorted(unsupported_methods)),
+                "Automatic batch testing does not send state-changing or unsupported HTTP methods.",
+                method=unsupported_method,
             )
-            continue
-        if "POST" in methods and not post_contract["allowed"]:
+        if not eligible_methods:
             skip(
                 node,
-                "post_missing_read_only_contract",
-                "POST was discovered, but its API operation or form is not explicitly declared read-only.",
+                "no_safe_http_method",
+                "No GET/HEAD/OPTIONS or contract-verified read-only POST method is eligible for this route.",
             )
             continue
 
@@ -236,7 +286,7 @@ def build_critical_route_batch_plan(
                 if item.get("read_only")
             ],
         }
-        selected["allowed_methods"] = sorted(methods if methods else {"GET"})
+        selected["allowed_methods"] = sorted(eligible_methods if methods else {"GET"})
         if selected_locator in seen_locators:
             skip(node, "duplicate_route_inventory_entry", "An equivalent inventoried route was already included.")
             continue
