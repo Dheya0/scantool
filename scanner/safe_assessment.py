@@ -404,8 +404,9 @@ def is_critical_route_discovery_allowed(
         "otp", "totp",
     }
     for name, _value in query_pairs:
-        tokens = set(_policy_tokens(name))
-        compact_name = "".join(tokens)
+        token_list = _policy_tokens(name)
+        tokens = set(token_list)
+        compact_name = "".join(token_list)
         if tokens.intersection(sensitive_query_tokens) or compact_name in {
             "apikey", "privatekey", "accesskey", "sessionid",
         }:
