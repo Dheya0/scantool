@@ -541,6 +541,75 @@
     </section>
     {% endif %}
 
+    {% set report_context = results.get('context', {}) %}
+    {% set waf_raw = report_context.get('waf_assessment', {}) if report_context is mapping else {} %}
+    {% set waf = waf_raw if waf_raw is mapping else {} %}
+    {% if waf %}
+    <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="waf-assessment-heading">
+      <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <strong id="waf-assessment-heading"><i class="bi bi-shield-check me-2 text-primary"></i>{{ 'تحليل طبقة الحماية وCDN' if is_rtl else 'WAF and CDN observation' }}</strong>
+        <span class="badge bg-secondary">{{ waf.get('confidence', '—') }}</span>
+      </div>
+      <div class="card-body">
+        <div class="report-coverage-grid mb-3">
+          <div class="report-coverage-item"><small>{{ 'مزود الحافة' if is_rtl else 'Edge provider' }}</small><strong>{{ waf.get('edge_provider') or '—' }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'جدار الحماية' if is_rtl else 'WAF provider' }}</small><strong>{{ waf.get('waf_provider') or '—' }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'حالة HTTP' if is_rtl else 'HTTP status' }}</small><strong>{{ waf.get('http_status', '—') }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'ظهور معلومات الأصل' if is_rtl else 'Origin visibility' }}</small><strong>{{ waf.get('origin_visibility', '—') }}</strong></div>
+        </div>
+        <p class="small text-secondary mb-2">{{ waf.get('interpretation', '')|e }}</p>
+        {% if waf.get('signals') %}
+          <div class="small mb-2"><strong>{{ 'الإشارات المرصودة:' if is_rtl else 'Observed signals:' }}</strong> {{ waf.get('signals')|join(' · ')|e }}</div>
+        {% endif %}
+        {% if waf.get('origin_hints') %}
+          <details class="report-coverage-details">
+            <summary>{{ 'تلميحات تقنية ظاهرة في الاستجابة العامة' if is_rtl else 'Technology hints exposed by the public response' }}</summary>
+            <div class="report-coverage-detail-body">
+              {% for key, value in waf.get('origin_hints', {}).items() %}
+                <p><code>{{ key|e }}</code>: {{ value|e }}</p>
+              {% endfor %}
+            </div>
+          </details>
+        {% endif %}
+        <p class="small text-muted mt-3 mb-0">
+          {{ 'هذا تحليل سلبي للاستجابة العامة فقط. لا يحاول تجاوز تحديات Cloudflare أو إخفاء هوية الفاحص، ولا يدّعي معرفة خادم الأصل عندما تخفيه طبقة الحافة.' if is_rtl else 'This is passive analysis of the public response only. It does not bypass Cloudflare challenges or conceal scanner identity, and it does not claim to identify an origin server hidden by the edge.' }}
+        </p>
+      </div>
+    </section>
+    {% endif %}
+
+    {% set report_stats = results.get('scan_stats', {}) %}
+    {% set block_reasons = report_stats.get('safe_policy_block_reasons', {}) %}
+    {% if report_stats.get('requests_blocked', 0) or block_reasons %}
+    <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="request-policy-heading">
+      <div class="card-header d-flex align-items-center justify-content-between gap-2">
+        <strong id="request-policy-heading"><i class="bi bi-shield-exclamation me-2 text-warning"></i>{{ 'سجل قرارات سياسة الطلبات' if is_rtl else 'Request policy audit' }}</strong>
+        <span class="badge bg-secondary">{{ 'محجوب' if is_rtl else 'Blocked' }}: {{ report_stats.get('requests_blocked', 0) }}</span>
+      </div>
+      <div class="card-body">
+        <div class="report-coverage-grid mb-3">
+          <div class="report-coverage-item"><small>{{ 'المسارات الحساسة' if is_rtl else 'Critical-route gate' }}</small><strong>{{ report_stats.get('critical_route_policy_blocks', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'المسارات المغيّرة للحالة' if is_rtl else 'State-changing routes' }}</small><strong>{{ report_stats.get('stateful_route_policy_blocks', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'مدخلات التغيير' if is_rtl else 'Mutation-bearing inputs' }}</small><strong>{{ report_stats.get('stateful_operation_parameter_blocks', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'سياسة الفحص الآمن' if is_rtl else 'Safe assessment' }}</small><strong>{{ report_stats.get('safe_policy_blocks', 0) }}</strong></div>
+        </div>
+        {% if block_reasons %}
+          <div class="table-responsive">
+            <table class="table table-sm engine-state-table align-middle mb-0">
+              <thead><tr><th>{{ 'سبب الحجب' if is_rtl else 'Block reason' }}</th><th>{{ 'العدد' if is_rtl else 'Count' }}</th></tr></thead>
+              <tbody>
+                {% for reason, count in block_reasons.items() %}
+                <tr><td><code>{{ reason|e }}</code></td><td>{{ count }}</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
+        <p class="small text-muted mt-3 mb-0">{{ 'حجب سياسة الفاحص يختلف عن استجابة 403/429 من الموقع؛ الأخيرة تظهر في تحليل WAF/Cloudflare عند توفر دليل.' if is_rtl else 'A scanner-policy block is different from an HTTP 403/429 returned by the target; target-side blocks are recorded in the WAF/Cloudflare assessment when evidence is available.' }}</p>
+      </div>
+    </section>
+    {% endif %}
+
     <section class="remediation-guidance mb-5">
       <h4><i class="bi bi-tools me-2"></i>{{ t('res.remediation_title') }}</h4>
       <ol class="small mb-0 ps-3">
