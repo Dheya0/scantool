@@ -37,6 +37,7 @@ from .scoped_browser_proxy import ScopedBrowserProxy
 from .safe_assessment import (
     check_safe_request,
     is_critical_route_active_test_allowed,
+    is_critical_route_batch_method_allowed,
     has_stateful_operation_parameters,
     has_method_override_headers,
     is_stateful_request_target,
@@ -2067,6 +2068,26 @@ class EthicalSecurityScannerV7:
                     self.logger.debug("Unable to publish critical-route block counter.", exc_info=True)
             self.logger.warning(
                 "Blocked %s request to a critical route without exact-path consent.",
+                str(method).upper(),
+            )
+            return False
+
+        # Batch-authorized route checks are stricter than the legacy manual
+        # route workflow: the central request gate rejects every non-read method.
+        if not is_critical_route_batch_method_allowed(method, self.options):
+            reason = "critical_route_batch_read_only_method_only"
+            with self.vulnerability_lock:
+                stats = self.results.setdefault("scan_stats", {})
+                stats["requests_blocked"] = stats.get("requests_blocked", 0) + 1
+                reasons = stats.setdefault("safe_policy_block_reasons", {})
+                reasons[reason] = reasons.get(reason, 0) + 1
+            if redis_client:
+                try:
+                    redis_client.hincrby(f"scan:{self.scan_id}", "requests_blocked", 1)
+                except Exception:
+                    self.logger.debug("Unable to publish critical-route batch block counter.", exc_info=True)
+            self.logger.warning(
+                "Blocked %s request in read-only critical-route batch mode.",
                 str(method).upper(),
             )
             return False
