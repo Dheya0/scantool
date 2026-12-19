@@ -600,6 +600,7 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                     )
                 ],
                 "critical_route_post_contract": selected.get("post_contract", {}),
+                "critical_route_allowed_methods": list(selected.get("allowed_methods") or []),
             })
             child_scan = Scan(
                 id=child_scan_id,
@@ -632,10 +633,8 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                 "scope": {
                     "host": str(selected.get("host") or "")[:255],
                     "exact_path": str(selected.get("request_path") or "/")[:2048],
-                    "allowed_methods": [
-                "GET", "HEAD", "OPTIONS",
-                "POST only with explicit read-only API/form contract evidence",
-            ],
+                    "allowed_methods": list(selected.get("allowed_methods") or []),
+                    "post_requires_read_only_contract": True,
                     "max_network_operations": 100,
                     "max_duration_seconds": 180,
                 },
