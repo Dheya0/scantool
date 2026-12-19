@@ -110,3 +110,24 @@ def test_unavailable_baseline_does_not_retry_or_attempt_bypass():
     assert summary["attack_payloads_sent"] is False
     assert summary["requests_used_for_fingerprint"] == 1
     assert len(context.calls) == 1
+
+
+def test_edge_provider_and_waf_provider_are_distinguished_when_both_are_observed():
+    response = SimpleNamespace(
+        status_code=403,
+        headers={
+            "Server": "cloudflare",
+            "CF-Ray": "ray-id-redacted",
+            "X-Amzn-WAF-Action": "BLOCK",
+            "Content-Type": "text/html",
+        },
+        text="<html>Request blocked</html>",
+    )
+    context = StubContext(response)
+
+    WAFDetectionModule(context).run()
+
+    summary = context.shared["waf_assessment"]
+    assert summary["edge_provider"] == "Cloudflare"
+    assert summary["waf_provider"] == "AWS WAF"
+    assert summary["response_classification"] == "edge_or_waf_block"
