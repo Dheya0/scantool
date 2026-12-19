@@ -303,6 +303,7 @@ def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
     from scanner.critical_route_testing import build_critical_route_batch_plan
 
     graph = graph_fixture()
+    graph["nodes"][1]["attributes"]["method"] = "GET"
     graph["nodes"].extend([
         {
             "type": "route",
