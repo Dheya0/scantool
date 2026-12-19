@@ -77,6 +77,19 @@
 
     {% set graph = site_profile.graph or {} %}
     {% set summary = graph.get('summary', {}) %}
+    {% set graph_completeness = graph.get('completeness', {}) %}
+    {% if graph.get('assessment_status') == 'partial' or graph_completeness.get('complete') is sameas false %}
+    <div class="alert alert-warning border border-warning border-opacity-25 mb-4" role="status">
+        <strong>{{ 'الخريطة جزئية وليست دليلاً على اكتمال تغطية الموقع.' if is_rtl else 'This is a partial map, not proof of complete site coverage.' }}</strong>
+        <div class="small mt-1">
+            {{ 'الفحص الأخير أو بناء العلاقات لم يكتمل. العناصر الظاهرة هي ما تم اكتشافه فقط؛ راجع فجوات الاكتشاف قبل الاعتماد على الخريطة.' if is_rtl else 'The latest scan or relationship build was incomplete. Visible nodes are only the assets discovered so far; review discovery gaps before relying on this map.' }}
+        </div>
+        {% set omitted = graph_completeness.get('omitted', {}) %}
+        {% if omitted %}
+        <div class="small mt-1">{{ 'العناصر المستبعدة' if is_rtl else 'Omitted items' }}: {{ omitted.get('nodes_omitted', 0) }} {{ 'عقد' if is_rtl else 'nodes' }}, {{ omitted.get('edges_omitted', 0) }} {{ 'علاقات' if is_rtl else 'edges' }}, {{ omitted.get('edges_missing_endpoint', 0) }} {{ 'علاقات بلا طرف' if is_rtl else 'edges missing endpoints' }}.</div>
+        {% endif %}
+    </div>
+    {% endif %}
     <div class="row g-3 mb-4">
         <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.elements') }}</small><strong>{{ summary.get('node_count', 0) }}</strong></div></div>
         <div class="col-6 col-lg-2"><div class="map-stat"><small>{{ t('sm.stats.relations') }}</small><strong>{{ summary.get('edge_count', 0) }}</strong></div></div>

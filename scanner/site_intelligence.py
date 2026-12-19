@@ -2213,6 +2213,263 @@ def _upsert_memory(profile_id: int, scan_id: str, memory_key: str, values: dict)
     return memory
 
 
+
+def _persist_partial_site_graph(scan, identity, graph, final_status):
+    """Persist useful partial topology without replacing trusted maps or learning caches."""
+    scan_id = scan.id
+    nodes = [
+        item for item in graph.get("nodes", [])
+        if isinstance(item, dict) and item.get("key")
+    ]
+    edges = [
+        item for item in graph.get("edges", [])
+        if isinstance(item, dict) and item.get("key")
+    ]
+    if len(nodes) < 2 or not edges:
+        return {
+            "persisted": False,
+            "partial": True,
+            "reason": "no_usable_graph",
+            "graph_summary": graph.get("summary", {}),
+            "graph_completeness": graph.get("completeness", {}),
+        }
+
+    profile_query = select(SiteProfile).where(
+        SiteProfile.owner_id == int(scan.user_id),
+        SiteProfile.profile_key == identity["profile_key"],
+    ).with_for_update()
+    profile = db.session.execute(profile_query).scalar_one_or_none()
+
+    if profile is not None:
+        try:
+            previous_graph = json.loads(profile.graph_json or "{}")
+        except (TypeError, ValueError):
+            previous_graph = {}
+        if not isinstance(previous_graph, dict):
+            previous_graph = {}
+        previous_nodes = previous_graph.get("nodes", [])
+        previous_completeness = previous_graph.get("completeness", {})
+        previous_is_complete = (
+            bool(previous_nodes)
+            and not (
+                isinstance(previous_completeness, dict)
+                and previous_completeness.get("complete") is False
+            )
+        )
+        if previous_is_complete:
+            return {
+                "persisted": False,
+                "partial": True,
+                "retained_previous_graph": True,
+                "reason": "graph_incomplete",
+                "profile_id": profile.id,
+                "profile_key": profile.profile_key,
+                "scan_count": int(profile.scan_count or 0),
+                "graph_summary": previous_graph.get("summary", {}),
+                "graph_completeness": graph.get("completeness", {}),
+            }
+    else:
+        previous_graph = {}
+        now = _now()
+        profile = SiteProfile(
+            owner_id=int(scan.user_id),
+            profile_key=identity["profile_key"],
+            canonical_origin=identity["canonical_origin"],
+            scope_fingerprint=identity["scope_fingerprint"],
+            created_at=now,
+            updated_at=now,
+        )
+        db.session.add(profile)
+        try:
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            scan = db.session.get(Scan, scan_id)
+            if scan is None:
+                raise
+            profile = db.session.execute(profile_query).scalar_one_or_none()
+            if profile is None:
+                raise
+            try:
+                previous_graph = json.loads(profile.graph_json or "{}")
+            except (TypeError, ValueError):
+                previous_graph = {}
+            if not isinstance(previous_graph, dict):
+                previous_graph = {}
+            previous_nodes = previous_graph.get("nodes", [])
+            previous_completeness = previous_graph.get("completeness", {})
+            if (
+                previous_nodes
+                and not (
+                    isinstance(previous_completeness, dict)
+                    and previous_completeness.get("complete") is False
+                )
+            ):
+                return {
+                    "persisted": False,
+                    "partial": True,
+                    "retained_previous_graph": True,
+                    "reason": "graph_incomplete",
+                    "profile_id": profile.id,
+                    "profile_key": profile.profile_key,
+                    "scan_count": int(profile.scan_count or 0),
+                    "graph_summary": previous_graph.get("summary", {}),
+                    "graph_completeness": graph.get("completeness", {}),
+                }
+
+    old_nodes = previous_graph.get("nodes", [])
+    old_edges = previous_graph.get("edges", [])
+    merged_nodes = {
+        str(item.get("key")): item
+        for item in old_nodes
+        if isinstance(item, dict) and item.get("key")
+    }
+    merged_nodes.update({str(item["key"]): item for item in nodes})
+    merged_edges = {
+        str(item.get("key")): item
+        for item in old_edges
+        if isinstance(item, dict) and item.get("key")
+    }
+    merged_edges.update({str(item["key"]): item for item in edges})
+    node_list = list(merged_nodes.values())
+    node_keys = set(merged_nodes)
+    edge_list = [
+        item for item in merged_edges.values()
+        if str(item.get("source_key") or "") in node_keys
+        and str(item.get("target_key") or "") in node_keys
+    ]
+
+    merged_graph = dict(graph)
+    merged_graph["nodes"] = node_list
+    merged_graph["edges"] = edge_list
+    summary = dict(graph.get("summary") or {})
+    counts = {}
+    for node in node_list:
+        asset_type = str(node.get("type") or "unknown")
+        counts[asset_type] = counts.get(asset_type, 0) + 1
+    summary.update({
+        "node_count": len(node_list),
+        "edge_count": len(edge_list),
+        "counts_by_type": counts,
+        "findings": counts.get("finding", 0),
+    })
+    merged_graph["summary"] = summary
+
+    current_completeness = graph.get("completeness", {})
+    if not isinstance(current_completeness, dict):
+        current_completeness = {}
+    previous_was_partial = bool(
+        previous_graph
+        and isinstance(previous_graph.get("completeness"), dict)
+        and previous_graph["completeness"].get("complete") is False
+    )
+    merged_completeness = dict(current_completeness)
+    merged_completeness["complete"] = (
+        current_completeness.get("complete") is True and not previous_was_partial
+    )
+    merged_completeness["partial_reason"] = (
+        "scan_partial" if final_status == "partial"
+        else "graph_truncated_or_relationship_incomplete"
+    )
+    merged_graph["completeness"] = merged_completeness
+    merged_graph["assessment_status"] = final_status
+    merged_graph["fingerprint"] = _hash({
+        "nodes": sorted(merged_nodes),
+        "edges": sorted(item.get("key", "") for item in edge_list),
+    })
+
+    now = _now()
+    existing_assets = {
+        item.asset_key: item
+        for item in db.session.execute(
+            select(SiteAsset).where(SiteAsset.profile_id == profile.id)
+        ).scalars().all()
+    }
+    for node in node_list:
+        asset_key = str(node["key"])
+        existing = existing_assets.get(asset_key)
+        if existing is None:
+            db.session.add(SiteAsset(
+                profile_id=profile.id,
+                asset_key=asset_key,
+                asset_type=str(node.get("type") or "unknown")[:48],
+                locator=str(node.get("locator") or "")[:2048],
+                fingerprint=str(node.get("fingerprint") or "")[:64],
+                state="active",
+                attributes_json=_json(node.get("attributes", {})),
+                first_seen=now,
+                last_seen=now,
+            ))
+        else:
+            existing.asset_type = str(node.get("type") or "unknown")[:48]
+            existing.locator = str(node.get("locator") or "")[:2048]
+            existing.fingerprint = str(node.get("fingerprint") or "")[:64]
+            existing.state = "active"
+            existing.attributes_json = _json(node.get("attributes", {}))
+            existing.last_seen = now
+
+    existing_relations = {
+        item.relation_key: item
+        for item in db.session.execute(
+            select(SiteRelation).where(SiteRelation.profile_id == profile.id)
+        ).scalars().all()
+    }
+    for edge in edge_list:
+        relation_key = str(edge["key"])
+        existing = existing_relations.get(relation_key)
+        if existing is None:
+            db.session.add(SiteRelation(
+                profile_id=profile.id,
+                relation_key=relation_key,
+                source_asset_key=str(edge.get("source_key") or ""),
+                target_asset_key=str(edge.get("target_key") or ""),
+                relation_type=str(edge.get("type") or "related")[:48],
+                attributes_json=_json(edge.get("attributes", {})),
+                first_seen=now,
+                last_seen=now,
+            ))
+        else:
+            existing.attributes_json = _json(edge.get("attributes", {}))
+            existing.last_seen = now
+
+    profile.graph_fingerprint = merged_graph["fingerprint"]
+    profile.graph_json = _json(merged_graph)
+    profile.scan_count = int(profile.scan_count or 0) + 1
+    profile.last_scan_id = scan_id
+    profile.last_scan_status = "partial"
+    profile.last_scan_at = now
+    profile.updated_at = now
+    db.session.commit()
+
+    return {
+        "persisted": True,
+        "partial": True,
+        "reason": "partial_graph_saved",
+        "profile_id": profile.id,
+        "profile_key": profile.profile_key,
+        "canonical_origin": profile.canonical_origin,
+        "scan_count": int(profile.scan_count),
+        "graph_summary": merged_graph["summary"],
+        "graph_fingerprint": merged_graph["fingerprint"],
+        "graph_completeness": merged_graph["completeness"],
+        "delta": {
+            "new_assets": len(nodes),
+            "changed_assets": 0,
+            "unchanged_assets": 0,
+            "removed_assets_inferred": 0,
+        },
+        "learning": {
+            "is_returning_site": int(profile.scan_count or 0) > 1,
+            "module_memories_updated": 0,
+            "finding_memories_updated": 0,
+            "raw_payloads_persisted": False,
+            "request_bodies_persisted": False,
+            "credential_values_persisted": False,
+        },
+    }
+
+
+
 def persist_site_intelligence(
     scan_id: str,
     target_url: str,
@@ -2228,7 +2485,7 @@ def persist_site_intelligence(
     scan_stats = results.get("scan_stats", {})
     scan_stats = scan_stats if isinstance(scan_stats, dict) else {}
     final_status = str(scan_stats.get("status") or scan.status or "").lower()
-    if final_status != "completed":
+    if final_status not in {"completed", "partial"}:
         return {
             "persisted": False,
             "reason": "scan_not_completed",
@@ -2240,16 +2497,11 @@ def persist_site_intelligence(
     graph = build_application_graph(target_url, options or {}, results)
     graph_completeness = graph.get("completeness", {})
     if (
-        not isinstance(graph_completeness, dict)
+        final_status == "partial"
+        or not isinstance(graph_completeness, dict)
         or graph_completeness.get("complete") is not True
     ):
-        return {
-            "persisted": False,
-            "reason": "graph_incomplete",
-            "graph_fingerprint": graph.get("fingerprint", ""),
-            "graph_summary": graph.get("summary", {}),
-            "graph_completeness": graph_completeness,
-        }
+        return _persist_partial_site_graph(scan, identity, graph, final_status)
     profile_query = select(SiteProfile).where(
         SiteProfile.owner_id == owner_id,
         SiteProfile.profile_key == identity["profile_key"],
