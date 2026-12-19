@@ -65,6 +65,7 @@ document.addEventListener('DOMContentLoaded', () => {
         'username_value_2',
         'oob_url',
         'authorization_confirmed',
+        'critical_route_batch_authorized',
         'authorize_port_scan',
         'api_authorization_test_identities',
         'api_authorization_matrix_fixtures',

@@ -456,6 +456,91 @@
         {% endif %}
       </div>
     </section>
+    {% set critical_batch_raw = results.get('critical_route_batch', {}) %}
+    {% set critical_batch = critical_batch_raw if critical_batch_raw is mapping else {} %}
+    {% if critical_batch %}
+    {% set critical_batch_counts = critical_batch.get('counts', {}) %}
+    {% set critical_batch_entries = results.get('critical_route_active_tests', []) %}
+    <section class="card recon-card execution-audit-card mb-4 text-start" aria-labelledby="critical-route-batch-heading">
+      <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <strong id="critical-route-batch-heading"><i class="bi bi-shield-lock me-2 text-primary"></i>{{ 'اختبارات المسارات الحساسة' if is_rtl else 'Sensitive-route active tests' }}</strong>
+        <span class="badge {{ 'bg-success' if critical_batch.get('status') == 'completed' else 'bg-warning text-dark' if critical_batch.get('status') in ('running','partial','skipped','awaiting_discovery') else 'bg-secondary' }}">
+          {% if critical_batch.get('status') == 'not_authorized' %}{{ 'لم تُمنح الموافقة' if is_rtl else 'Not authorized' }}
+          {% elif critical_batch.get('status') == 'awaiting_discovery' %}{{ 'بانتظار اكتمال الاكتشاف' if is_rtl else 'Awaiting discovery' }}
+          {% elif critical_batch.get('status') == 'running' %}{{ 'قيد التنفيذ' if is_rtl else 'Running' }}
+          {% elif critical_batch.get('status') == 'completed' %}{{ 'مكتمل' if is_rtl else 'Completed' }}
+          {% elif critical_batch.get('status') == 'partial' %}{{ 'مكتمل جزئياً' if is_rtl else 'Partially completed' }}
+          {% elif critical_batch.get('status') == 'failed' %}{{ 'فشل' if is_rtl else 'Failed' }}
+          {% else %}{{ 'لم يُنفذ' if is_rtl else 'Not run' }}{% endif %}
+        </span>
+      </div>
+      <div class="card-body">
+        <p class="small text-secondary">
+          {% if critical_batch.get('status') == 'not_authorized' %}
+            {{ 'لم يتم تحديد خيار الموافقة المستقلة عند بدء الفحص؛ لذلك لم تُرسل اختبارات نشطة للمسارات الحساسة.' if is_rtl else 'The separate opt-in was not selected at scan start, so no active tests were sent to sensitive routes.' }}
+          {% elif critical_batch.get('reason') %}
+            {{ critical_batch.get('reason') }}
+          {% else %}
+            {{ 'تُنفذ هذه الاختبارات في مهام مستقلة محدودة بعد الاكتشاف، ولا تؤخر إغلاق الفحص الأساسي.' if is_rtl else 'These bounded tests run as separate child jobs after discovery and do not hold the parent scan open.' }}
+          {% endif %}
+        </p>
+        {% if critical_batch.get('authorized') %}
+        <div class="report-coverage-grid mb-3">
+          <div class="report-coverage-item"><small>{{ 'المسارات الحساسة المكتشفة' if is_rtl else 'Sensitive routes discovered' }}</small><strong>{{ critical_batch.get('routes_discovered', critical_batch_counts.get('routes_discovered', 0)) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'المؤهلة للاختبار' if is_rtl else 'Eligible before limit' }}</small><strong>{{ critical_batch.get('routes_eligible', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'المضافة للطابور' if is_rtl else 'Enqueued' }}</small><strong>{{ critical_batch_counts.get('routes_enqueued', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'المكتملة' if is_rtl else 'Completed' }}</small><strong>{{ critical_batch_counts.get('routes_completed', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'المستثناة' if is_rtl else 'Skipped' }}</small><strong>{{ critical_batch_counts.get('routes_skipped', 0) }}</strong></div>
+          <div class="report-coverage-item"><small>{{ 'الفاشلة' if is_rtl else 'Failed' }}</small><strong>{{ critical_batch_counts.get('routes_failed', 0) }}</strong></div>
+        </div>
+        {% endif %}
+        {% set batch_routes = namespace(items=[]) %}
+        {% for item in critical_batch_entries if item is mapping and item.get('batch_id') == critical_batch.get('batch_id') %}
+          {% set batch_routes.items = batch_routes.items + [item] %}
+        {% endfor %}
+        {% if batch_routes.items %}
+        <div class="table-responsive">
+          <table class="table table-sm engine-state-table align-middle mb-0">
+            <thead><tr>
+              <th>{{ 'المسار' if is_rtl else 'Route' }}</th>
+              <th>{{ 'الخطورة' if is_rtl else 'Risk' }}</th>
+              <th>{{ 'الحالة' if is_rtl else 'Status' }}</th>
+              <th>{{ 'التفاصيل' if is_rtl else 'Details' }}</th>
+            </tr></thead>
+            <tbody>
+            {% for item in batch_routes.items %}
+              <tr>
+                <td><code dir="ltr">{{ item.get('route_locator', '—')|e|truncate(100, True, '…') }}</code></td>
+                <td>{{ item.get('route_risk', '—') }}</td>
+                <td>
+                  <span class="badge {{ 'bg-success' if item.get('status') == 'completed' else 'bg-warning text-dark' if item.get('status') in ('queued','running','partial','skipped') else 'bg-danger' if item.get('status') in ('error','queue_failed','aborted') else 'bg-secondary' }}">
+                    {{ item.get('status', 'unknown') }}
+                  </span>
+                </td>
+                <td class="small">
+                  {% if item.get('reason') %}<span>{{ item.get('reason')|e|truncate(150, True, '…') }}</span>{% endif %}
+                  {% if item.get('result_summary') %}
+                    <span>{{ 'الطلبات' if is_rtl else 'Requests' }}: {{ item.get('result_summary', {}).get('requests_made', 0) }} · {{ 'النتائج' if is_rtl else 'Findings' }}: {{ item.get('result_summary', {}).get('finding_count', 0) }}</span>
+                  {% endif %}
+                  {% if item.get('scan_id') %}
+                    <a class="d-inline-block ms-1" href="{% if item.get('status') in ('completed','partial','error','aborted') %}{{ url_for('main.results_route', scan_id=item.get('scan_id')) }}{% else %}{{ url_for('main.scan_progress_route', scan_id=item.get('scan_id')) }}{% endif %}">
+                      {{ 'فتح التقرير' if is_rtl else 'Open child report' }}
+                    </a>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+        <p class="small text-muted mt-3 mb-0">
+          {{ 'سياسة الاختبار: GET / HEAD / OPTIONS، وPOST عند وجود دليل صريح من عقد API أو النموذج على أن العملية للقراءة فقط. كل اختبار مقيد بالمضيف والمسار الدقيق، وتبقى عمليات تغيير الحالة والحقول الحساسة محجوبة.' if is_rtl else 'Policy: GET / HEAD / OPTIONS, plus POST where explicit API-contract or form evidence marks the operation read-only. Every test remains restricted to the exact host/path; state-changing actions and sensitive fields stay blocked.' }}
+        </p>
+      </div>
+    </section>
+    {% endif %}
+
     <section class="remediation-guidance mb-5">
       <h4><i class="bi bi-tools me-2"></i>{{ t('res.remediation_title') }}</h4>
       <ol class="small mb-0 ps-3">

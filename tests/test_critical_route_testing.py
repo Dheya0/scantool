@@ -296,3 +296,187 @@ def test_critical_route_rejects_control_characters_before_queueing():
             "critical-route-key",
             "https://app.example.test/admin/users\n?search=ESSCAN_TEST",
         )
+
+
+
+def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
+    from scanner.critical_route_testing import build_critical_route_batch_plan
+
+    graph = graph_fixture()
+    graph["nodes"][1]["attributes"]["method"] = "GET"
+    graph["nodes"].extend([
+        {
+            "type": "route",
+            "key": "safe-high-route",
+            "locator": "https://app.example.test/reports",
+            "attributes": {
+                "route_risk": "high",
+                "route_risk_categories": ["sensitive_data"],
+                "observed_method": "GET",
+            },
+        },
+        {
+            "type": "api_endpoint",
+            "key": "mutating-api-route",
+            "locator": "https://app.example.test/admin/users/delete",
+            "attributes": {
+                "route_risk": "critical",
+                "route_risk_categories": ["identity_and_access", "state_changing_action"],
+                "method": "DELETE",
+            },
+        },
+        {
+            "type": "api_endpoint",
+            "key": "post-readonly-api-route",
+            "locator": "https://app.example.test/api/users",
+            "attributes": {
+                "route_risk": "critical",
+                "route_risk_categories": ["sensitive_data"],
+                "method": "POST",
+                "source": "openapi",
+            },
+        },
+        {
+            "type": "api_operation",
+            "key": "search-users-operation",
+            "locator": "https://app.example.test/api/users|POST|searchUsers",
+            "attributes": {
+                "method": "POST",
+                "operation_id": "searchUsers",
+                "operation_type": "query",
+                "read_only": True,
+                "source": "openapi",
+            },
+        },
+        {
+            "type": "form",
+            "key": "search-users-form",
+            "locator": "https://app.example.test/api/users|POST|searchUsersForm",
+            "attributes": {
+                "method": "POST",
+                "operation_id": "searchUsers",
+                "operation_type": "query",
+                "read_only": True,
+                "content_type": "json",
+                "body_content_type": "application/json",
+                "fields": [
+                    {"name": "search", "type": "string", "location": "body"},
+                ],
+            },
+        },
+        {
+            "type": "api_endpoint",
+            "key": "post-unproven-api-route",
+            "locator": "https://app.example.test/api/admin",
+            "attributes": {
+                "route_risk": "critical",
+                "route_risk_categories": ["sensitive_data"],
+                "method": "POST",
+            },
+        },
+    ])
+
+    graph["edges"] = [{
+        "source_key": "post-readonly-api-route",
+        "target_key": "search-users-operation",
+        "type": "supports_operation",
+    }]
+
+    plan = build_critical_route_batch_plan(graph, "https://app.example.test/", max_routes=5)
+
+    assert plan["routes_discovered"] == 5
+    assert {item["route_key"] for item in plan["eligible"]} == {
+        "critical-route-key", "safe-high-route", "post-readonly-api-route"
+    }
+    assert {item["reason_code"] for item in plan["skipped"]} >= {
+        "state_changing_route", "post_missing_read_only_contract"
+    }
+    post_route = next(item for item in plan["eligible"] if item["route_key"] == "post-readonly-api-route")
+    assert post_route["selected"]["post_contract"]["eligible"] is True
+    assert post_route["selected"]["allowed_methods"] == ["POST"]
+    post_forms = post_route["selected"]["observed_forms"]
+    assert len(post_forms) == 1
+    assert post_forms[0]["method"] == "post"
+    assert post_forms[0]["read_only"] is True
+    assert post_forms[0]["inputs"][0]["name"] == "search"
+    assert post_forms[0]["body_template"] == {"search": "ESSCAN_TEST"}
+
+
+def test_batch_plan_enforces_route_limit_and_records_overflow():
+    from scanner.critical_route_testing import build_critical_route_batch_plan
+
+    graph = graph_fixture()
+    graph["nodes"][1]["attributes"]["method"] = "GET"
+    graph["nodes"].extend([
+        {
+            "type": "route",
+            "key": f"route-{index}",
+            "locator": f"https://app.example.test/reports/{index}",
+            "attributes": {
+                "route_risk": "high",
+                "route_risk_categories": ["sensitive_data"],
+                "observed_method": "GET",
+            },
+        }
+        for index in range(3)
+    ])
+
+    plan = build_critical_route_batch_plan(graph, "https://app.example.test/", max_routes=2)
+
+    assert plan["routes_selected"] == 2
+    assert plan["routes_eligible_before_limit"] == 4
+    assert sum(item["reason_code"] == "batch_route_limit_reached" for item in plan["skipped"]) == 2
+
+
+def test_batch_plan_refuses_incomplete_graph():
+    from scanner.critical_route_testing import build_critical_route_batch_plan
+
+    graph = graph_fixture()
+    graph["completeness"]["complete"] = False
+
+    with pytest.raises(CriticalRouteTestError, match="complete, validated"):
+        build_critical_route_batch_plan(graph, "https://app.example.test/")
+
+
+def test_read_only_post_is_supported_when_contract_evidence_is_explicit():
+    from scanner.safe_assessment import check_safe_request
+
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/query",
+        {"json": {"query": "query Search { users { id } }"}},
+        require_explicit_read_only=True,
+        assessment_read_only_explicit=True,
+    )
+
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
+
+
+def test_post_without_explicit_read_only_contract_is_rejected_in_batch_profile():
+    from scanner.safe_assessment import check_safe_request
+
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/query",
+        {"json": {"query": "query Search { users { id } }"}},
+        require_explicit_read_only=True,
+        assessment_read_only_explicit=False,
+    )
+
+    assert allowed is False
+    assert reason == "post_requires_explicit_read_only_metadata"
+
+
+def test_existing_adaptive_policy_still_supports_post_without_batch_specific_ban():
+    from scanner.safe_assessment import check_safe_request
+
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": {"search": "ESSCAN_TEST"}},
+        assessment_read_only=True,
+    )
+
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"

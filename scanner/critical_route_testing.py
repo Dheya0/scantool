@@ -44,6 +44,299 @@ def _candidate_ports(graph: dict, selected_node: dict) -> set[int]:
     return ports
 
 
+_BATCH_SAFE_ROUTE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "POST"})
+_READ_ONLY_OPERATION_TYPES = frozenset({"query", "read", "read_only", "readonly"})
+
+
+def _is_explicit_read_only_operation(attributes: dict) -> bool:
+    if not isinstance(attributes, dict):
+        return False
+    operation_type = str(attributes.get("operation_type") or "").strip().casefold()
+    return attributes.get("read_only") is True or operation_type in _READ_ONLY_OPERATION_TYPES
+
+
+def _post_method_contract(graph: dict, node: dict) -> dict:
+    """Return POST evidence derived from this endpoint's API contract and forms."""
+    route_key = str(node.get("key") or "")
+    route_locator = str(node.get("locator") or "")
+    operation_keys = set()
+    for edge in graph.get("edges", []) if isinstance(graph.get("edges"), list) else []:
+        if (
+            isinstance(edge, dict)
+            and edge.get("type") == "supports_operation"
+            and str(edge.get("source_key") or "") == route_key
+        ):
+            operation_keys.add(str(edge.get("target_key") or ""))
+
+    operations = []
+    for operation in graph.get("nodes", []):
+        if (
+            not isinstance(operation, dict)
+            or operation.get("type") != "api_operation"
+            or str(operation.get("key") or "") not in operation_keys
+        ):
+            continue
+        attributes = operation.get("attributes", {})
+        if isinstance(attributes, dict) and str(attributes.get("method") or "").upper() == "POST":
+            operations.append({
+                "read_only": _is_explicit_read_only_operation(attributes),
+                "operation_id": str(attributes.get("operation_id") or "")[:120],
+                "source": str(attributes.get("source") or "")[:32],
+            })
+
+    forms = []
+    for form_node in graph.get("nodes", []):
+        if (
+            not isinstance(form_node, dict)
+            or form_node.get("type") != "form"
+            or not str(form_node.get("locator") or "").startswith(route_locator + "|")
+        ):
+            continue
+        attributes = form_node.get("attributes", {})
+        if (
+            not isinstance(attributes, dict)
+            or str(attributes.get("method") or "GET").upper() != "POST"
+        ):
+            continue
+        fields = attributes.get("fields", [])
+        fields = fields if isinstance(fields, list) else []
+        has_testable_input = any(
+            isinstance(field, dict)
+            and str(field.get("name") or "").strip()
+            and not _SENSITIVE_FIELD_NAME.search(str(field.get("name") or ""))
+            and str(field.get("location") or "body").casefold() in {"query", "body"}
+            for field in fields
+        )
+        forms.append({
+            "read_only": _is_explicit_read_only_operation(attributes),
+            "has_testable_input": has_testable_input,
+            "operation_id": str(attributes.get("operation_id") or "")[:120],
+            "source": str(attributes.get("source") or "")[:32],
+        })
+
+    evidence = operations + forms
+    testable_read_only_form = any(
+        item["read_only"] and item.get("has_testable_input") for item in forms
+    )
+    return {
+        "present": bool(evidence),
+        "has_testable_form": testable_read_only_form,
+        "allowed": (
+            bool(evidence)
+            and all(item["read_only"] for item in evidence)
+            and testable_read_only_form
+        ),
+        "operations": operations,
+        "forms": forms,
+    }
+
+
+def build_critical_route_batch_plan(
+    graph: dict,
+    canonical_origin: str,
+    *,
+    max_routes: int = 5,
+) -> dict:
+    """Build a bounded plan from the current, complete graph without sending requests.
+
+    GET/HEAD/OPTIONS are eligible by method. POST is eligible only when the
+    current graph explicitly marks every observed POST API operation or form
+    for this exact endpoint as read-only.
+    """
+    if not isinstance(graph, dict):
+        raise CriticalRouteTestError("The application graph is unavailable.")
+    completeness = graph.get("completeness", {})
+    if not isinstance(completeness, dict) or completeness.get("complete") is not True:
+        raise CriticalRouteTestError("Automatic route tests require a complete, validated application graph.")
+
+    try:
+        limit = max(1, min(int(max_routes), 10))
+    except (TypeError, ValueError, OverflowError):
+        limit = 5
+
+    candidates = [
+        node for node in graph.get("nodes", [])
+        if isinstance(node, dict)
+        and node.get("type") in {"route", "api_endpoint"}
+        and isinstance(node.get("attributes"), dict)
+        and node["attributes"].get("route_risk") in {"critical", "high"}
+    ]
+    candidates.sort(key=lambda node: (
+        0 if node.get("attributes", {}).get("route_risk") == "critical" else 1,
+        str(node.get("locator") or ""),
+        str(node.get("key") or ""),
+    ))
+
+    eligible = []
+    skipped = []
+    seen_locators = set()
+
+    def skip(node, reason_code, reason, method=None):
+        record = {
+            "route_key": str(node.get("key") or "")[:180],
+            "route_locator": str(node.get("locator") or "")[:2048],
+            "route_risk": str((node.get("attributes") or {}).get("route_risk") or "")[:24],
+            "status": "skipped",
+            "reason_code": reason_code,
+            "reason": reason[:180],
+        }
+        if method:
+            record["method"] = str(method).upper()[:12]
+        skipped.append(record)
+
+    for node in candidates:
+        attributes = node.get("attributes", {})
+        route_key = str(node.get("key") or "").strip()
+        locator = str(node.get("locator") or "").strip()
+        if not route_key or not locator:
+            skip(node, "route_identity_missing", "The inventory entry has no stable route key or locator.")
+            continue
+
+        categories = set(attributes.get("route_risk_categories") or [])
+        if "state_changing_action" in categories:
+            skip(node, "state_changing_route", "State-changing routes are excluded from automatic active tests.")
+            continue
+
+        raw_methods = (
+            attributes.get("http_methods")
+            or attributes.get("methods")
+            or attributes.get("observed_method")
+            or attributes.get("method")
+        )
+        if isinstance(raw_methods, str):
+            methods = {raw_methods.strip().upper()} if raw_methods.strip() else set()
+        elif isinstance(raw_methods, (list, tuple, set)):
+            methods = {str(item).strip().upper() for item in raw_methods if str(item).strip()}
+        else:
+            methods = set()
+
+        related_operation_methods = {
+            str(item.get("attributes", {}).get("method") or "").strip().upper()
+            for edge in graph.get("edges", []) if isinstance(graph.get("edges"), list)
+            if isinstance(edge, dict)
+            and edge.get("type") == "supports_operation"
+            and str(edge.get("source_key") or "") == route_key
+            for item in graph.get("nodes", []) if isinstance(item, dict)
+            and item.get("type") == "api_operation"
+            and str(item.get("key") or "") == str(edge.get("target_key") or "")
+            and isinstance(item.get("attributes"), dict)
+        }
+        methods.update(method for method in related_operation_methods if method)
+        if node.get("type") == "route" and not methods:
+            # Discovered page routes originate from normal GET crawling unless
+            # an explicit method inventory says otherwise.
+            methods = {"GET"}
+        if node.get("type") == "api_endpoint" and not methods:
+            skip(node, "http_method_not_observed", "The API route has no observed HTTP method; automatic testing requires method evidence.")
+            continue
+
+        post_contract = _post_method_contract(graph, node) if "POST" in methods else {
+            "present": False, "allowed": False, "has_testable_form": False,
+            "operations": [], "forms": [],
+        }
+        eligible_methods = methods.intersection(_BATCH_SAFE_ROUTE_METHODS)
+        method_exclusion_recorded = False
+        if "POST" in eligible_methods and not post_contract["allowed"]:
+            eligible_methods.discard("POST")
+            all_post_metadata_read_only = bool(post_contract.get("present")) and all(
+                item.get("read_only")
+                for item in post_contract.get("operations", []) + post_contract.get("forms", [])
+            )
+            post_reason = (
+                "Read-only POST contract has no observed non-sensitive input fields."
+                if all_post_metadata_read_only
+                else "POST was discovered, but its API operation or form is not explicitly declared read-only."
+            )
+            skip(
+                node,
+                "post_no_testable_inputs" if all_post_metadata_read_only else "post_missing_read_only_contract",
+                post_reason,
+                method="POST",
+            )
+            method_exclusion_recorded = True
+        unsupported_methods = methods - _BATCH_SAFE_ROUTE_METHODS
+        for unsupported_method in sorted(unsupported_methods):
+            skip(
+                node,
+                "http_method_not_safe_for_batch",
+                "Automatic batch testing does not send state-changing or unsupported HTTP methods.",
+                method=unsupported_method,
+            )
+            method_exclusion_recorded = True
+        if not eligible_methods:
+            if not method_exclusion_recorded:
+                skip(
+                    node,
+                    "no_safe_http_method",
+                    "No GET/HEAD/OPTIONS or contract-verified read-only POST method is eligible for this route.",
+                )
+            continue
+
+        try:
+            selected = validate_critical_route_test_target(
+                graph, canonical_origin, route_key, locator
+            )
+        except CriticalRouteTestError as exc:
+            skip(node, "route_policy_rejected", str(exc))
+            continue
+
+        selected_locator = str(selected.get("locator") or locator)
+        selected["observed_forms"] = [
+            form for form in selected.get("observed_forms", [])
+            if isinstance(form, dict)
+            and (
+                str(form.get("method") or "GET").upper() in {"GET", "HEAD", "OPTIONS"}
+                or (
+                    str(form.get("method") or "").upper() == "POST"
+                    and form.get("read_only") is True
+                    and post_contract.get("allowed") is True
+                )
+            )
+        ]
+        selected["post_contract"] = {
+            "eligible": bool(post_contract.get("allowed")),
+            "read_only_operations": [
+                item for item in post_contract.get("operations", [])
+                if item.get("read_only")
+            ],
+        }
+        selected["allowed_methods"] = sorted(eligible_methods if methods else {"GET"})
+        if selected_locator in seen_locators:
+            skip(node, "duplicate_route_inventory_entry", "An equivalent inventoried route was already included.")
+            continue
+        seen_locators.add(selected_locator)
+        eligible.append({
+            "route_key": route_key,
+            "route_locator": selected_locator,
+            "route_risk": str(selected.get("route_risk") or attributes.get("route_risk") or ""),
+            "route_risk_categories": list(selected.get("route_risk_categories") or []),
+            "selected": selected,
+        })
+
+    eligible_count = len(eligible)
+    if eligible_count > limit:
+        for item in eligible[limit:]:
+            skipped.append({
+                "route_key": item["route_key"],
+                "route_locator": item["route_locator"],
+                "route_risk": item["route_risk"],
+                "status": "skipped",
+                "reason_code": "batch_route_limit_reached",
+                "reason": f"The per-scan automatic route-test limit is {limit}.",
+            })
+        eligible = eligible[:limit]
+
+    return {
+        "routes_discovered": len(candidates),
+        "routes_eligible_before_limit": eligible_count,
+        "routes_selected": len(eligible),
+        "routes_skipped": len(skipped),
+        "max_routes": limit,
+        "eligible": eligible,
+        "skipped": skipped,
+    }
+
+
 def validate_critical_route_test_target(
     graph: dict,
     canonical_origin: str,

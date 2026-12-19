@@ -360,6 +360,7 @@ def is_critical_route_test_authorized(url: str, options: dict | None = None) -> 
     return bool(paths and selected_path in paths)
 
 
+
 def is_critical_route_active_test_allowed(url: str, options: dict | None = None) -> bool:
     """Non-critical routes remain governed by the ordinary safe-assessment policy."""
     return not is_critical_route(url) or is_critical_route_test_authorized(url, options)
