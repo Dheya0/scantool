@@ -382,3 +382,19 @@ def test_batch_plan_refuses_incomplete_graph():
 
     with pytest.raises(CriticalRouteTestError, match="complete, validated"):
         build_critical_route_batch_plan(graph, "https://app.example.test/")
+
+
+def test_batch_route_method_policy_blocks_mutating_methods_at_central_gate():
+    from scanner.safe_assessment import is_critical_route_batch_method_allowed
+
+    batch_options = {"critical_route_batch_id": "batch-123"}
+    for method in ("GET", "HEAD", "OPTIONS"):
+        assert is_critical_route_batch_method_allowed(method, batch_options) is True
+    for method in ("POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"):
+        assert is_critical_route_batch_method_allowed(method, batch_options) is False
+
+
+def test_legacy_manual_route_policy_is_not_changed_by_batch_method_gate():
+    from scanner.safe_assessment import is_critical_route_batch_method_allowed
+
+    assert is_critical_route_batch_method_allowed("POST", {"critical_route_test": True}) is True
