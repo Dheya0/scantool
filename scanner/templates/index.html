@@ -165,6 +165,17 @@
                                 </label>
                             </div>
 
+                            <div class="form-check form-switch chat-consent mt-3">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                       name="critical_route_batch_authorized" id="critical_route_batch_authorized" value="yes">
+                                <label class="form-check-label small fw-semibold" for="critical_route_batch_authorized">
+                                    {{ 'أوافق على اختبار المسارات الحساسة تلقائياً بعد اكتشافها' if is_rtl else 'Allow automatic testing of eligible sensitive routes' }}
+                                </label>
+                                <p class="small text-muted mb-0 mt-1">
+                                    {{ 'موافقة مستقلة واختيارية لهذه الجلسة فقط. ستُختبر المسارات الحرجة/العالية الموجودة في خريطة مكتملة بطلبات قراءة محدودة (GET/HEAD/OPTIONS)، مع بيانات اختبار اصطناعية. تُستثنى عمليات الإنشاء والتعديل والحذف والتحويل والطلبات التي تتضمن بيانات حساسة. ستظهر المسارات المختبرة والمستثناة وأسبابها في التقرير. ترك الخيار غير محدد يعني عدم إرسال اختبارات نشطة لهذه المسارات.' if is_rtl else 'Separate optional consent for this scan only. Eligible critical/high routes in a complete application map are tested with bounded read-only GET/HEAD/OPTIONS requests and synthetic test values. Create, update, delete, transfer, and sensitive-data operations remain excluded. Tested and skipped routes, with reasons, appear in the report. Leave unchecked to perform no active tests on these routes.' }}
+                                </p>
+                            </div>
+
 
 
 
