@@ -32,7 +32,6 @@ def test_critical_route_batch_consent_requires_an_explicit_truthy_value(value):
     })
 
     assert options["critical_route_batch_authorized"] is True
-    assert options["critical_route_batch_authorized_acknowledgement_version"] if False else True
     assert options["critical_route_batch_acknowledgement_version"] == "critical-route-batch-v1"
     assert options["critical_route_batch_authorized_at"].endswith("+00:00")
 
