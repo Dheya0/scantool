@@ -84,35 +84,35 @@ class WAFDetectionModule(ScannerModule):
             if not value:
                 continue
             provider_signals.setdefault(provider, []).append(header_name)
-            provider_layers[provider] = layer
+            provider_layers.setdefault(provider, set()).add(layer)
 
         server = headers.get("server", "")
         server_lower = server.casefold()
         if "cloudflare" in server_lower:
             provider_signals.setdefault("Cloudflare", []).append("server")
-            provider_layers["Cloudflare"] = "edge"
+            provider_layers.setdefault("Cloudflare", set()).add("edge")
         elif "akamai" in server_lower:
             provider_signals.setdefault("Akamai", []).append("server")
-            provider_layers["Akamai"] = "edge"
+            provider_layers.setdefault("Akamai", set()).add("edge")
         elif "sucuri" in server_lower:
             provider_signals.setdefault("Sucuri", []).append("server")
-            provider_layers["Sucuri"] = "waf"
+            provider_layers.setdefault("Sucuri", set()).add("waf")
 
         for marker, provider in self._BODY_SIGNATURES:
             if marker in body:
                 provider_signals.setdefault(provider, []).append("response_body")
-                provider_layers.setdefault(provider, "waf")
+                provider_layers.setdefault(provider, set()).add("waf")
 
         providers = sorted(
             provider_signals,
             key=lambda name: (
-                0 if provider_layers.get(name) == "waf" else 1,
+                0 if "waf" in provider_layers.get(name, set()) else 1,
                 name.casefold(),
             ),
         )
         edge_provider = providers[0] if providers else ""
         waf_provider = next(
-            (name for name in providers if provider_layers.get(name) == "waf"),
+            (name for name in providers if "waf" in provider_layers.get(name, set())),
             "",
         )
 
