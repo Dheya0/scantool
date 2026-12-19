@@ -5,6 +5,7 @@ import uuid
 
 import scanner
 import scanner.tasks as tasks
+import scanner.queueing as queueing
 from scanner.models import Scan, User
 
 
@@ -30,7 +31,7 @@ def test_partial_parent_scan_schedules_child_from_its_own_graph_without_site_pro
             "options": options,
         })
 
-    monkeypatch.setattr(tasks, "enqueue_scan", record_enqueue)
+    monkeypatch.setattr(queueing, "enqueue_scan", record_enqueue)
 
     with app.app_context():
         owner = User(
