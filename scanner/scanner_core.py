@@ -37,6 +37,7 @@ from .scoped_browser_proxy import ScopedBrowserProxy
 from .safe_assessment import (
     check_safe_request,
     is_critical_route_active_test_allowed,
+    is_critical_route_discovery_allowed,
     has_stateful_operation_parameters,
     has_method_override_headers,
     is_stateful_request_target,
@@ -2048,9 +2049,20 @@ class EthicalSecurityScannerV7:
         assessment_read_only_explicit: bool = False,
         passive_discovery: bool = False,
     ) -> bool:
-        # Critical routes require the separately audited, exact-path consent
-        # workflow in every scan profile, not just inside individual modules.
-        if not is_critical_route_active_test_allowed(url, self.options):
+        # Active probes on critical routes require the audited exact-path child scan.
+        # A bodyless GET used only for discovery is different: general target
+        # authorization permits observing the route, while state-changing paths,
+        # sensitive query values and every active payload remain blocked.
+        critical_route_allowed = is_critical_route_active_test_allowed(url, self.options)
+        if (
+            not critical_route_allowed
+            and passive_discovery
+            and is_critical_route_discovery_allowed(
+                url, self.options, method=method, request_kwargs=kwargs
+            )
+        ):
+            critical_route_allowed = True
+        if not critical_route_allowed:
             reason = "critical_route_requires_explicit_scoped_approval"
             with self.vulnerability_lock:
                 stats = self.results.setdefault("scan_stats", {})
@@ -2477,6 +2489,7 @@ class EthicalSecurityScannerV7:
             assessment_probe_kind=assessment_probe_kind,
             assessment_oast_host=assessment_oast_host,
             assessment_read_only_explicit=assessment_read_only_explicit,
+            passive_discovery=passive_discovery,
         ):
             return None
         if self._check_if_aborted() or not self.consume_network_operation("authenticated_http"):
@@ -2528,6 +2541,7 @@ class EthicalSecurityScannerV7:
     def make_request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """Central target request path with DNS-pinned transport and scan accounting."""
         observe_passive = bool(kwargs.pop("observe_passive", True))
+        passive_discovery = bool(kwargs.pop("passive_discovery", False))
         assessment_read_only = bool(kwargs.pop("assessment_read_only", False))
         assessment_read_only_explicit = bool(kwargs.pop("assessment_read_only_explicit", False))
         assessment_probe_kind = kwargs.pop("assessment_probe_kind", None)
