@@ -48,9 +48,14 @@ class WAFDetectionModule(ScannerModule):
         "check the box to proceed",
         "enable javascript and cookies to continue",
         "security challenge",
+        "complete the security check",
+    )
+    _BLOCK_PAGE_MARKERS = (
         "request blocked",
         "access denied",
         "web application firewall",
+        "your request has been blocked",
+        "firewall rule",
     )
 
     @staticmethod
@@ -136,8 +141,12 @@ class WAFDetectionModule(ScannerModule):
             )
         )
         generic_challenge = any(marker in body for marker in self._CHALLENGE_MARKERS)
+        generic_block_page = any(marker in body for marker in self._BLOCK_PAGE_MARKERS)
         block_status = status in {403, 406, 429, 503, 520, 521, 522, 524, 1020}
-        edge_block_observed = bool(block_status and (providers or generic_challenge))
+        edge_block_observed = bool(
+            (block_status and (providers or generic_challenge or generic_block_page))
+            or (generic_block_page and providers)
+        )
         challenge_observed = bool(cloudflare_challenge or (generic_challenge and block_status))
 
         origin_headers = {}
