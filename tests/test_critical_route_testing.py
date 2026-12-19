@@ -4,8 +4,10 @@ import pytest
 
 from scanner.critical_route_testing import (
     CriticalRouteTestError,
+    build_critical_route_batch_plan,
     validate_critical_route_test_target,
 )
+from scanner.site_intelligence import build_application_graph
 
 
 def graph_fixture():
@@ -480,3 +482,32 @@ def test_existing_adaptive_policy_still_supports_post_without_batch_specific_ban
 
     assert allowed is True
     assert reason == "adaptive_read_only_probe"
+
+
+def test_partial_scan_can_build_a_complete_current_route_graph_for_batch_planning():
+    # A scan may be partial because one or more engines did not finish while
+    # its bounded discovery graph is still complete and safe to plan against.
+    results = {
+        "scan_stats": {"status": "partial"},
+        "context": {
+            "urls_found": {"https://app.example.test/admin/users"},
+            "apis_found": set(),
+            "forms_found": [],
+            "js_endpoints": set(),
+        },
+    }
+    graph = build_application_graph(
+        "https://app.example.test/",
+        {"authorization": True},
+        results,
+    )
+
+    assert graph["completeness"]["complete"] is True
+    plan = build_critical_route_batch_plan(
+        graph,
+        graph["origin"],
+        max_routes=5,
+    )
+    assert plan["routes_discovered"] == 1
+    assert plan["routes_selected"] == 1
+    assert plan["eligible"][0]["selected"]["allowed_methods"] == ["GET"]
