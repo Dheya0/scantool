@@ -473,6 +473,56 @@ def run_scan_job(scan_id: str):
         with app.app_context():
             scan = scanner.db.session.get(Scan, scan_id)
             final_status = scan.status if scan else "error"
+            try:
+                report = json.loads(scan.results or "{}") if scan else {}
+            except (json.JSONDecodeError, TypeError):
+                report = {}
+            if not isinstance(report, dict):
+                report = {}
+            stats = report.get("scan_stats", {})
+            stats = stats if isinstance(stats, dict) else {}
+            context = report.get("context", {})
+            context = context if isinstance(context, dict) else {}
+            site_summary = report.get("site_intelligence", {})
+            site_summary = site_summary if isinstance(site_summary, dict) else {}
+            coverage = report.get("scan_coverage", {})
+            coverage = coverage if isinstance(coverage, dict) else {}
+            coverage_counts = coverage.get("counts", {})
+            coverage_counts = coverage_counts if isinstance(coverage_counts, dict) else {}
+            pipeline = report.get("pipeline", {})
+            pipeline = pipeline if isinstance(pipeline, dict) else {}
+            stages = pipeline.get("stages", {})
+            stages = stages if isinstance(stages, dict) else {}
+            logger.info(
+                "Scan terminal summary %s",
+                json.dumps({
+                    "scan_id": scan_id,
+                    "status": str(final_status or "unknown"),
+                    "requests_made": stats.get("requests_made", stats.get("total_requests", 0)),
+                    "urls_discovered": len(context.get("urls_found", []) or []),
+                    "forms_discovered": len(context.get("forms_found", []) or []),
+                    "findings": len(report.get("vulnerabilities", []) or []),
+                    "modules_scheduled": coverage_counts.get("scheduled", stats.get("modules_total", 0)),
+                    "modules_completed": coverage_counts.get("completed", stats.get("modules_completed", 0)),
+                    "modules_failed": coverage_counts.get("failed", stats.get("modules_failed", 0)),
+                    "modules_unstarted": coverage_counts.get("unstarted", stats.get("modules_unstarted", 0)),
+                    "pipeline_stages": {
+                        str(name)[:48]: str(value.get("status") or "unknown")[:24]
+                        for name, value in stages.items()
+                        if isinstance(value, dict)
+                    },
+                    "site_map": {
+                        "persisted": bool(site_summary.get("persisted")),
+                        "partial": bool(site_summary.get("partial")),
+                        "reason": str(site_summary.get("reason") or "")[:80],
+                        "profile_id": site_summary.get("profile_id"),
+                        "graph_nodes": (site_summary.get("graph_summary") or {}).get("node_count", 0)
+                            if isinstance(site_summary.get("graph_summary"), dict) else 0,
+                        "graph_edges": (site_summary.get("graph_summary") or {}).get("edge_count", 0)
+                            if isinstance(site_summary.get("graph_summary"), dict) else 0,
+                    },
+                }, ensure_ascii=False, sort_keys=True),
+            )
 
         _update_critical_route_audit(app, scan_id, options, final_status)
 

@@ -512,15 +512,27 @@
     </div>
 
     {% set site_intel = results.get('site_intelligence', {}) %}
-    {% if site_intel and site_intel.get('persisted') %}
+    {% if site_intel and (site_intel.get('persisted') or site_intel.get('profile_id')) %}
     {% set site_delta = site_intel.get('delta', {}) %}
     {% set delta_plan = site_intel.get('delta_plan', {}) %}
     <div class="card recon-card shadow-sm mb-5 text-start">
         <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
             <span class="text-primary fw-bold"><i class="bi bi-diagram-3 me-2"></i>{{ t('res.app_map_title') }}</span>
+            {% if site_intel.get('retained_previous_graph') %}
+            <span class="badge bg-warning bg-opacity-25 text-warning">{{ 'تم الإبقاء على آخر خريطة مكتملة' if is_rtl else 'Previous complete map retained' }}</span>
+            {% elif site_intel.get('partial') %}
+            <span class="badge bg-warning bg-opacity-25 text-warning">{{ 'خريطة جزئية — راجع اكتمال الاكتشاف' if is_rtl else 'Partial map — review discovery completeness' }}</span>
+            {% else %}
             <span class="badge bg-success bg-opacity-25 text-success">{{ t('res.memory_saved') }}</span>
+            {% endif %}
         </div>
         <div class="card-body">
+            {% if site_intel.get('retained_previous_graph') %}
+            <p class="text-warning small mb-3">{{ 'لم نستبدل الخريطة المكتملة السابقة لأن الفحص الحالي لم ينتج رسماً مكتملاً. الخريطة المتاحة أدناه تخص آخر فحص مكتمل.' if is_rtl else 'The latest run did not produce a complete graph. The saved map below is retained from the last complete scan.' }}</p>
+            {% elif site_intel.get('partial') %}
+            <p class="text-warning small mb-3">{{ 'حُفظت الأصول والعلاقات المكتشفة كخريطة جزئية. لا تعتبرها تغطية كاملة للموقع، كما لم تُحدّث ذاكرة تخطي الاختبارات من هذه الجلسة.' if is_rtl else 'Discovered assets and relationships were saved as a partial map. This is not full site coverage, and this run did not update adaptive test-skip memory.' }}</p>
+            {% endif %}
+            {% if site_intel.get('persisted') %}
             <div class="row g-3 mb-3">
                 <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">{{ t('res.mem.scans') }}</div><div class="stat-value">{{ site_intel.get('scan_count', 0) }}</div></div></div>
                 <div class="col-6 col-lg-3"><div class="stat-card"><div class="stat-label">{{ t('res.mem.new') }}</div><div class="stat-value text-info">{{ site_delta.get('new_assets', 0) }}</div></div></div>
@@ -538,12 +550,18 @@
                     {{ t('res.mem.first_map') }}
                 {% endif %}
             </p>
+            {% endif %}
             <div class="d-flex flex-wrap gap-2">
                 <a class="btn btn-primary" href="{{ url_for('main.site_map_route', profile_id=site_intel.get('profile_id')) }}"><i class="bi bi-diagram-3 me-2"></i>{{ t('res.mem.browse') }}</a>
                 <a class="btn btn-outline-light" href="{{ url_for('main.site_profiles_route') }}"><i class="bi bi-collection me-2"></i>{{ t('res.mem.library') }}</a>
             </div>
             <div class="small text-muted mt-3">{{ t('res.mem_note') }}</div>
         </div>
+    </div>
+    {% elif site_intel %}
+    <div class="alert alert-warning border border-warning border-opacity-25 mb-5" role="status">
+        <strong>{{ 'لم تُنشأ خريطة لهذه الجلسة لعدم توفر عدد كافٍ من الأصول والعلاقات المكتشفة.' if is_rtl else 'No map was generated for this scan because there were not enough discovered assets and relationships.' }}</strong>
+        <div class="small mt-1">{{ 'حالة الحفظ' if is_rtl else 'Map persistence reason' }}: <code>{{ site_intel.get('reason', 'unknown')|e }}</code></div>
     </div>
     {% endif %}
 

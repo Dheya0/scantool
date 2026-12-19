@@ -409,7 +409,58 @@ def test_incomplete_graph_does_not_replace_last_complete_profile(tmp_path, monke
         assert profile.scan_count == original_count
 
 
+
+def test_partial_scan_persists_partial_map_without_learning_module_memory(tmp_path, monkeypatch):
+    app = _database_app(tmp_path)
+    with app.app_context():
+        db.create_all()
+        user = User(
+            username="site-partial-owner",
+            email="site-partial-owner@example.test",
+            password_hash="test-only",
+        )
+        db.session.add(user)
+        db.session.flush()
+        scan = Scan(
+            id="site-partial-scan-1",
+            target_url="https://app.example.test/",
+            user_id=user.id,
+            status="partial",
+        )
+        db.session.add(scan)
+        db.session.commit()
+
+        monkeypatch.setattr(site_intelligence, "_MAX_NODES", 5)
+        results = {
+            "context": _scan_context(),
+            "scan_coverage": {"module_states": {
+                "UniversalCrawlerModule": "completed",
+                "SQLInjectionModuleV5": "partial",
+            }},
+            "scan_stats": {"status": "partial"},
+            "vulnerabilities": [],
+        }
+        persisted = persist_site_intelligence(
+            scan.id, scan.target_url, {}, results
+        )
+
+        assert persisted["persisted"] is True
+        assert persisted["partial"] is True
+        assert persisted["reason"] == "partial_graph_saved"
+        profile = db.session.query(SiteProfile).filter_by(owner_id=user.id).one()
+        graph = json.loads(profile.graph_json)
+        assert graph["assessment_status"] == "partial"
+        assert graph["completeness"]["complete"] is False
+        assert len(graph["nodes"]) >= 2
+        assert len(graph["edges"]) >= 1
+        assert db.session.query(SiteAsset).filter_by(profile_id=profile.id).count() >= 2
+        assert db.session.query(SiteRelation).filter_by(profile_id=profile.id).count() >= 1
+        assert db.session.query(SiteTestMemory).filter_by(profile_id=profile.id).count() == 0
+        assert profile.last_scan_status == "partial"
+
+
 def test_critical_routes_are_kept_in_inventory_with_safe_test_policy():
+
     context = {
         "urls_found": {
             "https://app.example.test/admin/users",
