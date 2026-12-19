@@ -256,3 +256,133 @@ def test_chromium_pdf_renderer_rejects_missing_or_invalid_pdf_output(monkeypatch
 
     with pytest.raises(RuntimeError, match="without creating a PDF"):
         routes._render_report_pdf_with_chromium("<html><body>report</body></html>")
+
+
+def test_export_includes_sensitive_route_audit_and_passive_waf_summary_without_secrets():
+    scan = SimpleNamespace(
+        id="parent-scan-123",
+        target_url="https://app.example.test/",
+        created_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
+    )
+    results = {
+        "risk_score": 30,
+        "scan_stats": {
+            "requests_blocked": 3,
+            "critical_route_policy_blocks": 1,
+            "stateful_route_policy_blocks": 1,
+            "stateful_operation_parameter_blocks": 1,
+            "safe_policy_blocks": 0,
+            "safe_policy_block_reasons": {
+                "critical_route_requires_explicit_scoped_approval": 1,
+                "stateful_route_not_probeable_by_default": 1,
+            },
+        },
+        "critical_route_batch": {
+            "version": 1,
+            "requested": True,
+            "authorized": True,
+            "authorized_by_user_id": 991,
+            "authorized_at": "2026-12-19T07:00:00+00:00",
+            "acknowledgement_version": "critical-route-batch-v1",
+            "execution_profile": "bounded_read_only_exact_route_tests",
+            "allowed_http_methods": ["GET", "HEAD", "OPTIONS", "POST only with explicit read-only API/form contract evidence"],
+            "status": "partial",
+            "reason_code": "",
+            "reason": "",
+            "routes_discovered": 2,
+            "routes_eligible": 1,
+            "routes_selected": 1,
+            "max_routes": 5,
+            "max_network_operations_per_route": 100,
+            "counts": {
+                "routes_discovered": 2,
+                "routes_eligible": 1,
+                "routes_enqueued": 1,
+                "routes_completed": 1,
+                "routes_failed": 0,
+                "routes_skipped": 1,
+                "routes_pending": 0,
+            },
+        },
+        "critical_route_active_tests": [
+            {
+                "scan_id": "child-scan-456",
+                "batch_id": "batch-123",
+                "source_scan_id": "parent-scan-123",
+                "route_asset_key": "a" * 64,
+                "route_locator": "https://app.example.test/admin/users/12345678?session=do-not-export",
+                "route_risk": "critical",
+                "route_risk_categories": ["identity_and_access", "sensitive_data"],
+                "authorized_by_user_id": 991,
+                "status": "completed",
+                "scope": {
+                    "host": "app.example.test",
+                    "exact_path": "/admin/users/12345678",
+                    "allowed_methods": ["GET"],
+                    "post_requires_read_only_contract": True,
+                    "max_network_operations": 100,
+                    "max_duration_seconds": 180,
+                },
+                "result_summary": {
+                    "scan_status": "completed",
+                    "finding_count": 2,
+                    "requests_made": 17,
+                    "requests_blocked": 0,
+                    "duration": "12.30 seconds",
+                },
+            },
+            {
+                "batch_id": "batch-123",
+                "route_asset_key": "b" * 64,
+                "route_locator": "https://app.example.test/logout",
+                "route_risk": "critical",
+                "status": "skipped",
+                "reason_code": "state_changing_route",
+                "reason": "State-changing routes are excluded from automatic active tests.",
+            },
+        ],
+        "context": {
+            "waf_assessment": {
+                "status": "observed",
+                "edge_provider": "Cloudflare",
+                "waf_provider": "Cloudflare",
+                "confidence": "high",
+                "http_status": 403,
+                "response_classification": "challenge_page",
+                "origin_visibility": "masked_or_not_disclosed_by_edge",
+                "origin_hints": {},
+                "signals": ["header:cf-ray", "header:cf-mitigated", "response:challenge"],
+                "challenge_observed": True,
+                "cloudflare_challenge_observed": True,
+                "edge_block_observed": True,
+                "active_bypass_attempted": False,
+                "attack_payloads_sent": False,
+                "requests_used_for_fingerprint": 1,
+                "response_body": "private challenge body",
+                "cookie": "cf_clearance=secret",
+            }
+        },
+        "vulnerabilities": [],
+    }
+
+    exported = _build_safe_export_bundle(scan, results, "partial")
+    serialized = json.dumps(exported, ensure_ascii=False)
+
+    batch = exported["critical_route_batch"]
+    assert batch["status"] == "partial"
+    assert batch["counts"]["routes_enqueued"] == 1
+    assert len(batch["routes"]) == 2
+    assert batch["routes"][0]["route_locator"] == "https://app.example.test/admin/users/{id}"
+    assert batch["routes"][1]["reason_code"] == "state_changing_route"
+    assert exported["waf_assessment"]["edge_provider"] == "Cloudflare"
+    assert exported["waf_assessment"]["challenge_observed"] is True
+    assert exported["waf_assessment"]["active_bypass_attempted"] is False
+    assert exported["scan_stats"]["safe_policy_block_reasons"][
+        "critical_route_requires_explicit_scoped_approval"
+    ] == 1
+
+    for secret in (
+        "do-not-export", "private challenge body", "cf_clearance=secret",
+        "authorized_by_user_id", "991", "12345678",
+    ):
+        assert secret not in serialized

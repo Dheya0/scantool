@@ -6,6 +6,9 @@ from scanner.safe_assessment import (
     check_safe_request,
     is_safe_assessment,
     is_read_only_assessment_endpoint,
+    is_critical_route,
+    is_critical_route_active_test_allowed,
+    is_critical_route_discovery_allowed,
 )
 
 
@@ -528,3 +531,58 @@ def test_only_explicit_method_override_headers_are_rejected():
         "Sec-Fetch-User": "?1",
         "X-Requested-With": "XMLHttpRequest",
     })
+
+
+def test_sensitive_routes_allow_only_bodyless_read_only_discovery_under_target_authorization():
+    url = "https://app.example.test/admin/users"
+
+    assert is_critical_route(url) is True
+    assert is_critical_route_discovery_allowed(
+        url,
+        {"authorization": True},
+        method="GET",
+        request_kwargs={"headers": {"User-Agent": "EthicalSecurityScanner"}},
+    ) is True
+
+    # Observation is not permission to send active probes on the parent scan.
+    assert is_critical_route_active_test_allowed(url, {"authorization": True}) is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://app.example.test/admin/users/delete",
+        "https://app.example.test/admin/users?action=delete",
+        "https://app.example.test/admin/users?access_token=secret",
+        "https://app.example.test/admin/users?session_id=private",
+    ],
+)
+def test_sensitive_route_discovery_still_blocks_mutating_or_credential_routes(url):
+    assert is_critical_route_discovery_allowed(
+        url, {"authorization": True}, method="GET"
+    ) is False
+
+
+def test_sensitive_route_discovery_rejects_non_get_body_and_missing_authorization():
+    url = "https://app.example.test/admin/users"
+    assert not is_critical_route_discovery_allowed(
+        url, {"authorization": True}, method="POST"
+    )
+    assert not is_critical_route_discovery_allowed(
+        url, {"authorization": True}, method="GET",
+        request_kwargs={"json": {"search": "ESSCAN_TEST"}},
+    )
+    assert not is_critical_route_discovery_allowed(
+        url, {}, method="GET"
+    )
+
+
+@pytest.mark.parametrize(
+    "query_name",
+    ["api_key", "apiKey", "private_key", "privateKey", "access_key", "sessionId"],
+)
+def test_sensitive_route_discovery_rejects_compound_credential_query_names(query_name):
+    url = f"https://app.example.test/admin/users?{query_name}=not-exported"
+    assert not is_critical_route_discovery_allowed(
+        url, {"authorization": True}, method="GET"
+    )

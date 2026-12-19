@@ -362,8 +362,56 @@ def is_critical_route_test_authorized(url: str, options: dict | None = None) -> 
 
 
 def is_critical_route_active_test_allowed(url: str, options: dict | None = None) -> bool:
-    """Non-critical routes remain governed by the ordinary safe-assessment policy."""
+    """Allow active probes only through the audited exact-path child-scan workflow."""
     return not is_critical_route(url) or is_critical_route_test_authorized(url, options)
+
+
+def is_critical_route_discovery_allowed(
+    url: str,
+    options: dict | None = None,
+    *,
+    method: str = "GET",
+    request_kwargs: dict | None = None,
+) -> bool:
+    """Permit a bodyless, read-only discovery fetch without authorizing active probes.
+
+    General target authorization covers observing an in-scope page. It does not
+    authorize POST replay, payload injection, state transitions, or exposure of
+    credential-bearing query strings. Those remain behind the active-test gate.
+    """
+    options = options if isinstance(options, dict) else {}
+    if not is_critical_route(url):
+        return True
+    if options.get("authorization") is not True:
+        return False
+    if str(method or "GET").upper() != "GET":
+        return False
+    kwargs = request_kwargs if isinstance(request_kwargs, dict) else {}
+    if any(kwargs.get(field) not in (None, "", {}, []) for field in ("params", "data", "json")):
+        return False
+    if has_method_override_headers(kwargs.get("headers")):
+        return False
+    if is_stateful_request_target(url):
+        return False
+
+    try:
+        query_pairs = parse_qsl(urlparse(str(url or "")).query, keep_blank_values=True, max_num_fields=100)
+    except (TypeError, ValueError, UnicodeError):
+        return False
+    sensitive_query_tokens = {
+        "password", "passwd", "secret", "token", "session", "cookie",
+        "authorization", "credential", "signature", "csrf", "xsrf",
+        "otp", "totp",
+    }
+    for name, _value in query_pairs:
+        token_list = _policy_tokens(name)
+        tokens = set(token_list)
+        compact_name = "".join(token_list)
+        if tokens.intersection(sensitive_query_tokens) or compact_name in {
+            "apikey", "privatekey", "accesskey", "sessionid",
+        }:
+            return False
+    return True
 
 
 def is_read_only_assessment_endpoint(

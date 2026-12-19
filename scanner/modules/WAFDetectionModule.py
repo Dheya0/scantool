@@ -1,187 +1,301 @@
 # /scanner/modules/WAFDetectionModule.py
+"""Low-impact edge/WAF fingerprinting.
 
-import time
-import uuid
-from urllib.parse import urljoin, quote
-from typing import Dict, Any, Optional
+This module observes one ordinary in-scope GET response. It does not send
+attack payloads, spoof scanner identities, retry denied responses, or attempt
+to bypass a CDN/WAF challenge. Origin details are reported only when the
+public response actually exposes them.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
 
 from ..base_module import ScannerModule
-from ..scan_context import ScanContext
 
 
 class WAFDetectionModule(ScannerModule):
-    """
-    [V5 - The Masterpiece Edition]
-    - تنفيذ متتابع (Sequential) للطلبات لاحترام polite_delay وتجنب حظر Rate-Limiting.
-    - نظام إعادة محاولة (Retry) موحد لجميع الحمولات (المرجعية والخبيثة).
-    - تشفير URL آمن باستخدام quote.
-    """
     PHASE = 1
+    MAX_BODY_SAMPLE = 96 * 1024
 
-    SCORE_BEHAVIORAL_BLOCK = 10
-    SCORE_HEADER_PRESENCE = 5
-    SCORE_BODY_SIGNATURE = 3
-    DETECTION_THRESHOLD = 8
+    _HEADER_SIGNATURES = (
+        ("cf-ray", "Cloudflare", "edge"),
+        ("cf-mitigated", "Cloudflare", "waf"),
+        ("x-sucuri-id", "Sucuri", "waf"),
+        ("x-iinfo", "Imperva", "waf"),
+        ("x-waf-event-info", "Reblaze", "waf"),
+        ("x-amzn-waf-action", "AWS WAF", "waf"),
+        ("x-amzn-waf-rule-id", "AWS WAF", "waf"),
+        ("x-mod-security", "ModSecurity", "waf"),
+        ("x-akamai-transformed", "Akamai", "edge"),
+        ("akamai-grn", "Akamai", "edge"),
+        ("x-amz-cf-id", "AWS CloudFront", "edge"),
+    )
+    _BODY_SIGNATURES = (
+        ("attention required! | cloudflare", "Cloudflare"),
+        ("just a moment...", "Cloudflare"),
+        ("cf-chl-", "Cloudflare"),
+        ("cloudflare ray id", "Cloudflare"),
+        ("incapsula incident id", "Imperva"),
+        ("powered by sucuri", "Sucuri"),
+        ("mod_security", "ModSecurity"),
+        ("aws waf", "AWS WAF"),
+    )
+    _CHALLENGE_MARKERS = (
+        "verify you are human",
+        "checking your browser",
+        "check the box to proceed",
+        "enable javascript and cookies to continue",
+        "security challenge",
+        "complete the security check",
+    )
+    _BLOCK_PAGE_MARKERS = (
+        "request blocked",
+        "access denied",
+        "web application firewall",
+        "your request has been blocked",
+        "firewall rule",
+    )
 
-    def __init__(self, context: ScanContext):
-        super().__init__(context)
-        self.polite_delay = float(self.context.options.get('polite_delay', 0.1))
-
-        self.fingerprints = {
-            "headers": {
-                "server": {
-                    "cloudflare": "Cloudflare", "awselb": "AWS WAF", "aws-waf": "AWS WAF",
-                    "sucuri": "Sucuri CloudProxy", "shield": "CloudShield", "f5": "F5 BIG-IP", "akamai": "Akamai"
-                },
-                "set-cookie": {
-                    "incap_ses": "Imperva (Incapsula)", "visid_incap": "Imperva (Incapsula)",
-                    "__cfduid": "Cloudflare", "cf_clearance": "Cloudflare",
-                    "f5_cspm": "F5 BIG-IP", "ak_bmsc": "Akamai"
-                },
-                "x-waf-event-info": {"-": "Reblaze WAF"}, "cf-ray": {"-": "Cloudflare"},
-                "x-iinfo": {"-": "Imperva (Incapsula)"}, "x-sucuri-id": {"-": "Sucuri CloudProxy"},
-                "x-mod-security": {"-": "ModSecurity"}, "x-amz-cf-id": {"-": "AWS CloudFront/WAF"},
-                "x-fw-id": {"-": "Generic WAF"}
-            },
-            "body": {
-                "cloudflare": "Cloudflare", "check the box to proceed": "Cloudflare Bot Management",
-                "powered by sucuri": "Sucuri CloudProxy", "incapsula incident id": "Imperva (Incapsula)",
-                "violates the security policy": "AWS WAF", "request rejected": "Generic WAF/Firewall",
-                "access denied": "Generic WAF/Firewall", "waf-block": "Generic WAF/Firewall",
-                "mod_security": "ModSecurity"
-            }
+    @staticmethod
+    def _normalise_headers(headers: Any) -> dict[str, str]:
+        if not hasattr(headers, "items"):
+            return {}
+        return {
+            str(key).strip().casefold(): str(value).strip()[:512]
+            for key, value in headers.items()
+            if key is not None and value is not None
         }
 
-    def _fetch_with_retry_and_delay(self, data: Any, retries: int = 3) -> Optional[Any]:
-        """دالة موحدة لإرسال الطلب مع احترام التأخير وإعادة المحاولة عند الفشل."""
-        for attempt in range(retries):
-            if self.polite_delay > 0:
-                time.sleep(self.polite_delay)
+    @staticmethod
+    def _safe_hint(value: str) -> str:
+        value = re.sub(r"[\\r\\n\\x00-\\x1f]", " ", str(value or ""))
+        return value[:160]
 
-            try:
-                if isinstance(data, dict):
-                    resp = self.context.make_request('get', data['url'], headers=data['headers'])
-                else:
-                    resp = self.context.make_request('get', data)
+    def _fingerprint(self, response) -> dict:
+        headers = self._normalise_headers(getattr(response, "headers", {}))
+        status = int(getattr(response, "status_code", 0) or 0)
+        body = ""
+        try:
+            body = str(getattr(response, "text", "") or "")[: self.MAX_BODY_SAMPLE].casefold()
+        except Exception:
+            body = ""
 
-                # [فحص 2026-12 — C4] استجابة 403/4xx دليل حجب وليست "لا استجابة"
-                if resp is not None:
-                    return resp
-            except Exception as e:
-                self.logger.debug(f"Fetch attempt {attempt + 1} failed: {e}")
+        provider_signals = {}
+        provider_layers = {}
+        for header_name, provider, layer in self._HEADER_SIGNATURES:
+            value = headers.get(header_name, "")
+            if not value:
+                continue
+            provider_signals.setdefault(provider, []).append(header_name)
+            provider_layers.setdefault(provider, set()).add(layer)
 
-            time.sleep(1)  # تأخير إضافي (Backoff) قبل إعادة المحاولة
-        return None
+        server = headers.get("server", "")
+        server_lower = server.casefold()
+        if "cloudflare" in server_lower:
+            provider_signals.setdefault("Cloudflare", []).append("server")
+            provider_layers.setdefault("Cloudflare", set()).add("edge")
+        elif "akamai" in server_lower:
+            provider_signals.setdefault("Akamai", []).append("server")
+            provider_layers.setdefault("Akamai", set()).add("edge")
+        elif "sucuri" in server_lower:
+            provider_signals.setdefault("Sucuri", []).append("server")
+            provider_layers.setdefault("Sucuri", set()).add("waf")
+
+        for marker, provider in self._BODY_SIGNATURES:
+            if marker in body:
+                provider_signals.setdefault(provider, []).append("response_body")
+                provider_layers.setdefault(provider, set()).add("waf")
+
+        providers = sorted(
+            provider_signals,
+            key=lambda name: (
+                0 if "waf" in provider_layers.get(name, set()) else 1,
+                name.casefold(),
+            ),
+        )
+        edge_provider = next(
+            (name for name in providers if "edge" in provider_layers.get(name, set())),
+            providers[0] if providers else "",
+        )
+        waf_provider = next(
+            (name for name in providers if "waf" in provider_layers.get(name, set())),
+            "",
+        )
+
+        cloudflare_challenge = (
+            headers.get("cf-mitigated", "").casefold() == "challenge"
+            or (
+                edge_provider == "Cloudflare"
+                and any(
+                    marker in body
+                    for marker in (
+                        "just a moment...",
+                        "attention required! | cloudflare",
+                        "cf-chl-",
+                        "verify you are human",
+                        "checking your browser",
+                    )
+                )
+            )
+        )
+        generic_challenge = any(marker in body for marker in self._CHALLENGE_MARKERS)
+        generic_block_page = any(marker in body for marker in self._BLOCK_PAGE_MARKERS)
+        block_status = status in {403, 406, 429, 503, 520, 521, 522, 524, 1020}
+        edge_block_observed = bool(
+            (block_status and (providers or generic_challenge or generic_block_page))
+            or (generic_block_page and providers)
+        )
+        challenge_observed = bool(cloudflare_challenge or (generic_challenge and block_status))
+
+        origin_headers = {}
+        for name in ("x-powered-by", "x-aspnet-version", "x-generator", "via"):
+            if headers.get(name):
+                origin_headers[name] = self._safe_hint(headers[name])
+        if server and not any(token in server_lower for token in ("cloudflare", "akamai", "sucuri")):
+            origin_headers["server"] = self._safe_hint(server)
+
+        if challenge_observed:
+            response_classification = "challenge_page"
+        elif edge_block_observed:
+            response_classification = "edge_or_waf_block"
+        elif providers:
+            response_classification = "edge_signature_observed"
+        elif block_status:
+            response_classification = "access_denied_or_filtered_response"
+        else:
+            response_classification = "no_edge_block_observed"
+
+        if origin_headers:
+            origin_visibility = "public_origin_hints_visible"
+        elif edge_provider:
+            origin_visibility = "masked_or_not_disclosed_by_edge"
+        else:
+            origin_visibility = "not_determined"
+
+        if waf_provider or challenge_observed:
+            confidence = "high"
+        elif providers or (block_status and generic_challenge):
+            confidence = "medium"
+        elif block_status:
+            confidence = "low"
+        else:
+            confidence = "none"
+
+        signals = [
+            f"header:{header}"
+            for provider in providers
+            for header in provider_signals.get(provider, [])
+        ]
+        if challenge_observed:
+            signals.append("response:challenge")
+        if block_status:
+            signals.append(f"http_status:{status}")
+
+        return {
+            "status": "observed",
+            "http_status": status,
+            "edge_provider": edge_provider or None,
+            "waf_provider": waf_provider or None,
+            "provider_candidates": providers[:8],
+            "confidence": confidence,
+            "challenge_observed": challenge_observed,
+            "cloudflare_challenge_observed": cloudflare_challenge,
+            "edge_block_observed": edge_block_observed,
+            "response_classification": response_classification,
+            "origin_visibility": origin_visibility,
+            "origin_hints": origin_headers,
+            "signals": sorted(set(signals))[:24],
+            "active_bypass_attempted": False,
+            "attack_payloads_sent": False,
+            "requests_used_for_fingerprint": 1,
+            "interpretation": (
+                "The edge returned a challenge or block response. The scanner records the limitation and does not attempt to evade it."
+                if challenge_observed or edge_block_observed
+                else (
+                    "An edge/CDN signature is visible. The origin technology is not inferred unless the response exposes a direct hint."
+                    if providers
+                    else "No edge/WAF signature was confirmed from this response."
+                )
+            ),
+        }
 
     def run(self):
-        self.logger.info("Starting advanced WAF detection (Sequential Mode)...")
-        base_url = self.context.target_url
-
-        # 1. جلب الطلب المرجعي
-        normal_url = urljoin(base_url, f"/waf-test-normal-{uuid.uuid4().hex[:4]}")
-        resp_norm = self._fetch_with_retry_and_delay(normal_url)
-
-        # [فحص 2026-12 — C4] 404/403 خط أساس صالح — الفشل الحقيقي هو عدم وصول أي استجابة
-        if resp_norm is None:
-            self.logger.warning("WAF detection inconclusive: Could not get a normal baseline response.")
+        self.logger.info("Starting low-impact WAF/CDN fingerprinting.")
+        target = str(getattr(self.context, "target_url", "") or "").strip()
+        if not target:
             return
 
-        # 2. تجهيز الحمولات
-        xss_payload = quote("<script>alert('waf-test')</script>")
-        sqli_payload = quote("1' UNION SELECT NULL,NULL--")
+        # One ordinary bodyless GET: no payloads, browser impersonation, or retries.
+        response = self.context.make_request(
+            "GET",
+            target,
+            timeout=min(max(int(self.context.options.get("timeout", 10)), 5), 15),
+            allow_redirects=True,
+            passive_discovery=True,
+        )
+        if response is None:
+            summary = {
+                "status": "unavailable",
+                "response_classification": "no_http_response",
+                "reason_code": "baseline_request_unavailable",
+                "active_bypass_attempted": False,
+                "attack_payloads_sent": False,
+                "requests_used_for_fingerprint": 1,
+                "interpretation": (
+                    "No ordinary HTTP response was available for edge fingerprinting. "
+                    "The scanner does not retry or bypass network/WAF controls."
+                ),
+            }
+            self.context.set_shared_data("waf_assessment", summary)
+            self.logger.info("WAF/CDN fingerprinting unavailable; no bypass or retry was attempted.")
+            return
 
-        probes = {
-            'xss': urljoin(base_url, f"?param={xss_payload}"),
-            'lfi': urljoin(base_url, "?file=../../../../etc/passwd"),
-            'sqli': urljoin(base_url, f"?id={sqli_payload}"),
-            'bad_ua': {'url': base_url, 'headers': {'User-Agent': 'sqlmap/1.5'}}
-        }
+        summary = self._fingerprint(response)
+        self.context.set_shared_data("waf_assessment", summary)
 
-        # 3. إرسال الحمولات بشكل متتابع (Sequential)
-        # هذا يحمينا من حظر الـ Rate Limiting ويضمن دقة اختبار الـ WAF
-        responses = {'normal': resp_norm}
-        for name, data in probes.items():
-            resp = self._fetch_with_retry_and_delay(data)
-            if resp is not None:
-                responses[name] = resp
+        detected = summary.get("waf_provider") or summary.get("edge_provider")
+        if detected:
+            technologies = self.context.get_shared_data("technologies", {}) or {}
+            if not isinstance(technologies, dict):
+                technologies = {}
+            technologies["waf" if summary.get("waf_provider") else "edge"] = detected
+            self.context.set_shared_data("technologies", technologies)
 
-        # 4. تحليل النتائج
-        self._analyze_responses(responses)
-        self.logger.info("WAF detection finished.")
-
-    def _analyze_responses(self, responses: dict):
-        score = 0
-        clues = set()
-        detected_waf_name = "Generic WAF"
-        resp_norm = responses.get('normal')
-
-        for probe_name in ['xss', 'lfi', 'sqli', 'bad_ua']:
-            resp_mal = responses.get(probe_name)
-            if resp_mal is None: continue
-
-            if resp_norm.status_code not in [403, 406, 501] and resp_mal.status_code in [403, 406, 429, 501]:
-                score += self.SCORE_BEHAVIORAL_BLOCK
-                clues.add(f"Behavioral Block: Probe '{probe_name}' blocked with status {resp_mal.status_code}")
-
-            waf_from_headers = self._analyze_headers(resp_mal.headers)
-            waf_from_body = self._analyze_body(resp_mal)
-
-            if waf_from_headers:
-                score += self.SCORE_HEADER_PRESENCE
-                clues.update([f"Header Signature: Detected '{w}'" for w in waf_from_headers])
-                detected_waf_name = list(waf_from_headers)[0]
-
-            if waf_from_body:
-                score += self.SCORE_BODY_SIGNATURE
-                clues.update([f"Body Signature: Detected '{w}'" for w in waf_from_body])
-                if detected_waf_name == "Generic WAF":
-                    detected_waf_name = list(waf_from_body)[0]
-
-        if score >= self.DETECTION_THRESHOLD:
-            confidence = "High" if score >= self.SCORE_BEHAVIORAL_BLOCK else "Medium"
-            self.logger.warning(f"WAF DETECTED: {detected_waf_name} (Score: {score})")
-
-            techs = self.context.get_shared_data('technologies', {})
-            techs['waf'] = detected_waf_name
-            self.context.set_shared_data('technologies', techs)
-
+        if (
+            summary.get("waf_provider")
+            or summary.get("challenge_observed")
+            or summary.get("edge_block_observed")
+        ):
             self.context.add_vulnerability(
-                name=f"WAF Detected: {detected_waf_name}",
+                name=f"Edge/WAF response observed: {detected or 'Unidentified protection layer'}",
                 severity="Info",
-                description=f"The application is protected by a '{detected_waf_name}' WAF.",
+                description=(
+                    "An externally observable edge/WAF signature or block/challenge response was detected. "
+                    "This is environmental security information, not a vulnerability finding. "
+                    "The scanner did not attempt to bypass the protection."
+                ),
                 cwe="CWE-693",
-                remediation="Ensure IP whitelisting if performing an authenticated scan.",
+                remediation=(
+                    "For an authorized assessment, coordinate a documented test window or a narrowly scoped "
+                    "allow rule with the site owner/WAF administrator. Keep the protection enabled; do not "
+                    "treat an edge challenge as evidence that the origin is vulnerable or unavailable."
+                ),
                 evidence={
-                    'detected_waf': detected_waf_name,
-                    'confidence_score': f"{score}/{self.DETECTION_THRESHOLD}",
-                    'detection_clues': sorted(list(clues))
-                }
+                    "edge_provider": summary.get("edge_provider"),
+                    "waf_provider": summary.get("waf_provider"),
+                    "http_status": summary.get("http_status"),
+                    "confidence": summary.get("confidence"),
+                    "challenge_observed": summary.get("challenge_observed"),
+                    "origin_visibility": summary.get("origin_visibility"),
+                    "signals": summary.get("signals", []),
+                    "active_bypass_attempted": False,
+                    "attack_payloads_sent": False,
+                },
             )
 
-    def _analyze_headers(self, headers: Dict[str, str]) -> set:
-        found = set()
-        if not headers: return found
-
-        for h_name, sig_map in self.fingerprints['headers'].items():
-            header_value = headers.get(h_name, headers.get(h_name.title(), headers.get(h_name.upper())))
-            if not header_value: continue
-
-            for sig, waf_name in sig_map.items():
-                if sig == "-" or sig in header_value.lower():
-                    found.add(waf_name)
-        return found
-
-    def _analyze_body(self, response) -> set:
-        found = set()
-        if response is None or not response.text: return found
-
-        content_type = response.headers.get('Content-Type', '').lower()
-        if not any(t in content_type for t in ['text', 'json', 'xml']):
-            return found
-
-        body_lower = response.text.lower()
-        for sig, waf_name in self.fingerprints['body'].items():
-            if sig in body_lower:
-                found.add(waf_name)
-
-        return found
+        self.logger.info(
+            "WAF/CDN fingerprint result: %s",
+            summary.get("response_classification"),
+        )
