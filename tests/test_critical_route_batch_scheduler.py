@@ -100,9 +100,7 @@ def test_partial_parent_scan_schedules_child_from_its_own_graph_without_site_pro
     assert queued[0]["options"]["critical_route_test"] is True
     assert queued[0]["options"]["critical_route_parent_scan_id"] == parent_id
     assert queued[0]["options"]["scope_paths"] == ["/admin/users"]
-    assert "POST" in queued[0]["options"]["critical_route_allowed_methods"] or (
-        queued[0]["options"]["critical_route_allowed_methods"] == ["GET"]
-    )
+    assert queued[0]["options"]["critical_route_allowed_methods"] == ["GET"]
 
     with app.app_context():
         parent = scanner.db.session.get(Scan, parent_id)
