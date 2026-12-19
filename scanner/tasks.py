@@ -578,16 +578,25 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                 "site_intelligence_enabled": False,
                 "adaptive_discovery": True,
                 "critical_route_test": True,
-                # Batch mode is strictly read-only: only GET-like forms are
-                # passed through, and the shared request gate must reject all POSTs.
-                "require_explicit_read_only_post": False,
+                # POST remains available to route engines only when the graph
+                # proves that operation/form is read-only. The central request
+                # policy re-checks this claim for every submitted POST request.
+                "require_explicit_read_only_post": True,
                 "critical_route_parent_scan_id": str(parent.id),
                 "critical_route_asset_key": route_key,
                 "critical_route_batch_id": batch_id,
                 "critical_route_inputs": [
                     form for form in selected.get("observed_forms", [])
-                    if isinstance(form, dict) and str(form.get("method") or "").casefold() == "get"
+                    if isinstance(form, dict)
+                    and (
+                        str(form.get("method") or "").upper() == "GET"
+                        or (
+                            str(form.get("method") or "").upper() == "POST"
+                            and form.get("read_only") is True
+                        )
+                    )
                 ],
+                "critical_route_post_contract": selected.get("post_contract", {}),
             })
             child_scan = Scan(
                 id=child_scan_id,
@@ -620,7 +629,10 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                 "scope": {
                     "host": str(selected.get("host") or "")[:255],
                     "exact_path": str(selected.get("request_path") or "/")[:2048],
-                    "allowed_methods": ["GET", "HEAD", "OPTIONS"],
+                    "allowed_methods": [
+                "GET", "HEAD", "OPTIONS",
+                "POST only with explicit read-only API/form contract evidence",
+            ],
                     "max_network_operations": 100,
                     "max_duration_seconds": 180,
                 },
@@ -884,37 +896,42 @@ def run_scan_job(scan_id: str):
 
         scanner_instance = EthicalSecurityScannerV7(app, target_url, scan_id, options)
         batch_authorized = options.get("critical_route_batch_authorized") is True
-        if options.get("critical_route_test") is True:
-            # Child reports carry their parent/path audit metadata, not a second
-            # batch-consent panel that could imply another authorization is needed.
-            scanner_instance.results["critical_route_test"] = {
-                "parent_scan_id": str(options.get("critical_route_parent_scan_id") or ""),
-                "route_asset_key": str(options.get("critical_route_asset_key") or ""),
-                "batch_id": str(options.get("critical_route_batch_id") or ""),
-                "execution_profile": "bounded_read_only_exact_route_tests",
-            }
-        else:
-            scanner_instance.results["critical_route_batch"] = {
-                "version": 1,
-                "requested": batch_authorized,
-                "authorized": batch_authorized,
-                "authorized_at": (
-                    str(options.get("critical_route_batch_authorized_at") or "")[:48]
-                    if batch_authorized else None
-                ),
-                "acknowledgement_version": (
-                    str(options.get("critical_route_batch_acknowledgement_version") or "critical-route-batch-v1")[:48]
-                    if batch_authorized else None
-                ),
-                "status": "awaiting_discovery" if batch_authorized else "not_authorized",
-                "reason_code": "" if batch_authorized else "explicit_opt_in_not_selected",
-                "reason": (
-                    "" if batch_authorized
-                    else "The separate critical-route active-test consent was not selected for this scan."
-                ),
-                "allowed_http_methods": ["GET", "HEAD", "OPTIONS"],
-                "max_routes": 5,
-            }
+        scanner_results = getattr(scanner_instance, "results", None)
+        if isinstance(scanner_results, dict):
+            if options.get("critical_route_test") is True:
+                # Child reports carry their parent/path audit metadata, not a second
+                # batch-consent panel that could imply another authorization is needed.
+                scanner_results["critical_route_test"] = {
+                    "parent_scan_id": str(options.get("critical_route_parent_scan_id") or ""),
+                    "route_asset_key": str(options.get("critical_route_asset_key") or ""),
+                    "batch_id": str(options.get("critical_route_batch_id") or ""),
+                    "execution_profile": "bounded_contract_aware_active_tests",
+                }
+            else:
+                scanner_results["critical_route_batch"] = {
+                    "version": 1,
+                    "requested": batch_authorized,
+                    "authorized": batch_authorized,
+                    "authorized_at": (
+                        str(options.get("critical_route_batch_authorized_at") or "")[:48]
+                        if batch_authorized else None
+                    ),
+                    "acknowledgement_version": (
+                        str(options.get("critical_route_batch_acknowledgement_version") or "critical-route-batch-v1")[:48]
+                        if batch_authorized else None
+                    ),
+                    "status": "awaiting_discovery" if batch_authorized else "not_authorized",
+                    "reason_code": "" if batch_authorized else "explicit_opt_in_not_selected",
+                    "reason": (
+                        "" if batch_authorized
+                        else "The separate critical-route active-test consent was not selected for this scan."
+                    ),
+                    "allowed_http_methods": [
+                        "GET", "HEAD", "OPTIONS",
+                        "POST only with explicit read-only API/form contract evidence",
+                    ],
+                    "max_routes": 5,
+                }
         resource_monitor = ScanResourceMonitor.from_options(scanner_instance, options)
         scanner_instance._resource_monitor = resource_monitor
         resource_monitor.start()
