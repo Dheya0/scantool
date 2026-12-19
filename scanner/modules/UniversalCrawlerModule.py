@@ -36,6 +36,7 @@ from ..scan_context import ScanContext
 from ..network_policy import AiohttpScopeResolver
 from ..safe_assessment import (
     is_critical_route_active_test_allowed,
+    is_critical_route_discovery_allowed,
     is_stateful_request_target,
 )
 from ..discovery_intelligence import (
@@ -1540,11 +1541,11 @@ class UniversalCrawlerModule(ScannerModule):
             else:
                 # Compatibility for isolated test doubles; production ScanContext
                 # always delegates to EthicalSecurityScannerV7._safe_request_permitted.
-                permitted = (
-                    not is_stateful_request_target(current_url)
-                    and is_critical_route_active_test_allowed(
-                        current_url, getattr(self.context, "options", {})
-                    )
+                permitted = is_critical_route_discovery_allowed(
+                    current_url,
+                    getattr(self.context, "options", {}),
+                    method="GET",
+                    request_kwargs={"headers": headers},
                 )
             if not permitted:
                 self.logger.info("Skipped crawler GET blocked by central request policy.")
@@ -1637,8 +1638,10 @@ class UniversalCrawlerModule(ScannerModule):
                 return None
             if is_stateful_request_target(current_url):
                 return None
-            if not is_critical_route_active_test_allowed(
-                current_url, getattr(self.context, "options", {})
+            if not is_critical_route_discovery_allowed(
+                current_url,
+                getattr(self.context, "options", {}),
+                method="GET",
             ):
                 return None
             response = self.context.make_request(
@@ -1647,6 +1650,7 @@ class UniversalCrawlerModule(ScannerModule):
                 headers={"User-Agent": random.choice(USER_AGENTS)},
                 allow_redirects=False,
                 stream=True,
+                passive_discovery=True,
             )
             if response is None:
                 return None
