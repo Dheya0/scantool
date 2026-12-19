@@ -110,7 +110,10 @@ class WAFDetectionModule(ScannerModule):
                 name.casefold(),
             ),
         )
-        edge_provider = providers[0] if providers else ""
+        edge_provider = next(
+            (name for name in providers if "edge" in provider_layers.get(name, set())),
+            providers[0] if providers else "",
+        )
         waf_provider = next(
             (name for name in providers if "waf" in provider_layers.get(name, set())),
             "",
