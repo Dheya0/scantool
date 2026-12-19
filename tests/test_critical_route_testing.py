@@ -327,8 +327,31 @@ def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
         },
         {
             "type": "api_endpoint",
-            "key": "post-only-api-route",
+            "key": "post-readonly-api-route",
             "locator": "https://app.example.test/api/users",
+            "attributes": {
+                "route_risk": "critical",
+                "route_risk_categories": ["sensitive_data"],
+                "method": "POST",
+                "source": "openapi",
+            },
+        },
+        {
+            "type": "api_operation",
+            "key": "search-users-operation",
+            "locator": "https://app.example.test/api/users|POST|searchUsers",
+            "attributes": {
+                "method": "POST",
+                "operation_id": "searchUsers",
+                "operation_type": "query",
+                "read_only": True,
+                "source": "openapi",
+            },
+        },
+        {
+            "type": "api_endpoint",
+            "key": "post-unproven-api-route",
+            "locator": "https://app.example.test/api/admin",
             "attributes": {
                 "route_risk": "critical",
                 "route_risk_categories": ["sensitive_data"],
@@ -337,15 +360,24 @@ def test_batch_plan_selects_only_complete_graph_critical_high_safe_routes():
         },
     ])
 
+    graph["edges"] = [{
+        "source_key": "post-readonly-api-route",
+        "target_key": "search-users-operation",
+        "type": "supports_operation",
+    }]
+
     plan = build_critical_route_batch_plan(graph, "https://app.example.test/", max_routes=5)
 
-    assert plan["routes_discovered"] == 4
+    assert plan["routes_discovered"] == 5
     assert {item["route_key"] for item in plan["eligible"]} == {
-        "critical-route-key", "safe-high-route"
+        "critical-route-key", "safe-high-route", "post-readonly-api-route"
     }
     assert {item["reason_code"] for item in plan["skipped"]} >= {
-        "state_changing_route", "http_method_not_safe_for_batch"
+        "state_changing_route", "post_missing_read_only_contract"
     }
+    post_route = next(item for item in plan["eligible"] if item["route_key"] == "post-readonly-api-route")
+    assert post_route["selected"]["post_contract"]["eligible"] is True
+    assert post_route["selected"]["allowed_methods"] == ["POST"]
 
 
 def test_batch_plan_enforces_route_limit_and_records_overflow():
@@ -384,17 +416,45 @@ def test_batch_plan_refuses_incomplete_graph():
         build_critical_route_batch_plan(graph, "https://app.example.test/")
 
 
-def test_batch_route_method_policy_blocks_mutating_methods_at_central_gate():
-    from scanner.safe_assessment import is_critical_route_batch_method_allowed
+def test_read_only_post_is_supported_when_contract_evidence_is_explicit():
+    from scanner.safe_assessment import check_safe_request
 
-    batch_options = {"critical_route_batch_id": "batch-123"}
-    for method in ("GET", "HEAD", "OPTIONS"):
-        assert is_critical_route_batch_method_allowed(method, batch_options) is True
-    for method in ("POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"):
-        assert is_critical_route_batch_method_allowed(method, batch_options) is False
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/query",
+        {"json": {"query": "query Search { users { id } }"}},
+        require_explicit_read_only=True,
+        assessment_read_only_explicit=True,
+    )
+
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
 
 
-def test_legacy_manual_route_policy_is_not_changed_by_batch_method_gate():
-    from scanner.safe_assessment import is_critical_route_batch_method_allowed
+def test_post_without_explicit_read_only_contract_is_rejected_in_batch_profile():
+    from scanner.safe_assessment import check_safe_request
 
-    assert is_critical_route_batch_method_allowed("POST", {"critical_route_test": True}) is True
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/query",
+        {"json": {"query": "query Search { users { id } }"}},
+        require_explicit_read_only=True,
+        assessment_read_only_explicit=False,
+    )
+
+    assert allowed is False
+    assert reason == "post_requires_explicit_read_only_metadata"
+
+
+def test_existing_adaptive_policy_still_supports_post_without_batch_specific_ban():
+    from scanner.safe_assessment import check_safe_request
+
+    allowed, reason = check_safe_request(
+        "POST",
+        "https://app.example.test/api/search",
+        {"json": {"search": "ESSCAN_TEST"}},
+        assessment_read_only=True,
+    )
+
+    assert allowed is True
+    assert reason == "adaptive_read_only_probe"
