@@ -400,7 +400,10 @@ def _queue_critical_route_batch(app, parent_scan_id: str, options: dict | None) 
                 or "critical-route-batch-v1"
             )[:48],
             "execution_profile": "bounded_read_only_exact_route_tests",
-            "allowed_http_methods": ["GET", "HEAD", "OPTIONS"],
+            "allowed_http_methods": [
+                "GET", "HEAD", "OPTIONS",
+                "POST only with explicit read-only API/form contract evidence",
+            ],
             "max_routes": 5,
             "max_network_operations_per_route": 100,
             "status": "discovering",
