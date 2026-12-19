@@ -93,8 +93,12 @@ def _post_method_contract(graph: dict, node: dict) -> dict:
         ):
             continue
         attributes = form_node.get("attributes", {})
-        if isinstance(attributes, dict) and str(attributes.get("method") or "GET").upper() == "POST":
-            fields = attributes.get("fields", [])
+        if (
+            not isinstance(attributes, dict)
+            or str(attributes.get("method") or "GET").upper() != "POST"
+        ):
+            continue
+        fields = attributes.get("fields", [])
         fields = fields if isinstance(fields, list) else []
         has_testable_input = any(
             isinstance(field, dict)
