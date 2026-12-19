@@ -44,6 +44,137 @@ def _candidate_ports(graph: dict, selected_node: dict) -> set[int]:
     return ports
 
 
+_BATCH_SAFE_ROUTE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def build_critical_route_batch_plan(
+    graph: dict,
+    canonical_origin: str,
+    *,
+    max_routes: int = 5,
+) -> dict:
+    """Build a bounded plan from the current, complete graph without sending requests.
+
+    Batch mode deliberately permits only inventoried GET/HEAD/OPTIONS routes.
+    Explicitly read-only POST forms remain handled by the existing child-scan
+    policy after route validation; POST-only API operations are not batch eligible.
+    """
+    if not isinstance(graph, dict):
+        raise CriticalRouteTestError("The application graph is unavailable.")
+    completeness = graph.get("completeness", {})
+    if not isinstance(completeness, dict) or completeness.get("complete") is not True:
+        raise CriticalRouteTestError("Automatic route tests require a complete, validated application graph.")
+
+    try:
+        limit = max(1, min(int(max_routes), 10))
+    except (TypeError, ValueError, OverflowError):
+        limit = 5
+
+    candidates = [
+        node for node in graph.get("nodes", [])
+        if isinstance(node, dict)
+        and node.get("type") in {"route", "api_endpoint"}
+        and isinstance(node.get("attributes"), dict)
+        and node["attributes"].get("route_risk") in {"critical", "high"}
+    ]
+    candidates.sort(key=lambda node: (
+        0 if node.get("attributes", {}).get("route_risk") == "critical" else 1,
+        str(node.get("locator") or ""),
+        str(node.get("key") or ""),
+    ))
+
+    eligible = []
+    skipped = []
+    seen_locators = set()
+
+    def skip(node, reason_code, reason):
+        skipped.append({
+            "route_key": str(node.get("key") or "")[:180],
+            "route_locator": str(node.get("locator") or "")[:2048],
+            "route_risk": str((node.get("attributes") or {}).get("route_risk") or "")[:24],
+            "status": "skipped",
+            "reason_code": reason_code,
+            "reason": reason[:180],
+        })
+
+    for node in candidates:
+        attributes = node.get("attributes", {})
+        route_key = str(node.get("key") or "").strip()
+        locator = str(node.get("locator") or "").strip()
+        if not route_key or not locator:
+            skip(node, "route_identity_missing", "The inventory entry has no stable route key or locator.")
+            continue
+
+        categories = set(attributes.get("route_risk_categories") or [])
+        if "state_changing_action" in categories:
+            skip(node, "state_changing_route", "State-changing routes are excluded from automatic active tests.")
+            continue
+
+        raw_methods = (
+            attributes.get("http_methods")
+            or attributes.get("methods")
+            or attributes.get("observed_method")
+            or attributes.get("method")
+        )
+        if isinstance(raw_methods, str):
+            methods = {raw_methods.strip().upper()} if raw_methods.strip() else set()
+        elif isinstance(raw_methods, (list, tuple, set)):
+            methods = {str(item).strip().upper() for item in raw_methods if str(item).strip()}
+        else:
+            methods = set()
+
+        if node.get("type") == "api_endpoint" and not methods:
+            skip(node, "http_method_not_observed", "The API route has no observed HTTP method; automatic testing requires method evidence.")
+            continue
+        if methods and not methods.issubset(_BATCH_SAFE_ROUTE_METHODS):
+            skip(node, "http_method_not_safe_for_batch", "Automatic batch tests are limited to GET, HEAD, and OPTIONS routes.")
+            continue
+
+        try:
+            selected = validate_critical_route_test_target(
+                graph, canonical_origin, route_key, locator
+            )
+        except CriticalRouteTestError as exc:
+            skip(node, "route_policy_rejected", str(exc))
+            continue
+
+        selected_locator = str(selected.get("locator") or locator)
+        if selected_locator in seen_locators:
+            skip(node, "duplicate_route_inventory_entry", "An equivalent inventoried route was already included.")
+            continue
+        seen_locators.add(selected_locator)
+        eligible.append({
+            "route_key": route_key,
+            "route_locator": selected_locator,
+            "route_risk": str(selected.get("route_risk") or attributes.get("route_risk") or ""),
+            "route_risk_categories": list(selected.get("route_risk_categories") or []),
+            "selected": selected,
+        })
+
+    eligible_count = len(eligible)
+    if eligible_count > limit:
+        for item in eligible[limit:]:
+            skipped.append({
+                "route_key": item["route_key"],
+                "route_locator": item["route_locator"],
+                "route_risk": item["route_risk"],
+                "status": "skipped",
+                "reason_code": "batch_route_limit_reached",
+                "reason": f"The per-scan automatic route-test limit is {limit}.",
+            })
+        eligible = eligible[:limit]
+
+    return {
+        "routes_discovered": len(candidates),
+        "routes_eligible_before_limit": eligible_count,
+        "routes_selected": len(eligible),
+        "routes_skipped": len(skipped),
+        "max_routes": limit,
+        "eligible": eligible,
+        "skipped": skipped,
+    }
+
+
 def validate_critical_route_test_target(
     graph: dict,
     canonical_origin: str,
